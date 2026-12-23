@@ -1,0 +1,38 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local data. Development and test runs keep browser downloads,
+# profile data and captures under .tabganger/
+.tabganger/
+ms-playwright/
+/browsers/
+/profiles/
+/captures/
+/engine/browsers/
+/engine/profiles/
+/engine/captures/
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+.build/
+DerivedData/
+*.xcarchive
+*.app
+*.dmg
+*.tsbuildinfo
+coverage/
+test-results/
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+
+# macOS, editors and logs
+.DS_Store
+.idea/
+.vscode/
+*.log
