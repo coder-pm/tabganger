@@ -27,12 +27,25 @@ export function isAlive(pid: number): boolean {
 
 /** Command lines of all running processes that mention the text. */
 export function processesWith(text: string): string[] {
-  return execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    .split('\n')
-    .filter((line) => line.includes(text))
+  return processLines('pid=,args=').filter((line) => line.includes(text))
 }
 
-/** Main processes of browsers whose profile folder is inside the given folder. */
+function processLines(columns: string): string[] {
+  return execFileSync('ps', ['-axww', '-o', columns], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n')
+}
+
+/**
+ * Main processes of browsers whose profile folder is inside the given folder. A child that a browser
+ * has just forked shows the browser's command line until it starts its helper. It is not a browser.
+ */
 export function browsersIn(folder: string): string[] {
-  return processesWith(`--user-data-dir=${folder}`).filter((line) => !line.includes(' --type='))
+  const candidates = processLines('pid=,ppid=,args=')
+    .filter((line) => line.includes(`--user-data-dir=${folder}`) && !line.includes(' --type='))
+    .map((line) => {
+      const [pid, parent, ...command] = line.trim().split(/\s+/)
+      return { line, pid, parent, command: command.join(' ') }
+    })
+  return candidates
+    .filter((child) => !candidates.some(({ pid, command }) => pid === child.parent && command === child.command))
+    .map(({ line }) => line)
 }

@@ -55,9 +55,9 @@ test('a folder that holds another build or half of this one counts as missing', 
 test('the browser process is the one without a type', () => {
   const folder = '/tmp/data folder/profiles/p_aaaaaaaaaaaa'
   const ps = [
-    `  11 /x/chrome --type=renderer --user-data-dir=${folder} --lang=en`,
-    `  12 /x/chrome --user-data-dir=${folder}b about:blank`,
-    `  13 /x/chrome --user-data-dir=${folder} about:blank`,
+    `  11 13 /x/chrome --type=renderer --user-data-dir=${folder} --lang=en`,
+    `  12 1 /x/chrome --user-data-dir=${folder}b about:blank`,
+    `  13 1 /x/chrome --user-data-dir=${folder} about:blank`,
   ]
   assert.equal(parseBrowserPid(ps.join('\n'), folder), 13)
   assert.equal(parseBrowserPid(ps.slice(0, 2).join('\n'), folder), null)
@@ -65,7 +65,7 @@ test('the browser process is the one without a type', () => {
 
 test('the browser process is found when ps does not print the path as it is', () => {
   const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
-  const line = (pid: number, path: string, rest = 'about:blank') => `  ${pid} /x/chrome --user-data-dir=${path} ${rest}`
+  const line = (pid: number, path: string, rest = 'about:blank') => `  ${pid} 1 /x/chrome --user-data-dir=${path} ${rest}`
   for (const printed of ['/tmp/Zo\\303\\253', '/tmp/Zo??']) {
     const ps = [
       line(11, `${printed}/profiles/p_aaaaaaaaaaaa`, '--type=renderer'),
@@ -79,6 +79,37 @@ test('the browser process is found when ps does not print the path as it is', ()
     ps.push(line(15, folder))
     assert.equal(parseBrowserPid(ps.join('\n'), folder), 15)
   }
+})
+
+for (const [what, folder, printed] of [
+  ['the exact folder', '/tmp/data folder/profiles/p_aaaaaaaaaaaa', '/tmp/data folder/profiles/p_aaaaaaaaaaaa'],
+  ['a folder that ps does not print as it is', '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa', '/tmp/Zo??/profiles/p_aaaaaaaaaaaa'],
+] as const) {
+  const line = (pid: number, parent: number | string, path: string = printed, rest = 'about:blank') =>
+    `  ${pid} ${parent} /x/chrome --user-data-dir=${path} ${rest}`
+
+  test(`a forked copy of the browser is not taken for the browser: ${what}`, () => {
+    const browser = line(13, 1)
+    const copy = line(14, 13)
+    const helper = line(12, 13, printed, '--type=gpu-process')
+    assert.equal(parseBrowserPid([helper, browser, copy].join('\n'), folder), 13)
+    assert.equal(parseBrowserPid([helper, copy, browser].join('\n'), folder), 13)
+    // The copy can fork once more before it starts the helper.
+    assert.equal(parseBrowserPid([line(15, 14), copy, browser].join('\n'), folder), 13)
+  })
+
+  test(`a parent that is not a number does not hide the browser: ${what}`, () => {
+    assert.equal(parseBrowserPid(line(13, '-'), folder), 13)
+  })
+}
+
+test('two browsers with a similar folder give no process id', () => {
+  const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
+  const line = (pid: number, parent: number, data: string) =>
+    `  ${pid} ${parent} /x/chrome --user-data-dir=${data}/profiles/p_aaaaaaaaaaaa about:blank`
+  // Both were started by the same engine. Then one was started by the other.
+  assert.equal(parseBrowserPid([line(13, 9, '/tmp/Zo??'), line(14, 9, '/tmp/copy')].join('\n'), folder), null)
+  assert.equal(parseBrowserPid([line(13, 9, '/tmp/Zo??'), line(14, 13, '/tmp/copy')].join('\n'), folder), null)
 })
 
 test('a browser process that is not found is logged', (t) => {

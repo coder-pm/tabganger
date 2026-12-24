@@ -24,7 +24,7 @@ const LAST_TAB_GRACE_MS = 500
 const MAX_FILE_NAME = 255
 const MAX_EXTENSION = 32
 
-const PS_ARGUMENTS = ['-axww', '-o', 'pid=,args=']
+const PS_ARGUMENTS = ['-axww', '-o', 'pid=,ppid=,args=']
 const PS_OPTIONS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 5_000 } as const
 
 let loaded: { browsersDir: string; chromium: Promise<BrowserType> } | null = null
@@ -502,10 +502,14 @@ function foundPid(psOutput: string, userDataDir: string): number | null {
 export function parseBrowserPid(psOutput: string, userDataDir: string): number | null {
   const flag = '--user-data-dir='
   // Helper processes of the browser carry the same folder and a --type.
-  const browsers = psOutput
+  const candidates = psOutput
     .split('\n')
     .map((line) => `${line} `)
     .filter((line) => line.includes(flag) && !line.includes(' --type='))
+  // A child that the browser has just forked shows the browser's command line until it starts its
+  // helper. Killing that child would not end the browser.
+  const commands = new Map(candidates.map((line) => [Number.parseInt(line, 10), commandOf(line)]))
+  const browsers = candidates.filter((line) => commands.get(parentOf(line)) !== commandOf(line))
   const exact = browsers.find((line) => line.includes(`${flag}${userDataDir} `))
   if (exact !== undefined) return Number.parseInt(exact, 10)
   // Without a UTF-8 locale ps does not print an ë in the path as it is. The last folder is the
@@ -515,6 +519,16 @@ export function parseBrowserPid(psOutput: string, userDataDir: string): number |
     line.slice(line.indexOf(flag)).includes(`${sep}${basename(userDataDir)} `),
   )
   return similar.length === 1 ? Number.parseInt(similar[0] ?? '', 10) : null
+}
+
+/** The second column of a line of ps. NaN when it is not a number. */
+function parentOf(line: string): number {
+  return Number.parseInt(line.trimStart().split(/\s+/)[1] ?? '', 10)
+}
+
+/** A line of ps without its two process ids. */
+function commandOf(line: string): string {
+  return line.replace(/^\s*\S+\s+\S+\s+/, '')
 }
 
 function killBrowser(pid: number): void {
