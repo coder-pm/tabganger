@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { SummaryField } from '../../src/submit-summary.ts'
 import { startActing } from '../helpers/acting.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -137,6 +138,47 @@ test('a password field stays secret after a button has made it a text field', as
       assert.match(content.snapshot, /textbox "Plain" \[ref=e\d+\]: plain-value/)
     }
   }
+})
+
+test('a text field that takes the place of a password field is secret', async (t) => {
+  const acting = await startActing(t)
+  const swap = (attributes: string): string => `<form method="post" action="/posted"><div><input id="login" name="entry" type="password" aria-label="Login"></div>
+    <input id="plain" name="plain" aria-label="Plain" value="plain-value"><button id="send">Send</button></form>
+    <button id="show" type="button" onclick="const old = document.getElementById('login'); old.outerHTML = '<input ${attributes} type=text aria-label=Login value=' + old.value + '>'">Show</button>`
+  for (const attributes of ['name=entry', 'id=login']) {
+    const page = await acting.open(given(swap(attributes)))
+    await page.fill('#login', 'pw-marker')
+    await acting.act([{ type: 'click', selector: '#show' }])
+    assert.equal(await page.inputValue('[aria-label=Login]'), 'pw-marker')
+    assert.equal(await page.getAttribute('[aria-label=Login]', 'type'), 'text')
+    const content = await acting.content()
+    assert.ok(!JSON.stringify(content).includes('pw-marker'), content.snapshot)
+    assert.match(content.snapshot, /textbox "Login"/)
+    assert.match(content.snapshot, /textbox "Plain" \[ref=e\d+\]: plain-value/)
+    const call = acting.fails(403, 'approval_denied', [{ type: 'click', selector: '#send' }])
+    const question = await acting.question(acting.questions.length)
+    await acting.answer(question, false)
+    await call
+    assert.ok(!JSON.stringify(question).includes('pw-marker'))
+    assert.deepEqual((question.summary.fields as SummaryField[]).map(({ label, masked, value }) => [label, masked, value]), [
+      ['Login', true, undefined],
+      ['Plain', false, 'plain-value'],
+    ])
+  }
+})
+
+test('a field with the name of a password field that comes after it is secret', async (t) => {
+  const acting = await startActing(t)
+  // The page makes the form and sends it in one go, so the engine sees it for the first time in the question.
+  await acting.open(
+    given(`<div id="place"></div><button id="go" type="button" onclick="document.getElementById('place').innerHTML =
+      '<form method=post action=/posted><input name=entry value=text-marker><input name=entry type=password value=pw-marker></form>'; document.forms[0].requestSubmit()">Go</button>`),
+  )
+  const call = acting.act([{ type: 'click', selector: '#go' }])
+  const question = await acting.question()
+  await acting.answer(question, true)
+  assert.equal((await call).title, 'Posted')
+  assert.deepEqual((question.summary.fields as SummaryField[]).map(({ masked }) => masked), [true, true])
 })
 
 test('a password field from another frame, one drawn with dots and an editable one are secret', async (t) => {

@@ -118,6 +118,22 @@ final class ApprovalViewTests: XCTestCase {
         XCTAssertEqual(view.warnings, [])
     }
 
+    func testAnUploadToAFrameThatIsNotOnTheWebShowsWhatIsKnown() throws {
+        let view = try self.view(
+            "upload",
+            #"{"path":"/a","size":1,"target":"data: (not a web address)","page":"https://example.com/form"}"#)
+        XCTAssertEqual(view.title, "Give a file to a page?")
+        XCTAssertEqual(
+            lines(view.facts),
+            [
+                "File: /a", "Size: 1 byte", "Goes to: data: (not a web address)",
+                "Address: data: (not a web address)", "Page: https://example.com/form",
+            ])
+        XCTAssertEqual(
+            view.warnings,
+            ["Tabganger could not tell whether the file stays on the site of the page. Check the address."])
+    }
+
     func testAnotherSiteIsAWarning() throws {
         let submit = { (target: String, url: String?) in
             try self.view(
@@ -187,6 +203,52 @@ final class ApprovalViewTests: XCTestCase {
         XCTAssertEqual(lines(view.hiddenFields), ["Secret (hidden): [Hidden (secret field)]", "H (hidden): v"])
         XCTAssertEqual(view.hiddenFieldsNote, "2 hidden fields")
         XCTAssertNil(try form("[]").hiddenFieldsNote)
+    }
+
+    /// The value of a list with several choices.
+    private func list(_ values: String, length: Int, more: String = #","masked":false"#) throws -> ApprovalView.Row {
+        let view = try form(
+            #"[{"name":"n","label":"L","type":"select-multiple","value":"joined","values":\#(values),"#
+                + #""length":\#(length),"hidden":false\#(more)}]"#)
+        return try XCTUnwrap(view.fields.first)
+    }
+
+    func testAListShowsOneValuePerLine() throws {
+        let example = try example("approval.request.submit-multiple")
+        XCTAssertEqual(lines(example.fields), ["Colours (select-multiple, 2 values): red\nblue"])
+        XCTAssertEqual(try list(#"["a, b"]"#, length: 4).value, Value(text: "a, b"))
+        XCTAssertEqual(try list("[]", length: 0).value, try field(""))
+        XCTAssertEqual(try list(#"[""]"#, length: 0).value, try field(""))
+        XCTAssertEqual(try list(#"["",""]"#, length: 2).value, Value(text: "\n"))
+        XCTAssertEqual(try list("7", length: 1).value, Value(text: "Could not be shown", isNote: true))
+        XCTAssertEqual(try list(#"["a",7]"#, length: 4).value.text, "a\nCould not be shown")
+    }
+
+    func testOneValueOfAListCanNotPassForTwo() throws {
+        let row = try list(#"["red\nblue\r\n\u2028x","\u202eder"]"#, length: 18)
+        XCTAssertEqual(row.value.text, "red⏎blue⏎⟨U+2028⟩x\n⟨U+202E⟩der")
+        XCTAssertEqual(row.detail, "select-multiple, 2 values")
+    }
+
+    func testASecretListShowsNoneOfItsValues() throws {
+        for more in [#","masked":true"#, #","masked":"no""#] {
+            let row = try list(#"["one-marker","two-marker"]"#, length: 22, more: more)
+            XCTAssertTrue(row.value.isNote)
+            XCTAssertNil(row.value.full)
+            XCTAssertFalse("\(row)".contains("marker") || "\(row)".contains("joined"))
+            XCTAssertEqual(row.detail, "select-multiple")
+        }
+    }
+
+    func testALongListShowsItsStartAndCanBeOpened() throws {
+        let (first, second) = (String(repeating: "a", count: 200), String(repeating: "b", count: 200))
+        let value = try list(#"["\#(first)","\#(second)","c"]"#, length: 405).value
+        XCTAssertEqual(value.text, first + "\n" + second.prefix(98))
+        XCTAssertEqual(value.full, first + "\n" + second + "\nc")
+        XCTAssertEqual(value.lengthNote, "The first 300 of 405 characters.")
+        XCTAssertEqual(
+            try list(#"["a","b"]"#, length: 90).value.lengthNote,
+            "The first 4 of 90 characters. The rest is not shown here.")
     }
 
     func testALongValueShowsItsStartAndCanBeOpened() throws {

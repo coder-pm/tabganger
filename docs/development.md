@@ -62,6 +62,7 @@ An unknown option such as `node src/main.ts --help` prints the list of options.
 - `engine.lock.db`, which stops a second engine from using the same folder
 - `engine.pid`, the process id of the running engine
 - `tmp/`, partial browser downloads, captures in progress and the browser's own copies of files you download, emptied at each start
+- `tmp/uploads/`, the private copies of uploaded files, removed when their tab closes and when the engine starts and stops
 
 With `--data-dir` you can pick another folder. The engine sets its permissions to 0700 and empties `tmp/` in it, so it only takes a folder that is missing, empty or its own. A folder counts as its own when it holds `engine.lock.db` or `profiles.json`. Any other folder is refused and stays as it was. A token file, a `browsers` folder and `.DS_Store` may be there before the first start. The engine also refuses a data folder in which one of its own files or folders is a symbolic link. To keep the browser somewhere else, use `--browsers-dir`.
 

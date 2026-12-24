@@ -35,6 +35,13 @@ export interface SubmitFacts {
   more: number
 }
 
+/** What a file input held when the browser told the page about a new file in it. */
+export interface WatchedFile {
+  connected: boolean
+  count: number
+  name: string
+}
+
 /** What a click or a key is about to hit. */
 export interface Found {
   /** `frame`: the search goes on in the frame that `inner` returns. */
@@ -65,6 +72,11 @@ export interface PageTools {
   remember(): void
   /** Whether an upload can go into this element, which must still be in this document. */
   takesFile(node: unknown): boolean
+  /** Watches for the next file that the browser puts into this input. Returns true. */
+  watchFile(node: unknown): boolean
+  /** Resolves when the page is told about that file and to null when `unwatchFile` was called before. */
+  watchedFile(): Promise<WatchedFile | null>
+  unwatchFile(): void
   at(x: number, y: number): Found
   focused(key: string): Found
   inner(): unknown
@@ -206,9 +218,14 @@ export const PAGE_TOOLS = String.raw`(() => {
 
   /** What was a password field once stays one, also after a button of the page has made its text visible. */
   const passwords = new WeakSet()
+  /** Their names and ids. A page can also put a new field in the place of the old one. */
+  const passwordNames = new Set()
   const wasPassword = (node) => {
+    const names = [attribute(node, 'name'), attribute(node, 'id')].filter((name) => name !== '')
     if (isA(node, 'input') && node.type === 'password') passwords.add(node)
-    return passwords.has(node)
+    if (!passwords.has(node)) return names.some((name) => passwordNames.has(name))
+    for (const name of names) passwordNames.add(name)
+    return true
   }
   /** The page draws dots in place of the text. */
   const isDotted = (node) => (getComputedStyle(node).webkitTextSecurity || 'none') !== 'none'
@@ -217,6 +234,10 @@ export const PAGE_TOOLS = String.raw`(() => {
     const trees = [document]
     for (const tree of trees) for (const element of all(tree, '*')) if (shadowOf(element)) trees.push(shadowOf(element))
     return trees
+  }
+  /** Before the fields are described: one can have the name of a password field that comes after it. */
+  const remember = () => {
+    for (const tree of allTrees()) for (const input of all(tree, 'input')) wasPassword(input)
   }
   const isEditableRoot = (node) => isHtml(node) && isEditable(node) && !(isHtml(parentOf(node)) && isEditable(parentOf(node)))
   const textsIn = (node) => {
@@ -476,6 +497,22 @@ export const PAGE_TOOLS = String.raw`(() => {
     expecting.resolve(false)
   }
 
+  // Uploads
+
+  let watching = null
+  /** Reads the input at once: a page can empty it or take it away as soon as it has the file. */
+  const onFile = (event) => {
+    const { node, resolve } = watching
+    // The browser itself sends this one. A script can send another at any time.
+    if (!event.isTrusted || event.composedPath()[0] !== node) return
+    resolve({ connected: isConnected(node), count: node.files?.length ?? 0, name: node.files?.[0]?.name ?? '' })
+    unwatchFile()
+  }
+  const unwatchFile = () => {
+    ignore(window, 'input', onFile)
+    watching?.resolve(null)
+  }
+
   /** In the page itself: a script can take a node out or put it into another frame. */
   const isHere = (node) => node === null || (isConnected(node) && documentOf(node) === document)
   const isAsHeld = ({ state, submitter }) => state === undefined || state === JSON.stringify(stateOf(submitter))
@@ -500,11 +537,20 @@ export const PAGE_TOOLS = String.raw`(() => {
 
   globalThis[key] = {
     address: () => location.href,
-    fields: () => allTrees().flatMap((tree) => [...all(tree, '*')].map(fieldOf).filter(Boolean)),
-    remember() {
-      for (const tree of allTrees()) for (const input of all(tree, 'input')) wasPassword(input)
+    fields() {
+      remember()
+      return allTrees().flatMap((tree) => [...all(tree, '*')].map(fieldOf).filter(Boolean))
     },
+    remember,
     takesFile: (node) => isHere(node) && isA(node, 'input') && node.type === 'file' && !node.matches(':disabled') && !node.webkitdirectory,
+    watchFile(node) {
+      unwatchFile()
+      watching = { node, ...Promise.withResolvers() }
+      listen(window, 'input', onFile)
+      return true
+    },
+    watchedFile: () => watching?.promise ?? null,
+    unwatchFile,
     at(x, y) {
       let node = Document.prototype.elementFromPoint.call(document, x, y)
       for (let root = node && shadowOf(node); root; root = shadowOf(node)) {
@@ -574,6 +620,9 @@ export const PAGE_TOOLS = String.raw`(() => {
     unexpect,
     question() {
       if (!found) return null
+      remember()
+      // The form can be in a closed shadow root.
+      fieldsOf(found).forEach(wasPassword)
       shown = everything(found)
       const { fields, ...rest } = describeAll(found)
       const start = (text, limit) => text.slice(0, limit)

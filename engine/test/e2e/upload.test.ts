@@ -199,13 +199,117 @@ test('an answer is worth nothing when the input changed', async (t) => {
   assert.deepEqual(copiesOf(acting), [])
 })
 
-test('an upload is not a success when the page takes the file out again', async (t) => {
+/** Makes the page read the file as soon as it has one and then do something with the input. */
+const reads = (script: string, event = 'change'): string => `{
+  window.seen = null
+  const file = document.getElementById('file')
+  file.addEventListener('${event}', async () => {
+    const [given] = file.files
+    window.seen = given && { name: given.name, size: given.size }
+    ${script}
+    window.text = await given?.text()
+  })
+}`
+const FILE = { name: 'path-marker.txt', size: 11 }
+
+const afterwards: Array<[string, string, string?]> = [
+  ['empties the input', `file.value = ''`],
+  ['empties the input at the first event', `file.value = ''`, 'input'],
+  ['replaces the input', `file.outerHTML = '<input id="file" type="file" name="file">'`],
+  ['removes the input', `file.remove()`],
+]
+test('an upload is a success when the page takes the file and changes the input at once', async (t) => {
+  const { acting, upload } = await setup(t)
+  for (const [what, script, event] of afterwards) {
+    await t.test(`and ${what}`, async () => {
+      const page = await acting.open('/upload')
+      await page.evaluate(reads(script, event))
+      const call = acting.act([upload])
+      await acting.answer(await acting.question(acting.questions.length), true)
+      assert.deepEqual((await call).results, [{ type: 'upload' }])
+      assert.deepEqual(await page.evaluate(`window.seen`), FILE)
+      await waitFor('the content', () => page.evaluate<boolean>(`window.text === 'hello world'`))
+      assert.equal(await page.evaluate(`document.getElementById('file')?.files.length ?? 0`), 0)
+    })
+  }
+})
+
+test('an upload is a success when the page sends its form at once', async (t) => {
   const { acting, page, upload } = await setup(t)
-  await page.evaluate(`document.getElementById('file').addEventListener('change', (event) => { event.target.value = '' })`)
-  const call = acting.fails(409, 'approval_stale', [upload])
+  await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, askBeforeSubmit: false })
+  await page.evaluate(`document.getElementById('file').addEventListener('change', (event) => event.target.form.submit())`)
+  const call = acting.act([upload])
   await acting.answer(await acting.question(), true)
-  assert.match((await call).message, /may have read it/)
+  assert.equal((await call).title, 'Uploaded')
+  assert.equal(await page.innerText('#file'), 'path-marker.txt 11')
+})
+
+test('an event that a script makes up does not count as the file', async (t) => {
+  const { acting, page, upload } = await setup(t)
+  await page.evaluate(`{ const file = document.getElementById('file'); setInterval(() => file.dispatchEvent(new Event('input', { bubbles: true })), 0) }`)
+  const call = acting.act([upload])
+  await acting.answer(await acting.question(), true)
+  await call
+  assert.equal(await attached(page), 1)
+})
+
+test('a file input in a shadow root inside of another one gets the file', async (t) => {
+  const { acting, page, path } = await setup(t)
+  await page.evaluate(`{
+    document.body.innerHTML = '<div id="host"></div>'
+    const outer = document.getElementById('host').attachShadow({ mode: 'open' })
+    outer.innerHTML = '<div></div>'
+    const inner = outer.firstChild.attachShadow({ mode: 'open' })
+    inner.innerHTML = '<input type="file">'
+    const file = inner.firstChild
+    file.onchange = () => { window.seen = file.files[0].name; file.value = '' }
+  }`)
+  const call = acting.act([{ type: 'upload', ref: await waitForInput(acting), path }])
+  await acting.answer(await acting.question(), true)
+  await call
+  assert.equal(await page.evaluate(`window.seen`), FILE.name)
+})
+
+test('an upload is no success when the page takes the input away before it has the file', async (t) => {
+  const { acting, upload } = await setup(t)
+  /** Runs the script when the engine has looked at the input for the last time. */
+  const openWith = async (script: string): Promise<void> => {
+    const page = await acting.open('/upload')
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe id="other"></iframe>')`)
+    const frame = page.mainFrame()
+    const evaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>
+    frame.evaluate = (async (...args: unknown[]) => {
+      const answer = await evaluate(...args)
+      if ((args[1] as unknown[] | undefined)?.[1] === 'watchFile') await evaluate(script)
+      return answer
+    }) as typeof frame.evaluate
+  }
+  await t.test('and removes it', async () => {
+    await openWith(`document.getElementById('file').remove()`)
+    const call = acting.fails(409, 'approval_stale', [upload])
+    await acting.answer(await acting.question(acting.questions.length), true)
+    assert.match((await call).message, /took the file input away before/)
+  })
+  await t.test('and puts it into another frame', async () => {
+    await openWith(`document.getElementById('other').contentDocument.body.append(document.getElementById('file'))`)
+    const call = acting.fails(409, 'approval_stale', [upload])
+    await acting.answer(await acting.question(acting.questions.length), true)
+    assert.match((await call).message, /took the file input away before/)
+  })
   assert.deepEqual(copiesOf(acting), [])
+  await t.test('at any moment after the answer', async () => {
+    for (let ms = 0; ms < 40; ms += 2) {
+      const page = await acting.open('/upload')
+      await page.evaluate(reads(''))
+      const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [upload] } })
+      const question = await acting.question(acting.questions.length)
+      await Promise.all([page.evaluate(`void setTimeout(() => document.getElementById('file').remove(), ${ms})`), acting.answer(question, true)])
+      const { status } = await call
+      assert.ok(status === 200 || status === 409, String(status))
+      if (status === 200) assert.deepEqual(await page.evaluate(`window.seen`), FILE, `after ${ms} ms`)
+      await acting.agent.call('DELETE', `/tabs/${acting.tabId}`)
+    }
+  })
 })
 
 test('the site gets the bytes that the user has allowed, whatever happens to the file later', async (t) => {

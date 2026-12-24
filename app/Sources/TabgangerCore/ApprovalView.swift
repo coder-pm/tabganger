@@ -66,7 +66,9 @@ public struct ApprovalView: Equatable, Sendable {
             intro = "An agent wants to put this file into a page in the profile “\(profile)”. The page can read the file as soon as you allow it."
             addFact("File", Self.pageText(summary["path"]))
             addFact("Size", summary["size"]?.count.map { Value(text: Self.size($0)) } ?? Self.missing)
-            addDestination(summary["target"], page: summary["page"]?.string ?? request.url, "The file")
+            addDestination(
+                summary["target"], page: summary["page"]?.string ?? request.url, "The file",
+                other: Self.pageText(summary["target"]))
             if let page = summary["page"] { addFact("Page", Self.pageText(page)) }
 
         case .submit:
@@ -110,9 +112,12 @@ public struct ApprovalView: Equatable, Sendable {
         facts.append(Row(id: facts.count, label: label, detail: detail, value: value))
     }
 
-    private mutating func addDestination(_ target: JSONValue?, page: String?, _ what: String) {
+    /// `other` is shown for an address without a host.
+    private mutating func addDestination(
+        _ target: JSONValue?, page: String?, _ what: String, other: Value = missing
+    ) {
         let host = webHost(target?.string)
-        addFact("Goes to", host.map { Self.shortened($0) } ?? Self.missing)
+        addFact("Goes to", host.map { Self.shortened($0) } ?? other)
         addFact("Address", Self.pageText(target))
         if let host, let pageHost = webHost(page) {
             guard host != pageHost, let shown = shownHost(target?.string), let shownPage = shownHost(page)
@@ -174,6 +179,9 @@ public struct ApprovalView: Equatable, Sendable {
         } else if let files = field["files"] {
             value = fileList(files)
             if case .array(let items) = files, items.count > 1 { detail += ", \(items.count) files" }
+        } else if let values = field["values"] {
+            value = valueList(values, length: field["length"]?.count)
+            if case .array(let items) = values, items.count > 1 { detail += ", \(items.count) values" }
         } else {
             value = pageText(field["value"], length: field["length"]?.count)
             if let checked = field["checked"] {
@@ -193,6 +201,13 @@ public struct ApprovalView: Equatable, Sendable {
             return name + (file["size"]?.count.map { " (\(size($0)))" } ?? "")
         }
         return shortened(names.joined(separator: ", "))
+    }
+
+    /// One line for each value. A line break inside of one is made visible, so it can't start a line.
+    private static func valueList(_ values: JSONValue, length: Int?) -> Value {
+        guard case .array(let items) = values else { return missing }
+        if items.allSatisfy({ $0.string == "" }), items.count < 2 { return pageText(.string("")) }
+        return shortened(items.map { $0.string ?? notShown }, length: length)
     }
 
     private mutating func addNotes(moreFields: JSONValue?, cut: JSONValue?) {
@@ -218,22 +233,35 @@ public struct ApprovalView: Equatable, Sendable {
         return shortened(text, length: length)
     }
 
-    /// `length` is the real length when the engine has sent only the start.
     private static func shortened(_ text: String, length: Int? = nil) -> Value {
+        shortened([text], length: length)
+    }
+
+    /// Shows one text per line. `length` is the real length when the engine has sent only the start. It
+    /// counts the texts of a list with a comma and a space between them.
+    private static func shortened(_ texts: [String], length: Int?) -> Value {
+        let separator = ", "
+        let lines = { (texts: [String]) in texts.map(visibleText).joined(separator: "\n") }
         // Counted in scalars: any number of marks can sit on one character.
-        let scalars = text.unicodeScalars
-        let sent = text.utf16.count
+        let whole = texts.joined(separator: separator)
+        let sent = whole.utf16.count
         let total = max(length ?? 0, sent)
         let isCut = total > sent
-        guard scalars.count > shownCharacters else {
+        guard whole.unicodeScalars.count > shownCharacters else {
             return Value(
-                text: visibleText(text),
+                text: lines(texts),
                 lengthNote: isCut ? "The first \(sent) of \(total) characters. The rest is not shown here." : nil)
         }
-        let start = String(String.UnicodeScalarView(scalars.prefix(shownCharacters)))
+        var start: [String] = []
+        var left = shownCharacters
+        for text in texts where left > 0 {
+            let part = text.unicodeScalars.prefix(left)
+            start.append(String(String.UnicodeScalarView(part)))
+            left -= part.count + separator.count
+        }
         let rest = isCut ? " Only the first \(sent) can be opened." : ""
         return Value(
-            text: visibleText(start), full: visibleText(text),
+            text: lines(start), full: lines(texts),
             lengthNote: "The first \(shownCharacters) of \(total) characters.\(rest)")
     }
 

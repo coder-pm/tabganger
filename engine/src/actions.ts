@@ -24,6 +24,8 @@ import { shownAddress } from './urls.ts'
 const POLL_MS = 50
 /** How long an action waits for the pages in the tab to look at their password fields. */
 const REMEMBER_MS = 2_000
+/** How long an upload waits for the page to say what it got. */
+const WATCH_END_MS = 1_000
 /** Longer than any path that the system takes. */
 const MAX_SHOWN_PATH = 4_096
 /** What an input of the type "number" can hold. The browser empties it for everything else. */
@@ -170,7 +172,6 @@ interface PageNode {
   textContent: string
   isContentEditable: boolean
   disabled?: boolean
-  files?: Iterable<{ name: string }> | null
   validity?: { badInput: boolean }
   options: Iterable<{ value: string; label: string; matches(selector: string): boolean }>
 }
@@ -359,7 +360,7 @@ export class Runner<T> {
   }
 
   async #attach(file: UploadFile, element: ElementHandle, frame: Frame): Promise<void> {
-    const { job, askUpload, copies, happenings, submits } = this.#tools
+    const { job, askUpload, copies } = this.#tools
     const before = this.#addresses(frame)
     const [page, place] = before.map(shownAddress) as [string, string]
     const shown = { path: cut(file.path, MAX_SHOWN_PATH), size: file.size, target: place, ...(place === page ? {} : { page }) }
@@ -371,20 +372,33 @@ export class Runner<T> {
       if (!(await file.copyTo(copy, this.#step))) throw stale()
       const takesFile = await this.#step(() => callPage(frame, 'takesFile', element).catch(() => false))
       if (!takesFile || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
-      await this.hand.with(element, () => submits.input(() => element.setInputFiles(copy)))
-      // The page can have sent its form at once.
-      if (happenings.leaving) return
-      const names = await this.#step(() => element.evaluate((node: PageNode) => [...(node.files ?? [])].map(({ name }) => name)).catch(() => null))
-      if (names && (names.length !== 1 || names[0]?.normalize() !== basename(copy).normalize())) {
+      if (!(await this.#putFile(copy, element, frame))) {
         throw new ApiError(
           'approval_stale',
-          'The file input does not hold the file. The page took it out again and may have read it. Read the content, then decide how to go on.',
+          'The page took the file input away before the file reached it. Read the content, then decide how to go on.',
         )
       }
     } catch (error) {
       await copies.drop()
       throw error instanceof ApiError && error.code === 'element_not_found' ? stale() : error
     }
+  }
+
+  /**
+   * Returns whether the file was in the input when the page was told about it. What the page does with
+   * the input after that is its own business: many empty or replace it as soon as they have the file.
+   */
+  async #putFile(copy: string, element: ElementHandle, frame: Frame): Promise<boolean> {
+    if (!(await this.#step(() => callPage(frame, 'watchFile', element).catch(() => false)))) throw stale()
+    // Asked for now, because a page that has left with the file can't tell any more what it got.
+    const watched = callPage(frame, 'watchedFile').catch(() => null)
+    try {
+      await this.hand.with(element, () => this.#tools.submits.input(() => element.setInputFiles(copy)))
+    } finally {
+      await within(callPage(frame, 'unwatchFile').catch(() => {}), WATCH_END_MS)
+    }
+    const file = await this.#step(() => Promise.race([watched, sleep(WATCH_END_MS, null, { ref: false })]))
+    return file !== null && file.connected && file.count === 1 && file.name.normalize() === basename(copy).normalize()
   }
 
   #addresses(frame: Frame): [string, string] {

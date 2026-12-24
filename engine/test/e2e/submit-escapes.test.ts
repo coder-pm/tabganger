@@ -67,10 +67,12 @@ test('a call that ends early still stops what the page sends a moment later', as
 })
 
 test('an action that waited in vain still stops what the page sends a moment later', async (t) => {
-  const acting = await start(t, { submitMs: 1_500 })
-  await acting.open(scripted(FORM + GO, onGo(`setTimeout(() => by('f').requestSubmit(by('s')), 1300)`)))
-  await acting.fails(504, 'timeout', [click('#go'), { type: 'wait', selector: '#nothing' }], { timeoutMs: 1_200 })
-  await sleep(1_600)
+  const acting = await start(t, { submitMs: 8_000 })
+  const page = await acting.open(scripted(FORM + GO, onGo(`setTimeout(() => { document.title = 'sending'; by('f').requestSubmit(by('s')) }, 5000)`)))
+  await acting.fails(504, 'timeout', [click('#go'), { type: 'wait', selector: '#nothing' }], { timeoutMs: 4_000 })
+  assert.notEqual(await page.title(), 'sending')
+  await waitFor('the submit', async () => (await page.title()) === 'sending')
+  await sleep(3_500)
   assert.deepEqual([acting.site.posts, acting.questions], [[], []])
 })
 

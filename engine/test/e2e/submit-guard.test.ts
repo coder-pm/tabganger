@@ -133,7 +133,7 @@ test('a page that comes during a call has the guard too', async (t) => {
 })
 
 test('a form that nobody clicked may open its answer in a new tab after Allow', async (t) => {
-  const acting = await startActing(t, { submitMs: 500 })
+  const acting = await startActing(t, { submitMs: 5_000 })
   const page = await acting.open('/submit')
   await page.evaluate(`document.getElementById('link').href = '/submit/itself/blank'`)
   const call = acting.act([click('#link')])

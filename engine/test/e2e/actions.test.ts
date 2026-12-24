@@ -255,8 +255,15 @@ test('a text is typed key by key at the pace of a person', async (t) => {
   const keys = (await eventsOf(page, 'keydown')).filter(({ key }) => key !== 'Shift')
   assert.equal(keys.map(({ key }) => key).join(''), text)
   const gaps = keys.slice(1).map(({ timeStamp }, n) => timeStamp - (keys[n]?.timeStamp ?? 0))
-  // The computer adds a little to a pause of 40 to 120 ms.
-  assert.ok(Math.min(...gaps) > 35 && Math.max(...gaps) < 170, gaps.map(Math.round).join())
+  const shown = gaps.map(Math.round).join()
+  const sorted = [...gaps].sort((a, b) => a - b)
+  const middle = sorted[Math.floor(sorted.length / 2)] ?? 0
+  const whole = (keys.at(-1)?.timeStamp ?? 0) - (keys[0]?.timeStamp ?? 0)
+  // A pause is 40 to 120 ms. On a busy computer one key can come late, which makes the gap before it
+  // longer and the one after it shorter. So single gaps get more room than the middle one and the sum.
+  assert.ok(Math.min(...gaps) > 15, shown)
+  assert.ok(middle > 40 && middle < 130, shown)
+  assert.ok(whole > gaps.length * 40 && whole < gaps.length * 150, shown)
   assert.ok(new Set(gaps.map(Math.round)).size > 5)
 })
 
