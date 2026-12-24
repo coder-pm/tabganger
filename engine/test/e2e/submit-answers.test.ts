@@ -101,7 +101,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
       asked++
       return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)))
     },
-    questionMs: () => 0,
+    waitMs: () => 0,
     isLeaving: () => false,
   })
   await submits.arm()

@@ -10,6 +10,7 @@ import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
+import { takesWholePage } from './challenge.ts'
 import type { PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
@@ -17,6 +18,7 @@ import type { FormCall, FormResult } from './form.ts'
 import { runForm } from './form.ts'
 import { takeGuardsOut } from './guard.ts'
 import { keepDrawing } from './hand.ts'
+import type { PassChallenge } from './handoff.ts'
 import { Handoffs } from './handoff.ts'
 import type { Happened } from './happenings.ts'
 import { Happenings } from './happenings.ts'
@@ -84,9 +86,21 @@ export type TabQuestion = {
   profileId: string
   /** The address of the page without its query. */
   url: string
+  /** The same as it is, for the activity log. */
+  pageUrl: string
 } & ({ kind: 'upload'; summary: UploadSummary } | { kind: 'submit'; summary: SubmitSummary })
 
 type AskedQuestion = Pick<TabQuestion, 'kind' | 'summary' | 'url'>
+
+/** What becomes of a capture in the end. The line in the activity log waits for that. */
+export interface Keeper<T> {
+  /** Whether a copy is saved. */
+  saves: boolean
+  /** Runs before the work. Rejects when the capture could not be kept. */
+  check: () => Promise<void>
+  /** Runs when the call is done with the tab. Closes the capture when it fails. */
+  keep: (capture: Capture, profileId: string) => Promise<T>
+}
 
 export interface OpenPage {
   session: BrowserSession
@@ -213,32 +227,42 @@ export class Tabs {
   }
 
   async open(profileId: string, visit: Visit, caller: AbortSignal): Promise<TabView> {
-    return view(await this.#openAnd('tab.open', profileId, visit, caller, (tab) => Promise.resolve(tab)))
+    const { tab } = await this.#openAnd('tab.open', profileId, visit, caller, () => Promise.resolve())
+    this.#noteTab(tab, 'tab.open')
+    return view(tab)
   }
 
   /** Takes the capture in a tab of its own, which is closed again unless an error needs it. */
-  async captureUrl(
+  async captureUrl<T>(
     profileId: string,
     visit: Visit,
     options: CaptureOptions,
     caller: AbortSignal,
-  ): Promise<Capture> {
-    const { tab, capture } = await this.#openAnd('capture', profileId, visit, caller, async (tab, step) => ({
-      tab,
-      capture: await this.#capture(tab, step, options),
-    }))
+    { saves, check, keep }: Keeper<T>,
+  ): Promise<T> {
+    await check().catch((error: unknown) => {
+      this.#note({ profileId, action: 'capture', outcome: codeOf(error) })
+      throw error
+    })
+    const { tab, result: capture } = await this.#openAnd('capture', profileId, visit, caller, (tab, step, pass) => this.#capture(tab, step, options, pass))
+    const finish = (): Promise<T> => this.#noted(tab, 'capture', () => keep(capture, profileId))
+    const kept = saves ? null : await finish()
     await this.#closeQuietly(tab, 'capture')
-    return capture
+    // Last, so that a client that has left by now gets no copy.
+    return kept ?? finish()
   }
 
-  /** Opens a tab and does the work there in one job. The tab stays open when all went well. */
+  /**
+   * Opens a tab and does the work there in one job. The tab stays open when all went well. Then the caller
+   * writes the line for the activity log.
+   */
   async #openAnd<T>(
     action: 'tab.open' | 'capture',
     profileId: string,
     visit: Visit,
     caller: AbortSignal,
-    work: (tab: Tab, step: Step) => Promise<T>,
-  ): Promise<T> {
+    work: (tab: Tab, step: Step, passChallenge: PassChallenge) => Promise<T>,
+  ): Promise<{ tab: Tab; result: T }> {
     const job = new Job(caller, visit.timeoutMs)
     try {
       const tab = await this.#newTab(profileId, job, action === 'capture').catch((error: unknown) => {
@@ -247,11 +271,11 @@ export class Tabs {
       })
       try {
         const result = await this.#run(tab, job, async (step) => {
-          await this.#visit(tab, job, step, visit)
-          return work(tab, step)
+          const passChallenge = this.#passer(tab, step, job, visit.challengeMs)
+          await this.#visit(tab, job, step, visit, passChallenge)
+          return work(tab, step, passChallenge)
         })
-        this.#noteTab(tab, action)
-        return result
+        return { tab, result }
       } catch (error) {
         this.#noteTab(tab, action, error)
         if (error instanceof ApiError && KEEPS_TAB.has(error.code)) throw error.with({ tabId: tab.id })
@@ -266,28 +290,34 @@ export class Tabs {
 
   navigate(tabId: string, visit: Visit, caller: AbortSignal): Promise<TabView> {
     return this.#onTab('navigate', tabId, visit.timeoutMs, caller, async (tab, step, job) => {
-      await this.#visit(tab, job, step, visit)
+      await this.#visit(tab, job, step, visit, this.#passer(tab, step, job, visit.challengeMs))
       return view(tab)
     })
   }
 
-  /** Also returns the profile of the tab. */
-  capture(
+  async capture<T>(
     tabId: string,
     options: CaptureOptions,
     { timeoutMs, challengeMs }: Times,
     caller: AbortSignal,
-  ): Promise<{ profileId: string; capture: Capture }> {
-    return this.#onTab('capture', tabId, timeoutMs, caller, async (tab, step, job) => {
-      await this.#handoffs.pass(tab, { step, job, patience: { leftMs: challengeMs } })
-      return { profileId: tab.profileId, capture: await this.#capture(tab, step, options) }
+    { check, keep }: Keeper<T>,
+  ): Promise<T> {
+    const tab = this.#get(tabId)
+    return this.#noted(tab, 'capture', async () => {
+      await check()
+      const capture = await this.#onTab(null, tabId, timeoutMs, caller, async (tab, step, job) => {
+        const passChallenge = this.#passer(tab, step, job, challengeMs)
+        await passChallenge()
+        return this.#capture(tab, step, options, passChallenge)
+      })
+      return keep(capture, tab.profileId)
     })
   }
 
   content(tabId: string, challengeMs: number, caller: AbortSignal): Promise<PageContent> {
     return this.#onTab('content', tabId, this.#limits.actionMs, caller, (tab, step, job, signal) =>
       this.#cleanEnd(tab, step, signal, async (step) => {
-        await this.#handoffs.pass(tab, { step, job, patience: { leftMs: challengeMs } })
+        await this.#passer(tab, step, job, challengeMs)()
         try {
           return await readContent(tab.page, step, this.#limits)
         } catch (error) {
@@ -303,7 +333,7 @@ export class Tabs {
 
   /** Checked with checkActions. */
   act(tabId: string, actions: Action[], times: Times, caller: AbortSignal): Promise<ActionsAnswer> {
-    return this.#work(tabId, times, caller, async (tab, tools) => {
+    return this.#work(`action.${actions[0]?.type ?? 'wait'}`, tabId, times, caller, async (tab, tools) => {
       const { step } = tools
       try {
         const results = await runActions(actions, tools)
@@ -320,7 +350,7 @@ export class Tabs {
 
   /** Checked with checkForm. */
   form(tabId: string, call: FormCall, times: Times, caller: AbortSignal): Promise<FormAnswer> {
-    return this.#work(tabId, times, caller, async (tab, tools) => {
+    return this.#work('form.fill', tabId, times, caller, async (tab, tools) => {
       const { step } = tools
       const result = await runForm(call, tools)
       await this.#look(tab, step)
@@ -330,14 +360,20 @@ export class Tabs {
     })
   }
 
-  /** Runs a call that uses the mouse and the keyboard of the tab. */
+  /**
+   * Runs a call that uses the mouse and the keyboard of the tab. The work writes its own lines into the
+   * activity log. A call that fails before the first of them gets one for the first action.
+   */
   async #work<T>(
+    first: ActivityAction,
     tabId: string,
     { timeoutMs, challengeMs }: Times,
     caller: AbortSignal,
     work: (tab: Tab, tools: ActionTools<Tab>) => Promise<T>,
   ): Promise<T> {
-    return this.#onTab(null, tabId, timeoutMs, caller, async (tab, step, job, signal, later) => {
+    const tab = this.#get(tabId)
+    let hasLine = false
+    const running = this.#onTab(null, tabId, timeoutMs, caller, async (tab, step, job, signal, later) => {
       const { page } = tab
       const patience = { leftMs: challengeMs }
       // Two guards would each stop what the other lets through.
@@ -357,11 +393,7 @@ export class Tabs {
       }
       try {
         const answer = await this.#cleanEnd(tab, step, signal, (step) => {
-          let askedUntil = 0
-          const ask = async (question: AskedQuestion, about = page, end = signal): Promise<void> => {
-            askedUntil = Date.now() + this.#limits.approvalMs
-            await this.#ask(tab, about, question, step, end).finally(() => (askedUntil = 0))
-          }
+          const ask = (question: AskedQuestion, about = page, end = signal): Promise<void> => this.#ask(tab, about, question, step, end)
           const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
@@ -369,9 +401,10 @@ export class Tabs {
             job,
             submitMs: this.#limits.submitMs,
             ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
-            questionMs: () => Math.max(0, askedUntil - Date.now()),
+            waitMs: () => this.#limits.approvalMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
           })
+          const settle = (): Promise<void> => happenings.settle(step, this.#limits)
           tab.submits = submits
           tab.wasGuarded = true
           return this.#awake(tab, step, () =>
@@ -399,10 +432,16 @@ export class Tabs {
                 return handle
               },
               askUpload: (summary, url) => ask({ kind: 'upload', summary, url }),
-              passChallenge: async () => {
-                await this.#handoffs.pass(tab, { step, job, patience, around: (wait) => submits.withoutGuard(wait) })
+              passChallenge: this.#handoffs.passer(tab, {
+                step,
+                job,
+                patience,
+                shown: (challenge) => submits.handOver(challenge !== null && takesWholePage(challenge), settle),
+              }),
+              note: (action, error) => {
+                hasLine = true
+                this.#noteTab(tab, action, error)
               },
-              note: (action, error) => this.#noteTab(tab, action, error),
             }),
           )
         })
@@ -421,12 +460,20 @@ export class Tabs {
         page.off('filechooser', leaveEmpty)
       }
     })
+    return running.catch((error: unknown) => {
+      if (!hasLine) this.#noteTab(tab, first, error)
+      throw error
+    })
+  }
+
+  #passer(tab: Tab, step: Step, job: Job, challengeMs: number): PassChallenge {
+    return this.#handoffs.passer(tab, { step, job, patience: { leftMs: challengeMs } })
   }
 
   /** `about` is the page of the question. Its tab can be one that the call on this tab has opened. */
   async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal): Promise<void> {
     const { id: tabId, profileId } = tab
-    const answer = this.#askUser({ tabId, profileId, ...question } as TabQuestion, signal)
+    const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal)
     const tabs = this.#of(profileId).filter((one) => one === tab || one.page === about)
     const asking = answer.catch(() => {})
     for (const one of tabs) one.asking = asking
@@ -523,6 +570,7 @@ export class Tabs {
    */
   adopt(profileId: string, popup: OpenPage, opener: Page | null): void {
     if (popup.page.isClosed()) return
+    const { page, session } = popup
     const openerClosed = opener !== null && this.#closedPages.has(opener)
     if (!openerClosed && !this.#isFull(profileId)) {
       const tab = this.#add(profileId, popup)
@@ -536,8 +584,17 @@ export class Tabs {
       }
       return
     }
-    log.warn('a tab opened by a page was closed', { profileId, reason: openerClosed ? 'opener_closed' : 'too_many_tabs' })
-    popup.session.closeTab(popup.page).catch(logCloseFailure)
+    const reason = openerClosed ? 'opener_closed' : 'too_many_tabs'
+    log.warn('a tab opened by a page was closed', { profileId, reason })
+    const note = (error?: unknown): void =>
+      this.#note({ profileId, action: 'tab.close', url: addressOf(page), outcome: error === undefined ? 'ok' : codeOf(error), reason })
+    session.closeTab(page).then(
+      () => note(),
+      (error: unknown) => {
+        logCloseFailure(error)
+        note(error)
+      },
+    )
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. */
@@ -545,6 +602,7 @@ export class Tabs {
     for (const tab of this.#of(profileId)) {
       this.#closedPages.add(tab.page)
       this.#forget(tab)
+      this.#noteTab(tab, 'tab.close', undefined, { reason: 'profile_closed' })
     }
   }
 
@@ -659,15 +717,21 @@ export class Tabs {
     await this.#close(tab, reason).catch(() => {})
   }
 
+  /** Writes a line with the outcome of the work into the activity log. */
+  async #noted<T>(tab: Tab, action: ActivityAction, work: () => Promise<T>): Promise<T> {
+    try {
+      const result = await work()
+      this.#noteTab(tab, action)
+      return result
+    } catch (error) {
+      this.#noteTab(tab, action, error)
+      throw error
+    }
+  }
+
   /** Writes a line for the activity log. Without an error it went well. */
   #noteTab({ id: tabId, profileId, page }: Tab, action: ActivityAction, error?: unknown, extra: Pick<ActivityEntry, 'challenge' | 'reason'> = {}): void {
-    let url: string | undefined
-    try {
-      url = loggedAddress(page.url())
-    } catch {
-      // The line is worth more than its address.
-    }
-    this.#note({ profileId, action, url, tabId, outcome: error === undefined ? 'ok' : codeOf(error), ...extra })
+    this.#note({ profileId, action, url: addressOf(page), tabId, outcome: error === undefined ? 'ok' : codeOf(error), ...extra })
   }
 
   #watchIdle(tab: Tab): void {
@@ -697,22 +761,40 @@ export class Tabs {
     }
   }
 
-  async #visit(tab: Tab, job: Job, step: Step, visit: Visit): Promise<void> {
-    const { url, allowLogin, challengeMs } = visit
-    const stopping = async (work: () => Promise<unknown>): Promise<void> => {
+  async #visit(tab: Tab, job: Job, step: Step, { url, allowLogin }: Visit, passChallenge: PassChallenge): Promise<void> {
+    const stopping = async <T>(work: () => Promise<T>): Promise<T> => {
       try {
-        await work()
+        return await work()
       } catch (error) {
         // After a timeout the tab is closed. A page that can't be stopped would go on beside the next job.
         if (job.signal.aborted && !isTimeout(error) && !(await stopLoading(tab.page))) await this.#closeQuietly(tab, 'error')
         throw error
       }
     }
-    await stopping(() => load(tab, step, url))
-    // Not stopped when the call ends: the user may still solve it.
-    if (await this.#handoffs.pass(tab, { step, job, patience: { leftMs: challengeMs } })) {
-      await stopping(() => step(() => tab.page.waitForLoadState('load', { timeout: 0 })))
-      await readSettled(tab, step)
+    /** Returns true when the page showed a challenge on the way. A page with one may never finish loading. */
+    const passedOn = async (loading: Promise<void>, hasArrived: () => boolean): Promise<boolean> => {
+      // Nobody waits for it any more once a challenge is found.
+      loading.catch(() => {})
+      while (!(await stopping(() => within(loading, this.#limits.challengeLookMs)))) {
+        // Not stopped when the call ends in there: the user may still solve it.
+        if (hasArrived() && (await passChallenge())) return true
+      }
+      return false
+    }
+    // Until the new page is there, the tab shows the one before.
+    let hasArrived = false
+    const arrived = (frame: Frame): void => {
+      if (frame === tab.page.mainFrame()) hasArrived = true
+    }
+    tab.page.on('framenavigated', arrived)
+    try {
+      let isHandedOver = (await passedOn(load(tab, step, url), () => hasArrived)) || (await passChallenge())
+      while (isHandedOver) {
+        const loading = step(() => tab.page.waitForLoadState('load', { timeout: 0 })).then(() => readSettled(tab, step))
+        isHandedOver = await passedOn(loading, () => true)
+      }
+    } finally {
+      tab.page.off('framenavigated', arrived)
     }
     if (!allowLogin && sentToSignIn(url, tab.page.url())) {
       throw new ApiError(
@@ -722,14 +804,23 @@ export class Tabs {
     }
   }
 
-  async #capture({ pointer }: Tab, step: Step, options: CaptureOptions): Promise<Capture> {
+  async #capture({ pointer }: Tab, step: Step, options: CaptureOptions, passChallenge: PassChallenge): Promise<Capture> {
     try {
-      return await capturePage(pointer, options, { step, limits: this.#limits, tmpDir: this.#tmpDir, line: this.#captures })
+      return await capturePage(pointer, options, { step, limits: this.#limits, tmpDir: this.#tmpDir, line: this.#captures, passChallenge })
     } catch (error) {
       if (error instanceof ApiError) throw error
       log.error('a capture failed', errorFields(error))
       throw new ApiError('internal', 'The page could not be captured. It may have changed at that moment. Try again.')
     }
+  }
+}
+
+/** For the activity log. The line is worth more than its address. */
+function addressOf(page: Page): string | undefined {
+  try {
+    return loggedAddress(page.url())
+  } catch {
+    return undefined
   }
 }
 

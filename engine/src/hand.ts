@@ -3,6 +3,7 @@ import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import { errorFields } from './errors.ts'
+import type { PassChallenge } from './handoff.ts'
 import type { Point, Random, Size } from './human.ts'
 import { between, isOver, keyPauses, mousePath, pointBeside, wheelSteps } from './human.ts'
 import type { Job, Step } from './jobs.ts'
@@ -74,6 +75,7 @@ interface HandOptions {
   limits: Limits
   random: Random
   submits: Submits
+  passChallenge: PassChallenge
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
   /** Goes up when a frame goes to another page or another place of its page. */
@@ -89,12 +91,13 @@ export class Hand {
   readonly #limits: Limits
   readonly #random: Random
   readonly #submits: Submits
+  readonly #passChallenge: PassChallenge
   readonly #isLeaving: () => boolean
   readonly #navigations: () => number
   /** The element that was typed into and what `#navigations` said when it was still there. */
   #here: { element: ElementHandle; navigations: number } | null = null
 
-  constructor({ pointer, step, job, limits, random, submits, isLeaving, navigations }: HandOptions) {
+  constructor({ pointer, step, job, limits, random, submits, passChallenge, isLeaving, navigations }: HandOptions) {
     this.#page = pointer.page
     this.#pointer = pointer
     this.#step = step
@@ -102,6 +105,7 @@ export class Hand {
     this.#limits = limits
     this.#random = random
     this.#submits = submits
+    this.#passChallenge = passChallenge
     this.#isLeaving = isLeaving
     this.#navigations = navigations
   }
@@ -129,6 +133,8 @@ export class Hand {
       if (asked && !first.allowed) throw stale()
       if (this.#mustAsk(first)) {
         await this.#submits.approve(first)
+        // What the user has allowed does not outlast a challenge that took the page. The next try asks again.
+        if (await this.#passChallenge()) continue
         asked = true
       }
       await this.#moveTo(spot.point)
@@ -172,7 +178,7 @@ export class Hand {
     if (this.#submits.asks && (key === 'Enter' || key === 'Space')) {
       const hit = await this.#submits.focused(key)
       if (this.#mustAsk(hit)) {
-        await this.#submits.approve(hit)
+        if (await this.#approveKey(hit)) return this.pressKey(key, holdMs)
         try {
           if (!(await this.#submits.focused(key)).allowed) throw stale()
         } catch (error) {
@@ -188,6 +194,20 @@ export class Hand {
     const single = [...key].length === 1 && !needsShift(key)
     const name = needsShift(key) ? `Shift+${key}` : (KEY_PRESSES[key] ?? key)
     await this.#step(() => this.#submits.input(() => (single ? keyboard.type(key, options) : keyboard.press(name, options))))
+  }
+
+  /** Returns true when the user had to solve a challenge after the answer. What was allowed may be over then. */
+  async #approveKey(hit: Hit): Promise<boolean> {
+    const document = await this.#step(() => hit.frame.evaluateHandle('document'))
+    try {
+      await this.#submits.approve(hit)
+      if (!(await this.#passChallenge())) return false
+      // The key was meant for the page that the user was asked about.
+      if (!(await this.#step(() => document.evaluate(() => true).catch(() => false)))) throw stale()
+      return true
+    } finally {
+      document.dispose().catch(() => {})
+    }
   }
 
   /** Presses a key that is meant for the element and for no other page. */
@@ -239,6 +259,12 @@ export class Hand {
     let due = performance.now()
     for (const [n, character] of [...text].entries()) {
       await this.#pause(due - performance.now())
+      if (await this.#passChallenge('now and then')) {
+        await this.stay(element)
+        // The user had the mouse and the keyboard.
+        await this.focus(element)
+        due = performance.now()
+      }
       const pause = pauses[n] ?? 0
       const started = performance.now()
       const key = character === '\n' ? 'Shift+Enter' : character === ' ' ? 'Space' : character
@@ -274,6 +300,7 @@ export class Hand {
       })
     }
     for (const turn of wheelSteps(distance, this.#random)) {
+      await this.#passChallenge('now and then')
       // The page may still be moving from the turn before.
       if (!(await this.#leaveField(2 * Math.abs(turn)))) return false
       await this.#step(() => this.#submits.input(() => this.#page.mouse.wheel(0, turn)))

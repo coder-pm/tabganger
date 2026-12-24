@@ -58,7 +58,7 @@ export async function runForm<T extends object>(call: FormCall, tools: ActionToo
 }
 
 async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools: ActionTools<T>, filled: () => void): Promise<FormResult<T>> {
-  const { step, happenings, submits } = tools
+  const { step, happenings, submits, passChallenge } = tools
   const runner = new Runner(tools)
   /** Errors about a field have its position. */
   const at = async <R>(index: number, work: () => Promise<R>): Promise<R> => {
@@ -92,7 +92,11 @@ async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools
   const differs: number[] = []
   for (const [index, field] of found.entries()) {
     const isLast = submit === false && index === found.length - 1
-    const one = await at(index, () => runner.act(() => fill(runner, field), isLast))
+    const one = await at(index, async () => {
+      // The field before can have led to one.
+      await passChallenge()
+      return runner.act(() => fill(runner, field), isLast)
+    })
     if (one.submitted) submitted = true
     if (one.done) differs.push(index)
   }
@@ -169,9 +173,10 @@ async function findButton<T>(runner: Runner<T>, { element }: Found, submit: true
 
 /** Returns whether a submit of the form has reached the page. */
 async function send<T>(runner: Runner<T>, fields: Found[], submit: true | Target, tools: ActionTools<T>): Promise<boolean> {
-  const { submits } = tools
+  const { submits, passChallenge } = tools
   const [first] = fields
   if (!first) return false
+  await passChallenge()
   await runner.hand.stay(first.element)
   // Once more, because a page can have made its button anew.
   const found = await findButton(runner, first, submit, tools)
@@ -185,8 +190,12 @@ async function send<T>(runner: Runner<T>, fields: Found[], submit: true | Target
     const { button, hit } = found
     if (submits.asks && hit.kind === 'submit' && !hit.sends) {
       // The button does not send the form by itself, so nothing else would ask.
-      const now = await submits.button(first.element, button)
-      if (now) await submits.approve(now)
+      do {
+        await runner.hand.stay(first.element)
+        const now = await submits.button(first.element, button)
+        if (now) await submits.approve(now)
+        // What the user has allowed does not outlast a challenge that took the page.
+      } while (await passChallenge())
     }
     await runner.hand.click(button)
   }, true)

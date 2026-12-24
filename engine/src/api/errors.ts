@@ -67,7 +67,7 @@ export class ApiError extends Error {
   }
 
   with(details: ErrorDetails): ApiError {
-    return new ApiError(this.code, this.message, { ...this.details, ...details })
+    return this.copy(this.message, { ...this.details, ...details })
   }
 
   /**
@@ -77,7 +77,12 @@ export class ApiError extends Error {
   afterSubmit(): ApiError {
     const [what = this.message] = FIRST_SENTENCE.exec(this.message) ?? []
     const message = `${what} This call had sent a form before that. Read the content of the page before you do anything else.`
-    return new ApiError(this.code, message, { ...this.details, submitted: true })
+    return this.copy(message, { ...this.details, submitted: true })
+  }
+
+  /** The same error with other words. It stays one of its class. */
+  protected copy(message: string, details: ErrorDetails): ApiError {
+    return new ApiError(this.code, message, details)
   }
 }
 
@@ -85,10 +90,14 @@ export class ApiError extends Error {
 export class EndedError extends ApiError {
   readonly reason: ApprovalClosedReason
 
-  constructor(reason: ApprovalClosedReason, code: ApiErrorCode, message: string) {
-    super(code, message)
+  constructor(reason: ApprovalClosedReason, code: ApiErrorCode, message: string, details: ErrorDetails = {}) {
+    super(code, message, details)
     this.name = 'EndedError'
     this.reason = reason
+  }
+
+  protected override copy(message: string, details: ErrorDetails): EndedError {
+    return new EndedError(this.reason, this.code, message, details)
   }
 }
 

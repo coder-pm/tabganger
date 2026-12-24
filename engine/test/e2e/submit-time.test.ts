@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { Limits } from '../../src/limits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
@@ -14,7 +15,7 @@ const FORM = `<form id="f" method="post" action="/posted"><input id="t" name="t"
 const GO = `<button id="go" type="button">Go</button>`
 const scripted = (html: string, script: string): string => given(`${html}<script>const by = (id) => document.getElementById(id);${script}</script>`)
 const onGo = (script: string): string => `by('go').onclick = () => { ${script} };`
-const start = (t: TestContext): Promise<Acting> => startActing(t, { submitMs: 500 })
+const start = (t: TestContext, limits: Partial<Limits> = {}): Promise<Acting> => startActing(t, { submitMs: 500, ...limits })
 
 async function isAskedAndNotSent(acting: Acting, actions: object[]): Promise<void> {
   const [asked, posts] = [acting.questions.length, acting.site.posts.length]
@@ -92,11 +93,28 @@ test('the guard in a frame that nobody can reach stops with the time of the call
   await waitFor('the post of the user', () => acting.site.posts.length === 1, 3_000)
 })
 
+test('a form is held in a page that waits for its next page while the user takes long to answer about another tab', async (t) => {
+  const acting = await start(t, { readyMs: 1_000, arriveMs: 1_000 })
+  const popup = given(`${FORM}<script>setTimeout(() => document.getElementById('f').requestSubmit(), 1000)</script>`)
+  await acting.open(scripted(FORM + GO, onGo(`open(${JSON.stringify(popup)}); location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 13000)`)))
+  const clicked = Date.now()
+  const denied = acting.fails(403, 'approval_denied', [click('#go')], { timeoutMs: 10_000 })
+  const question = await acting.question()
+  assert.ok(Date.now() - clicked < 10_000)
+  await sleep(clicked + 14_000 - Date.now())
+  assert.deepEqual(acting.site.posts, [])
+  await acting.answer(question, false)
+  await denied
+  await sleep(500)
+  assert.deepEqual(acting.site.posts, [])
+})
+
 test('the guard in a page that waits for the next one stops with the time of the call', async (t) => {
-  const acting = await start(t)
+  // The time that the user could still take for an answer or a challenge counts too, so there is next to none.
+  const acting = await start(t, { approvalMs: 100 })
   // Nothing from outside gets into such a page, so its own script sends the form in place of the user.
   await acting.open(scripted(FORM + GO, onGo(`location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 15500)`)))
-  await acting.act([click('#go')], { timeoutMs: 14_000 })
+  await acting.act([click('#go')], { timeoutMs: 14_000, challengeTimeoutMs: 0 })
   assert.deepEqual(acting.site.posts, [])
   await waitFor('the post', () => acting.site.posts.length === 1, 5_000)
 })

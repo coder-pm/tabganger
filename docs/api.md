@@ -439,7 +439,9 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script makes a form in a new shadow root or writes the page anew and sends the form within a tenth of a second. The engine looks for new places with forms about every 75 milliseconds. On a page with tens of thousands of elements the gap can be longer.
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open
-- a page that waits for its next page sends a form after the call had already used up its time. The engine can't reach such a page. It holds forms there until the time that the call had left when it was last reached is over. The clock of a call stands still while the user is asked. If the user then takes longer than that time to answer a question about another tab of the call, the page can send its form.
+- a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds for an answer of the user, plus what was left of `challengeTimeoutMs`, plus half a second. A call can last longer than that when the user answers several questions about its other tabs one after another.
+- the page shows a [challenge](#challenges) that takes the whole page. The user has the page then, so the engine holds no form in any tab of the call until the challenge is gone.
+- a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome and a script sends it
 
 A page can also change what is sent after the user allowed it. The engine checks the form again when the submit handlers of the page have run. It does not see
 
@@ -447,7 +449,7 @@ A page can also change what is sent after the user allowed it. The engine checks
 - a change by a submit listener that then hides the event from all other listeners
 - a change of the character set (`accept-charset`) or of the text direction (`dirname`)
 
-When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand, at most until the time of the call is over. The tab stays open.
+When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds, plus what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 17 minutes. The tab stays open.
 
 The mouse does not wait for a frame of another site that hangs. A turn of the wheel over such a frame does, so the action `scroll` can run out of time there.
 
@@ -532,14 +534,24 @@ A site can also ask for a user name and password in a dialog of the browser (HTT
 
 Some sites show a CAPTCHA or another check before they let a visitor in. The engine never solves such a challenge and never clicks, types or scrolls in a page where it has found one. It hands the page to the user.
 
-The engine looks for a challenge after it has opened a page, before it reads or captures one, before it fills in a form and before each action. If it finds one:
+The engine looks for a challenge
+
+- about once a second while a page loads and once more when it has loaded
+- before it reads or captures a page
+- before each action, before each field of a form and before it sends the form
+- after the user has allowed a form or an upload, before the click, the key or the upload goes on
+- about once a second while it types a long text, turns the wheel or scrolls a page for a capture
+
+A challenge that appears between two looks can still get what the engine does until the next one. If the engine finds a challenge:
 
 1. The engine waits up to 8 seconds for it to pass. Many checks pass without the user.
 2. If the challenge is still there, the tab gets an entry in `attention`, the browser window comes to the front with this tab in it and the call stays open. The engine looks at the page every second.
-3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone.
+3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone. An action, a form or a capture that was under way then gets its usual error, such as 409 `page_changed`.
 4. If the user does not solve it in the time of the call, the call gets 409 `challenge_required` with the `tabId`. The tab and its entry stay, also after `POST /capture`.
 
-After a `challenge_required` ask the user to solve the challenge in the browser window. Then repeat the call on this tab. After `POST /capture` that is `POST /tabs/{tabId}/capture`. In a list of actions `error.index` names the action that did not run because of the challenge.
+After a `challenge_required` ask the user to solve the challenge in the browser window. Then repeat the call on this tab. After `POST /capture` that is `POST /tabs/{tabId}/capture`. In a list of actions `error.index` names the action that did not run or was not finished because of the challenge. In a form it names the field. It is not there when the challenge came before the first field or after the last one.
+
+The [question about forms](#forms-that-are-sent) depends on the kind. The picture tasks of reCAPTCHA and hCaptcha lie over an ordinary page. A form that this page sends is still stopped and the user is asked about it, also during the wait. All other kinds take the whole page. While the user is needed there, the engine stops no forms in any tab of the call, because it would stop those that the user sends. Before that it asks about each form that it has already stopped. If the user had just allowed a form when such a challenge came, the user is asked about it again after the challenge.
 
 `challengeTimeoutMs` is a whole number from 0 to 600000. The default is 120000. With 0 the call does not wait for the user and answers after the 8 seconds. For `GET /tabs/{id}/content` it is a value in the query, as in `/content?challengeTimeoutMs=0`. For all other calls it is a field of the body. The time is for the whole call, also when a list of actions meets several challenges. None of this waiting counts towards `timeoutMs`. Give your HTTP client a time limit that is longer than both together.
 
@@ -562,20 +574,22 @@ After such a call has ended, also because its client went away, the engine looks
 }
 ```
 
-`url` is the address without its query. `challenge` is one of these:
+`url` is the address without its query. If the page changes while the entry is there, `url` and `challenge` follow at the next look. `since` stays. `challenge` is one of these:
 
 | Kind | What the engine found |
 |---|---|
-| `cloudflare` | the waiting page of Cloudflare or its check box on a page with little text |
+| `cloudflare` | the waiting page of Cloudflare, or its check box on a page with little text and no fields as long as the box has no answer |
 | `recaptcha` | the open picture task of reCAPTCHA |
 | `hcaptcha` | the open task of hCaptcha |
 | `datadome` | a check from DataDome |
 | `perimeterx` | a check from PerimeterX |
 | `google_sorry` | the page of Google about unusual traffic |
-| `blocked` | a page with little text that says "blocked by network security" |
-| `generic` | a page with little text that asks whether you are a human or a robot |
+| `blocked` | a page with little text and no fields that says "blocked by network security" |
+| `generic` | a page with little text and no fields that asks whether you are a human or a robot |
 
-The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. The badge of reCAPTCHA and a check box in a sign-up form do not count. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
+Little text means fewer than 600 characters that can be seen. A field is a text field, a check box, a list or another element for input that can be seen in the page itself. Fields in frames do not count. The waiting page of Cloudflare is known by its script. Its title and its elements count only on a page with little text and the elements only when they can be seen.
+
+The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. Such a page stays closed to content, captures, forms and actions as long as it has the sign. The badge of reCAPTCHA and the check boxes of reCAPTCHA and hCaptcha do not count. The check box of Cloudflare does not count on a page with fields, such as one to log in or to sign up. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
 
 ## What the user must allow
 
@@ -663,23 +677,41 @@ The file `activity.log` in the data folder says what was done in your profiles. 
 ```
 
 - `profile` is the name of the profile at that moment.
-- `url` is the address of the page when the action ended. It is there when there is a page. User name, password and fragment are left out. Each value in the query is replaced by `…` and its key stays. A part of the query without `=` is replaced as a whole. Of an address that is not on the web only the scheme is shown, such as `about:`. An address is cut after 2,000 characters.
+- `url` is the address of the page when the action ended. For a question it is the page that the user was asked about. It is there when there is a page. User name, password and fragment are left out. Each value in the query is replaced by `…` and its key stays. A part of the query without `=` is replaced as a whole. Of an address that is not on the web only the scheme is shown, such as `about:`. An address is cut after 2,000 characters.
 - `outcome` is `ok` or the code of the [error](#errors). A call whose client went away has `client_gone`.
 
 These are the actions:
 
 | Action | When |
 |---|---|
-| `tab.open`, `navigate`, `content`, `capture`, `tab.close` | the calls on a tab. When the engine closes a tab by itself, `reason` is `idle`, `error`, `challenge` or `capture`. The last one is the end of a `POST /capture`. |
+| `tab.open`, `navigate`, `content`, `capture`, `tab.close` | the calls on a tab. A `tab.close` that no call asked for has a `reason`, see below. |
 | `action.click` and so on, one for each type | each action of a list, up to the one that failed |
 | `form.fill`, `form.submit` | the fields were filled in, the form was sent |
 | `approval.asked`, `approval.allowed`, `approval.denied` | a question to the user and the answer. `kind` is `submit`, `upload`, `profile.rename` or `profile.delete`. |
 | `challenge.seen`, `challenge.cleared` | a challenge came and went. `challenge` has its kind. |
-| `profile.create`, `profile.rename`, `profile.delete` | the calls for profiles |
+| `profile.create`, `profile.rename`, `profile.delete` | the calls for profiles. A profile that could not be created has no line, because it has no id. |
 | `browser.open` | the user opened the browser of a profile |
+
+These are the values of `reason`:
+
+| Reason | Why the tab was closed |
+|---|---|
+| `idle` | no call used it for 30 minutes |
+| `error` | a call failed or ran out of time, or the page crashed |
+| `capture` | a `POST /capture` was done with it |
+| `challenge` | nobody solved the challenge in a tab of `POST /capture` |
+| `too_many_tabs` | a page opened it and the profile was full. The line has no `tabId`. |
+| `opener_closed` | a page opened it while the engine closed the tab of that page. The line has no `tabId`. |
+| `profile_closed` | the engine closed the browser of the profile, also because the profile is deleted or the engine stops |
+
+A tab that the user closes has no line. Neither have the tabs of a browser that the user quits or that ends by itself.
+
+A call for actions or a form that ends before its first action has one line with the code of the error. It names the first action of the list or `form.fill`. This happens when the call waits too long for another one, when its client goes away in that time or when the user is being asked about the tab. The line of a capture with `save` comes after the file is saved, so its `outcome` is the one of the whole call.
 
 A call that names no known tab or profile and a call with a wrong body have no line.
 
 The log never has typed texts, the values of forms, selectors, refs, pressed keys, the paths of files, cookies, the token, titles, the content of pages or the messages of errors. An upload of the log is refused like that of any other file in the data folder. The path and the keys of an address come from the site and stay as they are.
 
-When the file is larger than 5 MB before a new line, it is renamed to `activity.log.1` and a new one starts. An older `activity.log.1` is deleted then. If the log can't be written, the engine says so once on stderr and goes on with its work.
+When the file is larger than 5 MB before a new line, it is renamed to `activity.log.1` and a new one starts. An older `activity.log.1` is deleted then. If the file can't be renamed, for example because a folder has the name `activity.log.1`, the engine says so once on stderr and goes on in the same file.
+
+If the log can't be written, the engine says so once on stderr and goes on with its work. If a line was cut short, for example because the disk was full, the next one still begins on a line of its own. If something other than a file has the name `activity.log` when the engine starts, there is no activity log until the next start. When the disk is so slow that 10,000 lines wait for it, new lines are left out until it has caught up. When the engine stops, it waits 1.5 seconds at most for the last lines.

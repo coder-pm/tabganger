@@ -20,6 +20,8 @@ export class Job {
   #end: number | null = null
   /** What was left when the clock stopped. */
   #left: number
+  /** How many waits for the user are under way. One can be inside of another. */
+  #waits = 0
 
   constructor(caller: AbortSignal, timeoutMs: number) {
     this.signal = AbortSignal.any([caller, this.#deadline.signal])
@@ -33,11 +35,11 @@ export class Job {
 
   /** Waits for the user. That time does not count. */
   async offTheClock<T>(work: () => Promise<T>): Promise<T> {
-    this.#stop()
+    if (this.#waits++ === 0) this.#stop()
     try {
       return await work()
     } finally {
-      this.#start()
+      if (--this.#waits === 0) this.#start()
     }
   }
 

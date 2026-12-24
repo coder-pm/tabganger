@@ -7,7 +7,12 @@ import type { ApprovalRequest, EngineMessage } from './protocol.ts'
 export interface Question extends Pick<ApprovalRequest, 'kind' | 'profileId' | 'profileName' | 'url' | 'summary'> {
   /** For a question about a tab. Each tab can have one open question. */
   tabId?: string
+  /** The address of the page as it is, for the activity log. */
+  pageUrl?: string
 }
+
+/** What the activity log needs besides the question itself. */
+type About = Pick<Question, 'tabId' | 'pageUrl'>
 
 interface Options {
   mode: ApproveMode
@@ -16,12 +21,12 @@ interface Options {
   /** Called after the list of open questions has changed. */
   changed: () => void
   /** Called when the user is asked and when the user has answered. */
-  note: (action: 'approval.asked' | 'approval.allowed' | 'approval.denied', request: ApprovalRequest, tabId: string | undefined) => void
+  note: (action: 'approval.asked' | 'approval.allowed' | 'approval.denied', request: ApprovalRequest, about: About) => void
 }
 
 interface OpenQuestion {
   request: ApprovalRequest
-  tabId: string | undefined
+  about: About
   /** Settles the question once and takes it off the list. */
   settle: (error: ApiError | null) => void
 }
@@ -46,9 +51,9 @@ export class Approvals {
     signal.throwIfAborted()
     if (mode === 'allow') return
     if (mode === 'deny') throw denied()
-    const { kind, profileId, tabId } = question
+    const { kind, profileId, tabId, pageUrl } = question
     for (const open of this.#open.values()) {
-      if (open.tabId !== tabId) continue
+      if (open.about.tabId !== tabId) continue
       if (tabId !== undefined) throw tabPending()
       if (open.request.kind !== kind || open.request.profileId !== profileId) continue
       throw new ApiError(
@@ -79,8 +84,9 @@ export class Approvals {
       else resolve()
     }
     signal.addEventListener('abort', abort, { once: true })
-    this.#open.set(requestId, { request, tabId, settle })
-    note('approval.asked', request, tabId)
+    const about = { tabId, pageUrl }
+    this.#open.set(requestId, { request, about, settle })
+    note('approval.asked', request, about)
     send({ type: 'approval.request', ...request })
     changed()
     await promise
@@ -95,7 +101,7 @@ export class Approvals {
       throw new EngineError('approval_not_found', 'This question is no longer open. Nothing was done.')
     }
     question.settle(allow ? null : denied())
-    this.#options.note(allow ? 'approval.allowed' : 'approval.denied', question.request, question.tabId)
+    this.#options.note(allow ? 'approval.allowed' : 'approval.denied', question.request, question.about)
     this.#options.changed()
   }
 

@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { errorFields } from './errors.ts'
+import type { PassChallenge } from './handoff.ts'
 import { randomLetters } from './ids.ts'
 import type { Line, Step } from './jobs.ts'
 import { unlessAborted } from './jobs.ts'
@@ -45,9 +46,10 @@ interface Tools {
   tmpDir: string
   /** For the part of a capture that takes much memory. */
   line: Line
+  passChallenge: PassChallenge
 }
 
-export async function capturePage(pointer: Pointer, options: CaptureOptions, { step, limits, tmpDir, line }: Tools): Promise<Capture> {
+export async function capturePage(pointer: Pointer, options: CaptureOptions, { step, limits, tmpDir, line, passChallenge }: Tools): Promise<Capture> {
   const { page } = pointer
   const { format } = options
   const change = new AbortController()
@@ -73,7 +75,7 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
     const document = await documentOf(session, samePage)
     const { left, top } = await samePage(() => pageSize(page))
     const back = format === 'png' && !options.fullPage ? { left, top } : { left: 0, top: 0 }
-    await loadLazyContent(pointer, samePage, limits, back)
+    await loadLazyContent(pointer, samePage, limits, back, passChallenge)
 
     const target = await openTempFile(tmpDir)
     file = target

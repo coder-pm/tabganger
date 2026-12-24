@@ -24,9 +24,19 @@ export interface Visitor {
   job: Job
   /** How long this call still waits for the user, in all of its checks together. */
   patience: { leftMs: number }
-  /** Runs around every wait. For what has to be out of the page while the user is in it. */
-  around?: (wait: () => Promise<void>) => Promise<void>
+  /**
+   * Called when a wait begins and after each look that got an answer, with what the page shows then. For
+   * what must be out of the page while the user is in it. Returns true when the page can be another one
+   * after that.
+   */
+  shown?: (challenge: ChallengeKind | null) => Promise<boolean>
 }
+
+/**
+ * Resolves when the page shows no challenge, to true when it had to wait for that. Nothing is done in a
+ * page with one. With `now and then`, it only looks when the last look of the call was a while ago.
+ */
+export type PassChallenge = (when?: 'now' | 'now and then') => Promise<boolean>
 
 interface Mark<T> {
   readonly tab: T
@@ -68,15 +78,28 @@ export class Handoffs<T extends ChallengedTab> {
     return this.#marks.has(tabId)
   }
 
+  /** The looks of one call at its tab. */
+  passer(tab: T, visitor: Visitor): PassChallenge {
+    let last = -Infinity
+    return async (when = 'now') => {
+      if (when === 'now and then' && performance.now() - last < this.#options.limits.challengeLookMs) return false
+      try {
+        return await this.pass(tab, visitor)
+      } finally {
+        last = performance.now()
+      }
+    }
+  }
+
   /**
    * Resolves when the page shows no challenge: to true when it had to wait for that. Rejects with
    * `challenge_required` when the challenge is still there after the time of the call.
    */
   async pass(tab: T, visitor: Visitor): Promise<boolean> {
-    const { step, job, around = (wait) => wait() } = visitor
+    const { step, job } = visitor
     const known = this.#marks.get(tab.id)
     const kind = await step(() => lookForChallenge(tab.page))
-    if (known && kind === null && (await step(() => this.#isGone(tab.page)))) {
+    if (known && kind === null && (await step(() => this.#look(tab.page))) === null) {
       this.#clear(known)
       return false
     }
@@ -84,7 +107,7 @@ export class Handoffs<T extends ChallengedTab> {
     const challenge = kind ?? known?.entry.challenge
     if (!challenge) return false
     if (!known) this.#options.note(tab, 'challenge.seen', challenge)
-    await job.offTheClock(() => around(() => this.#wait(tab, challenge, visitor)))
+    await job.offTheClock(() => this.#wait(tab, challenge, visitor))
     return true
   }
 
@@ -100,21 +123,27 @@ export class Handoffs<T extends ChallengedTab> {
     for (const mark of this.#marks.values()) this.#remove(mark)
   }
 
-  async #wait(tab: T, challenge: ChallengeKind, { step, patience }: Visitor): Promise<void> {
+  async #wait(tab: T, first: ChallengeKind, visitor: Visitor): Promise<void> {
     const { limits, note } = this.#options
+    const { patience, shown } = visitor
+    let challenge = first
     let mark = this.#marks.get(tab.id)
     if (mark) this.#hold(mark)
+    const seen = (kind: ChallengeKind): void => {
+      challenge = kind
+      if (mark && this.#isCurrent(mark)) this.#mark(tab, kind)
+    }
     try {
+      await shown?.(first)
       // Many of them pass without the user.
-      if (await this.#waitUntilGone(tab.page, step, limits.challengeGraceMs)) {
+      if ((await this.#waitUntilGone(tab.page, visitor, limits.challengeGraceMs, seen)).isGone) {
         if (mark) this.#clear(mark)
         else note(tab, 'challenge.cleared', challenge)
         return
       }
       mark = this.#mark(tab, challenge)
-      const started = performance.now()
-      const isGone = await this.#waitUntilGone(tab.page, step, patience.leftMs)
-      patience.leftMs = Math.max(0, patience.leftMs - (performance.now() - started))
+      const { isGone, tookMs } = await this.#waitUntilGone(tab.page, visitor, patience.leftMs, seen)
+      patience.leftMs = Math.max(0, patience.leftMs - tookMs)
       if (isGone) return this.#clear(mark)
     } finally {
       if (mark) this.#letGo(mark)
@@ -125,20 +154,36 @@ export class Handoffs<T extends ChallengedTab> {
     )
   }
 
-  async #waitUntilGone(page: Page, step: Step, ms: number): Promise<boolean> {
-    const end = performance.now() + ms
-    for (let left = ms; left > 0; left = end - performance.now()) {
+  /** The time that the user takes for a question about a form is not in `tookMs`. */
+  async #waitUntilGone(page: Page, { step, shown }: Visitor, ms: number, seen: (kind: ChallengeKind) => void): Promise<{ isGone: boolean; tookMs: number }> {
+    let started = performance.now()
+    for (let left = ms; left > 0; left = started + ms - performance.now()) {
       await step(() => sleep(Math.min(this.#options.limits.challengeLookMs, left)))
-      if (await step(() => this.#isGone(page))) return true
+      const look = async (): Promise<ChallengeKind | null | undefined> => {
+        const kind = await step(() => this.#look(page))
+        if (kind) seen(kind)
+        return kind
+      }
+      let kind = await look()
+      const before = performance.now()
+      if (kind !== undefined && (await shown?.(kind))) {
+        started += performance.now() - before
+        kind = await look()
+      }
+      if (kind === null) return { isGone: true, tookMs: performance.now() - started }
     }
-    return false
+    return { isGone: false, tookMs: ms }
   }
 
-  /** A page that does not answer may still show it. One that has just come may not show it yet. */
-  async #isGone(page: Page): Promise<boolean> {
-    if ((await lookForChallenge(page)) !== null) return false
+  /**
+   * What `lookForChallenge` returns. A page that does not answer may still show it. One that has just
+   * come may not show it yet, so it is asked once more.
+   */
+  async #look(page: Page): Promise<ChallengeKind | null | undefined> {
+    const kind = await lookForChallenge(page)
+    if (kind !== null) return kind
     await page.waitForLoadState('load', { timeout: this.#options.limits.arriveMs }).catch(() => {})
-    return (await lookForChallenge(page)) === null
+    return lookForChallenge(page)
   }
 
   /** Tells the user. A tab that is marked already gets the challenge and the address it has now. */
@@ -184,10 +229,11 @@ export class Handoffs<T extends ChallengedTab> {
   }
 
   async #lookLate(mark: Mark<T>): Promise<void> {
-    const isGone = await this.#isGone(mark.tab.page)
+    const kind = await this.#look(mark.tab.page)
     // A call that has come in between looks by itself.
     if (!this.#isCurrent(mark) || mark.isHeld) return
-    if (isGone) return this.#clear(mark)
+    if (kind === null) return this.#clear(mark)
+    if (kind) this.#mark(mark.tab, kind)
     if (performance.now() < mark.lateEnd) return this.#watch(mark)
     this.#remove(mark)
     this.#options.gaveUp(mark.tab)

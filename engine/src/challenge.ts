@@ -20,15 +20,36 @@ const PERIMETERX_ID = 'px-captcha'
 /** In lower case. */
 const BLOCKED = ['blocked by network security']
 const GENERIC = ['verify you are human', 'verify that you are human', 'are you a robot']
-const GOOGLE_HOST = /^(www\.)?google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$/
+const GOOGLE_HOST = /^((www|ipv4|ipv6)\.)?google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$/
+/** The field in which the box of Cloudflare puts its answer. */
+const TURNSTILE_FIELD = 'cf-turnstile-response'
+
+/** The addresses of the services themselves. */
+const SERVICES = {
+  cloudflare: ({ hostname }: URL) => hostname === 'challenges.cloudflare.com',
+  recaptcha: (url: URL) => (GOOGLE_HOST.test(url.hostname) || isIn(url, 'recaptcha.net')) && url.pathname.startsWith('/recaptcha/'),
+  hcaptcha: (url: URL) => isIn(url, 'hcaptcha.com'),
+  datadome: (url: URL) => isIn(url, 'captcha-delivery.com'),
+}
 
 /** The addresses of the frames in which the services show something. */
 const FRAMES = {
-  cloudflare: ({ hostname }: URL) => hostname === 'challenges.cloudflare.com',
+  cloudflare: SERVICES.cloudflare,
   // The badge and the check box are other frames of the same service.
   recaptcha: ({ pathname }: URL) => pathname.includes('/recaptcha/') && pathname.includes('/bframe'),
-  hcaptcha: (url: URL) => isIn(url, 'hcaptcha.com') && url.href.includes('frame=challenge'),
-  datadome: (url: URL) => isIn(url, 'captcha-delivery.com'),
+  hcaptcha: (url: URL) => SERVICES.hcaptcha(url) && url.href.includes('frame=challenge'),
+  datadome: SERVICES.datadome,
+}
+
+/** Whether a frame inside of a page belongs to one of the services. Its forms are no business of the engine. */
+export function isServiceFrame(frame: Frame): boolean {
+  const address = URL.parse(frame.url())
+  return frame.parentFrame() !== null && address !== null && Object.values(SERVICES).some((isOne) => isOne(address))
+}
+
+/** Whether the challenge takes the place of the page. The others lie over an ordinary page. */
+export function takesWholePage(kind: ChallengeKind): boolean {
+  return kind !== 'recaptcha' && kind !== 'hcaptcha'
 }
 
 interface FrameFacts {
@@ -51,6 +72,10 @@ export interface ChallengeFacts {
   elements: Array<{ id: string; isVisible: boolean }>
   /** The frames whose address is one of the known ones. */
   frames: FrameFacts[]
+  /** The number of fields that can be seen in the page itself, without its frames. */
+  fields: number
+  /** The box of Cloudflare has its answer. What the answer is stays in the page. */
+  isTurnstileSolved: boolean
 }
 
 /** The part of an element in the page that `placeOf` uses. */
@@ -76,6 +101,19 @@ const PAGE_FACTS = `(() => {
   const [title, body, scripts] = ['title', 'body', 'scripts'].map((name) => Reflect.get(Document.prototype, name, document))
   const text = String(body?.innerText ?? '').replace(/\\s+/g, ' ').trim()
   const lower = text.toLowerCase()
+  const all = (tree, selector) => [...(tree === document ? Document : DocumentFragment).prototype.querySelectorAll.call(tree, selector)]
+  // The document and every open shadow root in it.
+  const trees = [document]
+  for (const tree of trees) for (const element of all(tree, '*')) {
+    const root = Reflect.get(Element.prototype, 'shadowRoot', element)
+    if (root) trees.push(root)
+  }
+  const inTrees = (selector) => trees.flatMap((tree) => all(tree, selector)).filter((element) => element instanceof HTMLElement)
+  const noFields = ['hidden', 'submit', 'button', 'reset', 'image']
+  const isField = (element) =>
+    element instanceof HTMLInputElement
+      ? !noFields.includes(element.type)
+      : element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || Reflect.get(HTMLElement.prototype, 'isContentEditable', element)
   return {
     title,
     textLength: text.length,
@@ -85,6 +123,8 @@ const PAGE_FACTS = `(() => {
       const element = Document.prototype.getElementById.call(document, id)
       return element ? [{ id, isVisible: placeOf(element).isVisible }] : []
     }),
+    fields: inTrees('input, textarea, select, [contenteditable]').filter((element) => isField(element) && placeOf(element).isVisible).length,
+    isTurnstileSolved: inTrees('input[name="${TURNSTILE_FIELD}"]').some((input) => input.value !== ''),
   }
 })()`
 
@@ -126,27 +166,31 @@ async function placeOfFrame(frame: Frame): Promise<Omit<FrameFacts, 'src'>> {
  * The challenge that a page shows, or null. A rule of thumb: this file has every sign the engine knows.
  * The order of the checks is the order of the kinds.
  */
-export function kindOf({ url, title, textLength, phrases, scripts, elements, frames }: ChallengeFacts): ChallengeKind | null {
+export function kindOf({ url, title, textLength, phrases, scripts, elements, frames, fields, isTurnstileSolved }: ChallengeFacts): ChallengeKind | null {
   const isShort = textLength < SHORT_PAGE
+  /** Someone who has to log in or sign up there sees fields. */
+  const isBare = isShort && fields === 0
   const hasFrame = (kind: keyof typeof FRAMES, least = 0): boolean =>
     frames.some(({ src, width, height, isVisible }) => {
       const address = URL.parse(src)
       return isVisible && width >= least && height >= least && address !== null && FRAMES[kind](address)
     })
-  const says = (known: string[]): boolean => isShort && known.some((phrase) => phrases.includes(phrase))
+  const hasElement = (ids: string[]): boolean => elements.some(({ id, isVisible }) => isVisible && ids.includes(id))
+  const says = (known: string[]): boolean => isBare && known.some((phrase) => phrases.includes(phrase))
   if (
-    TITLES.includes(title.trim().toLowerCase()) ||
     // Without the second part it is the script that Cloudflare puts on ordinary pages.
     scripts.some((src) => src.includes('/cdn-cgi/challenge-platform/') && src.includes('/orchestrate/')) ||
-    elements.some(({ id }) => CLOUDFLARE_IDS.includes(id)) ||
-    (isShort && hasFrame('cloudflare'))
+    // An ordinary page can have such a title or such an id too.
+    (isShort && (TITLES.includes(title.trim().toLowerCase()) || hasElement(CLOUDFLARE_IDS))) ||
+    // The box is also a part of ordinary forms and stays there once it is solved.
+    (isBare && !isTurnstileSolved && hasFrame('cloudflare'))
   ) {
     return 'cloudflare'
   }
   if (hasFrame('recaptcha', LARGE_FRAME)) return 'recaptcha'
   if (hasFrame('hcaptcha', LARGE_FRAME)) return 'hcaptcha'
   if (hasFrame('datadome')) return 'datadome'
-  if (elements.some(({ id, isVisible }) => id === PERIMETERX_ID && isVisible)) return 'perimeterx'
+  if (hasElement([PERIMETERX_ID])) return 'perimeterx'
   const address = URL.parse(url)
   if (address && GOOGLE_HOST.test(address.hostname) && address.pathname.startsWith('/sorry/')) return 'google_sorry'
   if (says(BLOCKED)) return 'blocked'

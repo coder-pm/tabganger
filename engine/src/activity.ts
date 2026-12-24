@@ -1,4 +1,4 @@
-import { chmodSync, constants, lstatSync } from 'node:fs'
+import { chmodSync, constants, existsSync, lstatSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open, rename } from 'node:fs/promises'
 import type { Action } from './actions.ts'
@@ -7,8 +7,12 @@ import { errorFields } from './errors.ts'
 import { log } from './log.ts'
 import type { DataPaths } from './paths.ts'
 import type { ApprovalRequest } from './protocol.ts'
+import { within } from './time.ts'
 
 const MODE = 0o600
+const STOP_LIMIT_MS = 1_500
+/** So many lines may wait for the disk. */
+const MAX_WAITING = 10_000
 
 export type ActivityAction =
   | 'tab.open'
@@ -30,7 +34,7 @@ export type ActivityAction =
   | 'browser.open'
 
 /** Why the engine has closed a tab by itself. */
-export type CloseReason = 'idle' | 'error' | 'capture' | 'challenge'
+export type CloseReason = 'idle' | 'error' | 'capture' | 'challenge' | 'too_many_tabs' | 'opener_closed' | 'profile_closed'
 
 /**
  * One line of the log. What was typed, selectors, refs, file paths, titles, texts of a page and messages
@@ -59,7 +63,12 @@ export class ActivityLog {
   readonly #maxBytes: number
   /** The last write. Never rejects. */
   #queue: Promise<void> = Promise.resolve()
+  /** The number of lines in the queue. */
+  #waiting = 0
+  /** What has been reported and has not been right again since. */
   #hasFailed = false
+  #isStuck = false
+  #isFull = false
   #isOver = false
 
   constructor({ activityFile, oldActivityFile }: Pick<DataPaths, 'activityFile' | 'oldActivityFile'>, maxBytes: number) {
@@ -68,8 +77,20 @@ export class ActivityLog {
     this.#maxBytes = maxBytes
   }
 
-  /** Takes away what others may do with the files of an earlier run. Never fails. */
-  protect(): void {
+  /**
+   * Looks at the files of an earlier run: takes away what others may do with them and ends a half line.
+   * Without a regular file in its place there is no log. Never fails.
+   */
+  start(): void {
+    try {
+      if (lstatSync(this.#file, { throwIfNoEntry: false })?.isFile() === false) {
+        log.warn('the activity log can not be written, because something that is not a file has its name')
+        this.#isOver = true
+        return
+      }
+    } catch {
+      // The first line will tell.
+    }
     for (const file of [this.#file, this.#oldFile]) {
       try {
         const facts = lstatSync(file, { throwIfNoEntry: false })
@@ -78,13 +99,29 @@ export class ActivityLog {
         log.warn('the permissions of the activity log were not changed', errorFields(error))
       }
     }
+    if (existsSync(this.#file)) this.#enqueue('')
   }
 
   /** Never fails and never waits. */
   add({ profileId, profile, action, url, tabId, outcome, ...extra }: ActivityEntry): void {
     if (this.#isOver) return
     // JSON leaves out the fields that are undefined.
-    const line = `${JSON.stringify({ time: new Date().toISOString(), profileId, profile, action, url, tabId, outcome, ...extra })}\n`
+    this.#enqueue(`${JSON.stringify({ time: new Date().toISOString(), profileId, profile, action, url, tabId, outcome, ...extra })}\n`)
+  }
+
+  /** Takes no more lines and resolves when the last one is written or after a short time. */
+  async stop(): Promise<void> {
+    this.#isOver = true
+    if (!(await within(this.#queue, STOP_LIMIT_MS))) log.warn('the last lines of the activity log were not written in time')
+  }
+
+  #enqueue(line: string): void {
+    if (this.#waiting >= MAX_WAITING) {
+      if (!this.#isFull) log.warn('the activity log is too slow, so new lines are left out')
+      this.#isFull = true
+      return
+    }
+    this.#waiting++
     this.#queue = this.#queue.then(async () => {
       try {
         await this.#write(line)
@@ -93,30 +130,47 @@ export class ActivityLog {
         if (!this.#hasFailed) log.warn('the activity log can not be written', errorFields(error))
         this.#hasFailed = true
       }
+      if (--this.#waiting === 0) this.#isFull = false
     })
-  }
-
-  /** Takes no more lines and resolves when the last one is written. */
-  stop(): Promise<void> {
-    this.#isOver = true
-    return this.#queue
   }
 
   async #write(line: string): Promise<void> {
     let file = await this.#open()
     try {
-      if ((await file.stat()).size > this.#maxBytes) {
+      let { size } = await file.stat()
+      if (line !== '' && size > this.#maxBytes && (await this.#putAside())) {
         await file.close()
-        await rename(this.#file, this.#oldFile)
         file = await this.#open()
+        size = (await file.stat()).size
       }
-      await file.appendFile(line)
+      // The disk can have been full in the middle of a line.
+      const isWhole = size === 0 || (await file.read(Buffer.alloc(1), 0, 1, size - 1)).buffer.toString() === '\n'
+      const text = isWhole ? line : `\n${line}`
+      if (text !== '') await file.appendFile(text)
     } finally {
       await file.close()
     }
   }
 
-  #open(): Promise<FileHandle> {
-    return open(this.#file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, MODE)
+  /** Returns false when the file has to stay. The lines then go on in it. */
+  async #putAside(): Promise<boolean> {
+    try {
+      await rename(this.#file, this.#oldFile)
+      this.#isStuck = false
+      return true
+    } catch (error) {
+      if (!this.#isStuck) log.warn('the activity log is full and was not put aside, so it goes on in the same file', errorFields(error))
+      this.#isStuck = true
+      return false
+    }
+  }
+
+  /** Fails for everything but a regular file. Without waiting, because a pipe would hold it for good. */
+  async #open(): Promise<FileHandle> {
+    const { O_RDWR, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = constants
+    const file = await open(this.#file, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, MODE)
+    if ((await file.stat()).isFile()) return file
+    await file.close()
+    throw new Error('not a file')
   }
 }

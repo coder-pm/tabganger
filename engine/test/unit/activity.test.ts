@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -128,4 +131,93 @@ test('the engine corrects the mode of the files at its start and does not touch 
   await second.ok({ type: 'profile.open', profileId })
   await second.engine.stop()
   assert.match(log(), /the activity log can not be written/)
+})
+
+const HALF = '{"time":"half'
+
+test('a half line gets its end before the next line and at the start', async (t) => {
+  const { paths, activity } = setup(t)
+  writeFileSync(paths.activityFile, HALF, { mode: 0o600 })
+  activity.add({ ...ENTRY, tabId: 't_1' })
+  await activity.stop()
+  appendFileSync(paths.activityFile, HALF)
+  const second = new ActivityLog(paths, 1_000_000)
+  second.start()
+  await second.stop()
+  const [first, line, third, end] = readFileSync(paths.activityFile, 'utf8').split('\n')
+  assert.deepEqual([first, third, end], [HALF, HALF, ''])
+  assert.equal((JSON.parse(line ?? '') as ActivityEntry).tabId, 't_1')
+  // Nothing to end and nothing to begin.
+  const size = statSync(paths.activityFile).size
+  const again = new ActivityLog(paths, 1)
+  again.start()
+  await again.stop()
+  assert.equal(statSync(paths.activityFile).size, size)
+  const other = setup(t)
+  other.activity.start()
+  await other.activity.stop()
+  assert.equal(existsSync(other.paths.activityFile), false)
+})
+
+test('a log that can not be put aside goes on in its file', async (t) => {
+  const log = captureLog(t)
+  const { paths, activity } = setup(t, 1_000)
+  mkdirSync(paths.oldActivityFile)
+  for (let n = 0; n < 50; n++) activity.add({ ...ENTRY, tabId: `t_${n}` })
+  await activity.stop()
+  assert.equal(linesOf(paths.activityFile).length, 50)
+  assert.equal(log().split(' warn ').length - 1, 1, log())
+  assert.match(log(), /goes on in the same file/)
+})
+
+test('a pipe in the place of the log is refused and holds nothing up', async (t) => {
+  const log = captureLog(t)
+  const dataDir = tempDir(t)
+  const { activityFile, profilesFile } = dataPaths(dataDir)
+  writeFileSync(profilesFile, '{"version":1,"profiles":[],"deleting":[]}')
+  execFileSync('mkfifo', [activityFile])
+  const engine = await new TestEngine(t, new FakeDriver(), dataDir).start()
+  assert.match(log(), /the activity log can not be written, because something that is not a file has its name/)
+  await engine.ok({ type: 'profile.open', profileId: await engine.create('work') })
+  const started = Date.now()
+  assert.equal(await engine.engine.stop(), true)
+  assert.ok(Date.now() - started < 1_000)
+  assert.equal(log().split('the activity log').length - 1, 1, log())
+
+  // One that comes later fails like every other log that can't be written.
+  const { paths, activity } = setup(t)
+  execFileSync('mkfifo', [paths.activityFile])
+  activity.add(ENTRY)
+  await activity.stop()
+  assert.match(log(), /the activity log can not be written error=Error/)
+})
+
+/** Holds every write until the function that comes back is called. */
+async function holdWrites(t: TestContext): Promise<() => void> {
+  const file = await open(join(tempDir(t), 'any'), 'w')
+  const prototype = Object.getPrototypeOf(file) as FileHandle
+  await file.close()
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const { appendFile } = prototype
+  const { promise, resolve } = Promise.withResolvers<void>()
+  t.mock.method(prototype, 'appendFile', async function (this: FileHandle, text: string) {
+    await promise
+    await appendFile.call(this, text)
+  })
+  return resolve
+}
+
+test('a disk that hangs holds up neither the end nor the memory', async (t) => {
+  const log = captureLog(t)
+  const { paths, activity } = setup(t)
+  const release = await holdWrites(t)
+  for (let n = 0; n < 10_100; n++) activity.add({ ...ENTRY, tabId: `t_${n}` })
+  const started = Date.now()
+  await activity.stop()
+  assert.ok(Date.now() - started < 3_000)
+  assert.equal(log().split('new lines are left out').length - 1, 1)
+  assert.match(log(), /were not written in time/)
+  release()
+  await waitFor('the lines', () => linesOf(paths.activityFile).length === 10_000)
+  assert.equal(linesOf(paths.activityFile).at(-1)?.tabId, 't_9999')
 })

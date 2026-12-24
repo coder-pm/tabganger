@@ -174,7 +174,7 @@ test('a screen with two device pixels per CSS pixel', async (t) => {
   onCleanup(t, () => context.close())
   const page = firstTab(context)
   const pointer = new Pointer(page)
-  const tools = { step: <T>(work: () => Promise<T>) => work(), limits: DEFAULT_LIMITS, tmpDir, line: new Line(1) }
+  const tools = { step: <T>(work: () => Promise<T>) => work(), limits: DEFAULT_LIMITS, tmpDir, line: new Line(1), passChallenge: () => Promise.resolve(false) }
   const take = async (fullPage: boolean): Promise<Pixels> => {
     const { file, size } = await capturePage(pointer, { format: 'png', fullPage }, tools)
     const bytes = Buffer.alloc(size)

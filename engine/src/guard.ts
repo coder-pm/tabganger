@@ -1,4 +1,5 @@
 import type { CDPSession, Frame, Page } from 'patchright'
+import { isServiceFrame } from './challenge.ts'
 import type { FrameWaits } from './frame-waits.ts'
 import { LOOK_MS } from './frame-waits.ts'
 import { callIfThere, callPage, install } from './page-call.ts'
@@ -40,7 +41,8 @@ export function takeGuardsOut(frames: Frame[]): void {
 
 /**
  * Keeps the guard in every frame of one tab. A page can lose it at any time: frames come and go, a
- * script can write a page anew or make a shadow root. So it is put in again and again until the end.
+ * script can write a page anew or make a shadow root. So it is put in again and again until the end. The
+ * frames of the challenge services are left alone.
  */
 export class Guard {
   readonly isLeaving: () => boolean
@@ -78,7 +80,7 @@ export class Guard {
   async arm(): Promise<void> {
     const { isLeaving } = this
     await Promise.all(
-      this.#page.frames().map(async (frame) => {
+      this.#frames().map(async (frame) => {
         const armed = this.#armFrame(frame)
         // While the page leaves, it does not answer and still has the guard.
         if (!(await this.#waits.answers(frame, armed, { isLeaving }))) return
@@ -114,12 +116,20 @@ export class Guard {
     // It can belong to another process now. The main frame keeps its session wherever the tab goes.
     if (frame !== this.#page.mainFrame()) this.#drop(frame)
     this.#finds.delete(frame)
-    void this.#armFrame(frame)
+    if (!isServiceFrame(frame)) return void this.#armFrame(frame)
+    this.#forms.delete(frame)
+    // What was on its way to the page before can have reached this one.
+    callIfThere(frame, 'disarm', this.#call).catch(() => {})
+  }
+
+  /** The frames that get the guard. */
+  #frames(): Frame[] {
+    return this.#page.frames().filter((frame) => !isServiceFrame(frame))
   }
 
   /** Leaves out what has not answered since the last round. */
   readonly #round = (): void => {
-    for (const frame of this.#page.frames()) if (!this.#arming.has(frame)) void this.#armFrame(frame)
+    for (const frame of this.#frames()) if (!this.#arming.has(frame)) void this.#armFrame(frame)
     this.#search()
   }
 
@@ -156,7 +166,7 @@ export class Guard {
    * holds only its own.
    */
   #search(isThorough = false): void {
-    for (const root of this.#page.frames()) {
+    for (const root of this.#frames()) {
       if (this.#searching.has(root)) continue
       const searching = this.#sessionOf(root)
         .then((session) => (session && !this.#over ? this.#findClosed(root, session, isThorough) : undefined))
@@ -236,7 +246,7 @@ export class Guard {
 
   /** The frame and those inside of it that its session covers. */
   #framesOf(root: Frame): Frame[] {
-    return this.#page.frames().filter((frame) => {
+    return this.#frames().filter((frame) => {
       let one: Frame | null = frame
       // Of one whose session is not there yet nobody knows whether it hangs.
       while (one && this.#sessions.get(one) === null) one = one.parentFrame()

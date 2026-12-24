@@ -9,7 +9,7 @@ import { Approvals } from './approvals.ts'
 import type { ApproveMode } from './args.ts'
 import type { BrowserDriver, BrowserSession } from './browser/driver.ts'
 import { LaunchError } from './browser/driver.ts'
-import type { Capture, CaptureOptions } from './capture.ts'
+import type { CaptureOptions } from './capture.ts'
 import { captureFolder, isInside, saveCapture } from './capture.ts'
 import { checkDataFolder, dataDirUnusable, refuseManagedFolder } from './data-folder.ts'
 import { EngineError, errorFields, FatalError } from './errors.ts'
@@ -23,7 +23,7 @@ import type { Profile } from './profiles.ts'
 import { profileNotFound, ProfileStore } from './profiles.ts'
 import type { BrowserView, Command, EngineMessage, ProfileStatus, ProfileView, StateMessage } from './protocol.ts'
 import { PROTOCOL_VERSION } from './protocol.ts'
-import type { OpenPage, Times, Visit } from './tabs.ts'
+import type { Keeper, OpenPage, Times, Visit } from './tabs.ts'
 import { Tabs } from './tabs.ts'
 import { within } from './time.ts'
 import { loggedAddress } from './urls.ts'
@@ -128,8 +128,8 @@ export class Engine implements ApiHost {
       timeoutMs: this.limits.approvalMs,
       send: options.send,
       changed: () => this.sendState(),
-      note: (action, { kind, profileId, url }, tabId) =>
-        this.#note({ profileId, action, url: url === null ? undefined : loggedAddress(url), tabId, outcome: 'ok', kind }),
+      note: (action, { kind, profileId }, { tabId, pageUrl }) =>
+        this.#note({ profileId, action, url: pageUrl === undefined ? undefined : loggedAddress(pageUrl), tabId, outcome: 'ok', kind }),
     })
     this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port })
   }
@@ -256,7 +256,7 @@ export class Engine implements ApiHost {
     times: Times,
     caller: AbortSignal,
   ): Promise<CapturedFile> {
-    return this.#captured(save, caller, () => this.tabs.capture(tabId, options, times, caller))
+    return this.tabs.capture(tabId, options, times, caller, this.#keeper(save, caller))
   }
 
   captureUrl(
@@ -266,10 +266,7 @@ export class Engine implements ApiHost {
     save: boolean,
     caller: AbortSignal,
   ): Promise<CapturedFile> {
-    return this.#captured(save, caller, async () => ({
-      profileId,
-      capture: await this.tabs.captureUrl(profileId, visit, options, caller),
-    }))
+    return this.tabs.captureUrl(profileId, visit, options, caller, this.#keeper(save, caller))
   }
 
   renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile> {
@@ -350,7 +347,7 @@ export class Engine implements ApiHost {
       const store = await ProfileStore.load(paths)
       rmSync(paths.tmpDir, { recursive: true, force: true })
       mkdirSync(paths.tmpDir, { mode: 0o700 })
-      this.#activity.protect()
+      this.#activity.start()
       await this.#checkBrowser()
       signal.throwIfAborted()
       checkDefaultProfile(store, this.#config.defaultProfile)
@@ -454,19 +451,21 @@ export class Engine implements ApiHost {
     }
   }
 
-  async #captured(
-    save: boolean,
-    caller: AbortSignal,
-    take: () => Promise<{ profileId: string; capture: Capture }>,
-  ): Promise<CapturedFile> {
-    // A folder that can't be used is refused before the work.
-    const folder = save ? await captureFolder(this.#config.captureDir, this.#paths.dataDir) : null
-    const { profileId, capture } = await take()
-    try {
-      return { ...capture, savedAs: folder === null ? null : await saveCapture(capture, folder, profileId, caller) }
-    } catch (error) {
-      await capture.file.close()
-      throw error
+  #keeper(save: boolean, caller: AbortSignal): Keeper<CapturedFile> {
+    let folder: string | null = null
+    return {
+      saves: save,
+      check: async () => {
+        if (save) folder = await captureFolder(this.#config.captureDir, this.#paths.dataDir)
+      },
+      keep: async (capture, profileId) => {
+        try {
+          return { ...capture, savedAs: folder === null ? null : await saveCapture(capture, folder, profileId, caller) }
+        } catch (error) {
+          await capture.file.close()
+          throw error
+        }
+      },
     }
   }
 

@@ -2,7 +2,7 @@
 const SIGNS: Record<string, { title?: string; body: string }> = {
   title: { title: 'Just a moment...', body: '<p>Checking</p>' },
   script: { body: '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>' },
-  form: { body: '<form id="challenge-form"></form>' },
+  form: { body: '<form id="challenge-form">Checking</form>' },
   recaptcha: { body: '<iframe src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>' },
   perimeterx: { body: '<div id="px-captcha" style="width:300px;height:100px">Press and hold</div>' },
   blocked: { body: '<p>You have been Blocked by\nnetwork security.</p>' },
@@ -22,10 +22,12 @@ export function challengePage(query: URLSearchParams): { title: string; body: st
   if (sign === 'none') return { title: 'Cleared', body: '<p>Welcome</p>' }
   const { title = 'Check', body } = SIGNS[sign] ?? { body: '' }
   const ms = query.get('ms')
+  // Such a text counts only on a page without fields.
+  const field = sign === 'blocked' || sign === 'generic' ? '' : '<input id="field" aria-label="Field">'
   return {
     title,
     body: `<div id="sign">${body}</div><form id="pass" method="post" action="/challenge"></form>
-      <p><button id="button">Button</button> <input id="field" aria-label="Field"></p>
+      <p><button id="button">Button</button> ${field}</p>
       <script>
         for (const type of ['mousedown', 'mousemove', 'wheel', 'keydown', 'input', 'scroll']) {
           addEventListener(type, (event) => { document.body.dataset.touched = [document.body.dataset.touched ?? '', type + (event.isTrusted ? '' : ' of a script')].join(' ').trim() }, true)

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Page, Request } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
+import type { PassChallenge } from './handoff.ts'
 import type { Box } from './human.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
@@ -51,6 +52,8 @@ interface Scroller {
   scrollBy(distance: number): void
   /** Scrolls the page to the place and every box that got the wheel to where it was. */
   putBack(place: Place): void
+  /** Leaves the page as it is now. */
+  leave(): void
 }
 
 const SCROLLER = `(() => {
@@ -88,6 +91,7 @@ const SCROLLER = `(() => {
   }
   // Not passive, so that it runs before the box moves.
   addEventListener('wheel', note, { capture: true, passive: false })
+  const leave = () => removeEventListener('wheel', note, { capture: true })
   return {
     point: (field) => {
       const isOver = (x, y) => field && x > field.left - 1 && x < field.right + 1 && y > field.top - 1 && y < field.bottom + 1
@@ -100,10 +104,11 @@ const SCROLLER = `(() => {
     // At once, also on a page that asks for smooth scrolling.
     scrollBy: (distance) => scrollBy({ top: distance, behavior: 'instant' }),
     putBack: (place) => {
-      removeEventListener('wheel', note, { capture: true })
+      leave()
       for (const [box, was] of boxes) box.scrollTo({ ...was, behavior: 'instant' })
       scrollTo({ ...place, behavior: 'instant' })
     },
+    leave,
   }
 })()`
 
@@ -115,18 +120,30 @@ export function pageSize(page: Page): Promise<PageSize> {
  * Scrolls through the page from its top like a user, so that it loads what it holds back until it is
  * seen. Waits for that and goes back to the given place, also when it fails.
  */
-export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limits, back: Place): Promise<void> {
+export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limits, back: Place, passChallenge: PassChallenge): Promise<void> {
   const { page } = pointer
   const network = new Network(page)
   const scroller = await step(() => page.evaluateHandle<Scroller>(SCROLLER))
   let pointed = false
+  /** The page can have a challenge now. */
+  let isHeldUp = false
   const putBack = async (): Promise<void> => {
     // Out of the window. In it, the mouse could keep a menu or a preview open in the picture.
     if (pointed) await pointer.move({ x: -1, y: -1 })
     await page.evaluate(([scroller, place]) => scroller.putBack(place), [scroller, back] as const)
   }
   try {
-    const end = Date.now() + limits.lazyMs
+    let end = Date.now() + limits.lazyMs
+    /** The time that the user needs for a challenge does not count. */
+    const pass = async (): Promise<void> => {
+      const started = Date.now()
+      isHeldUp = true
+      const hasWaited = await passChallenge('now and then')
+      isHeldUp = false
+      if (!hasWaited) return
+      end += Date.now() - started
+      size = await step(() => pageSize(page))
+    }
     let steps = limits.lazySteps
     let wheel = true
     await step(() => askPage(page, `scrollTo({ left: 0, top: 0, behavior: 'instant' })`))
@@ -136,6 +153,7 @@ export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limi
       const { height } = size
       let still = 0
       while (steps > 0 && still < STILL_STEPS && Date.now() < end) {
+        await pass()
         const left = size.height - size.windowHeight - size.top
         if (left < 1) break
         // Larger steps on a page that would not be done otherwise.
@@ -165,11 +183,14 @@ export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limi
       // A page that loads more at its end has grown by now.
       if (size.height <= height || steps === 0 || Date.now() >= end) break
     }
+    await pass()
     await step(putBack)
     await step(() => sleep(REACT_MS))
   } catch (error) {
+    // Nothing is scrolled in a page with a challenge.
+    if (isHeldUp) await restore(page, scroller.evaluate((scroller) => scroller.leave()))
     // Another page has a place of its own.
-    if (!(error instanceof ApiError && error.code === 'page_changed')) await restore(page, putBack())
+    else if (!(error instanceof ApiError && error.code === 'page_changed')) await restore(page, putBack())
     throw error
   } finally {
     network.stop()

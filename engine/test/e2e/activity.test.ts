@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { onPicture } from '../helpers/capture.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 type Line = Record<string, string>
 
@@ -256,4 +258,210 @@ test('a call whose client went away says so in its line', async (t) => {
   await assert.rejects(call, { name: 'AbortError' })
   const after = await lines(acting, before + 1)
   assert.deepEqual(after.slice(before).map(({ action, outcome }) => [action, outcome]), [['action.wait', 'client_gone']])
+})
+
+const brief = (all: Line[]): Array<Array<string | undefined>> => all.map(({ action, outcome, url, kind, reason }) => [action, outcome, url, kind ?? reason])
+
+test('a call that ends before its first action has one line', async (t) => {
+  const acting = await startActing(t)
+  const { agent } = acting
+  await acting.open('/submit')
+  const before = (await lines(acting, 1)).length
+  const path = `/tabs/${acting.tabId}`
+  const actions = [{ type: 'scroll', dy: 1 }, { type: 'wait', ms: 1 }]
+  const fields = [{ selector: '#title', value: 'x' }]
+  const running = acting.act([{ type: 'wait', ms: 1_500 }])
+  await sleep(200)
+  // They wait for the first call until their own time is up or their client goes.
+  await acting.fails(504, 'timeout', actions, { timeoutMs: 100 })
+  await acting.formFails(504, 'timeout', { fields, timeoutMs: 100 })
+  const client = new AbortController()
+  const gone = agent.call('POST', `${path}/form`, { body: { fields }, signal: client.signal })
+  await sleep(100)
+  client.abort()
+  await assert.rejects(gone, { name: 'AbortError' })
+  await running
+  const denied = acting.fails(403, 'approval_denied', [{ type: 'click', selector: '#save' }])
+  const question = await acting.question()
+  await acting.fails(409, 'approval_pending', actions)
+  await acting.formFails(409, 'approval_pending', { fields })
+  await acting.answer(question, false)
+  await denied
+  // Without a tab there is nothing to write about.
+  await agent.fails(404, 'tab_not_found', 'POST', '/tabs/t_none/actions', { body: { actions } })
+  assert.deepEqual(brief((await lines(acting, before + 9)).slice(before)), [
+    ['action.scroll', 'timeout', '/submit', undefined],
+    ['form.fill', 'timeout', '/submit', undefined],
+    ['form.fill', 'client_gone', '/submit', undefined],
+    ['action.wait', 'ok', '/submit', undefined],
+    ['approval.asked', 'ok', '/submit', 'submit'],
+    ['action.scroll', 'approval_pending', '/submit', undefined],
+    ['form.fill', 'approval_pending', '/submit', undefined],
+    ['approval.denied', 'ok', '/submit', 'submit'],
+    ['action.click', 'approval_denied', '/submit', undefined],
+  ])
+})
+
+test('the line of a capture has the outcome of the copy that is saved', async (t) => {
+  const captureDir = join(tempDir(t), 'captures')
+  const acting = await startActing(t, {}, { captureDir })
+  const { agent, site } = acting
+  const page = await acting.open('/form')
+  const before = (await lines(acting, 1)).length
+  const calls: Array<[string, Record<string, unknown>]> = [
+    [`/tabs/${acting.tabId}/capture`, { format: 'png', save: true }],
+    ['/capture', { url: `${site.url}/form`, profile: 'work', format: 'png', save: true }],
+  ]
+  for (const [path, body] of calls) await agent.capture(path, body)
+  const saved = readdirSync(captureDir).length
+
+  // The folder goes away while the picture is taken.
+  const away = (): void => {
+    if (!existsSync(captureDir) || existsSync(`${captureDir}-away`)) return
+    renameSync(captureDir, `${captureDir}-away`)
+    writeFileSync(captureDir, '')
+  }
+  const back = (): void => {
+    renameSync(captureDir, `${captureDir}-file`)
+    renameSync(`${captureDir}-away`, captureDir)
+  }
+  const context = acting.engine.context(acting.profileId)
+  const hook = (one: typeof page): void => onPicture(one, (request, take) => {
+    away()
+    return take(request)
+  })
+  hook(page)
+  context.on('page', hook)
+  for (const [path, body] of calls) {
+    await agent.fails(500, 'internal', 'POST', path, { body })
+    // Now it can't be used from the start.
+    await agent.fails(400, 'bad_request', 'POST', path, { body })
+    back()
+  }
+  context.off('page', hook)
+  assert.equal(saved, 2)
+  const seen = brief((await lines(acting, before + 8)).slice(before))
+  assert.deepEqual(seen, [
+    ['capture', 'ok', '/form', undefined],
+    ['tab.close', 'ok', '/form', 'capture'],
+    ['capture', 'ok', '/form', undefined],
+    ['capture', 'internal', '/form', undefined],
+    ['capture', 'bad_request', '/form', undefined],
+    ['tab.close', 'ok', '/form', 'capture'],
+    ['capture', 'internal', '/form', undefined],
+    ['capture', 'bad_request', undefined, undefined],
+  ])
+})
+
+test('a client that goes away before the copy is saved is in the line of the capture', async (t) => {
+  const captureDir = join(tempDir(t), 'captures')
+  const acting = await startActing(t, {}, { captureDir })
+  const { agent, site } = acting
+  const page = await acting.open('/form')
+  const before = (await lines(acting, 1)).length
+  const gone = async (path: string, body: object, prepare: (leave: () => Promise<void>) => void): Promise<void> => {
+    const client = new AbortController()
+    prepare(async () => {
+      client.abort()
+      await sleep(100)
+    })
+    await assert.rejects(agent.call('POST', path, { body: { format: 'png', save: true, ...body }, signal: client.signal }), { name: 'AbortError' })
+  }
+  // The session ends when the picture is there. The tab closes before the copy is made.
+  await gone(`/tabs/${acting.tabId}/capture`, { fullPage: false }, (leave) => {
+    const context = page.context()
+    const connect = context.newCDPSession.bind(context)
+    context.newCDPSession = async (target) => {
+      const session = await connect(target)
+      const detach = session.detach.bind(session)
+      return Object.assign(session, { detach: () => leave().then(detach) })
+    }
+  })
+  await gone('/capture', { url: `${site.url}/form`, profile: 'work' }, (leave) => {
+    acting.engine.context(acting.profileId).once('page', (opened) => {
+      const close = opened.close.bind(opened)
+      opened.close = () => leave().then(() => close())
+    })
+  })
+  const seen = brief((await lines(acting, before + 3)).slice(before))
+  assert.deepEqual(seen, [
+    ['capture', 'client_gone', '/form', undefined],
+    ['tab.close', 'ok', '/form', 'capture'],
+    ['capture', 'client_gone', '/form', undefined],
+  ])
+  assert.deepEqual(readdirSync(captureDir), [])
+})
+
+test('the lines of a question keep the keys of the query', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(`/submit?key=${MARKER}`)
+  const denied = acting.formFails(403, 'approval_denied', { fields: [{ selector: '#title', value: 'x' }], submit: true })
+  const question = await acting.question()
+  // The question itself does not show them.
+  assert.ok(!JSON.stringify(acting.engine.messages).includes('?key='))
+  await acting.answer(question, false)
+  await denied
+  const seen = (await lines(acting, 5)).slice(2, 4)
+  assert.deepEqual(brief(seen), [
+    ['approval.asked', 'ok', '/submit?key=…', 'submit'],
+    ['approval.denied', 'ok', '/submit?key=…', 'submit'],
+  ])
+})
+
+test('a tab that the engine closes by itself has a line with the reason', async (t) => {
+  const acting = await startActing(t, { tabsPerProfile: 1 })
+  const page = await acting.open(given(`<button id="go" onclick="window.open('/?k=1')">Go</button>`))
+  const before = (await lines(acting, 1)).length
+  await acting.act([{ type: 'click', selector: '#go' }])
+  const full = (await lines(acting, before + 2)).slice(before)
+  assert.deepEqual(brief(full).sort(), [['action.click', 'ok', `/given?body=…`, undefined], ['tab.close', 'ok', '/?k=…', 'too_many_tabs']])
+  assert.equal(full.find(({ action }) => action === 'tab.close')?.tabId, undefined)
+
+  await page.goto(`${acting.site.url}/form`)
+  await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+  const closed = (await lines(acting, before + 3)).slice(before + 2)
+  assert.deepEqual(brief(closed), [['tab.close', 'ok', '/form', 'profile_closed']])
+  assert.equal(closed[0]?.tabId, acting.tabId)
+
+  await acting.open('/form')
+  assert.equal(await acting.engine.engine.stop(), true)
+  const last = linesOf(acting)
+    .slice(before + 3)
+    .map((line) => ({ ...line, url: (line.url ?? '').replace(acting.site.url, '') }))
+  assert.deepEqual(brief(last), [['tab.open', 'ok', '/form', undefined], ['tab.close', 'ok', '/form', 'profile_closed']])
+})
+
+test('a tab that opens while its opener is being closed has a line', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open('/opener?ms=300')
+  const before = (await lines(acting, 1)).length
+  // A close that takes a while, so that the page still opens its tab.
+  const close = page.close.bind(page)
+  page.close = async () => {
+    await sleep(1_000)
+    await close()
+  }
+  await page.click('button')
+  await acting.agent.call('DELETE', `/tabs/${acting.tabId}`)
+  const seen = (await lines(acting, before + 2)).slice(before).map(({ action, outcome, reason }) => [action, outcome, reason])
+  assert.deepEqual(seen.sort(), [['tab.close', 'ok', undefined], ['tab.close', 'ok', 'opener_closed']])
+})
+
+test('a call that had sent a form and whose client then went away says so in its line', async (t) => {
+  const acting = await startActing(t)
+  await acting.open('/submit')
+  const client = new AbortController()
+  const body = { actions: [{ type: 'click', selector: '#save' }, { type: 'wait', ms: 5_000 }] }
+  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal })
+  const rejected = assert.rejects(call, { name: 'AbortError' })
+  await acting.answer(await acting.question(), true)
+  await waitFor('the post', () => acting.site.posts.length === 1)
+  await waitFor('the first line', () => linesOf(acting).some(({ action }) => action === 'action.click'))
+  await sleep(200)
+  client.abort()
+  await rejected
+  assert.deepEqual(brief((await lines(acting, 5)).slice(3)), [
+    ['action.click', 'ok', '/posted?to=…', undefined],
+    ['action.wait', 'client_gone', '/posted?to=…', undefined],
+  ])
 })

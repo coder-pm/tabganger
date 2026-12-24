@@ -125,3 +125,14 @@ test('the clock of a job stands still while the user is asked', async () => {
   assert.equal((job.signal.reason as ApiError).code, 'timeout')
   assert.equal(job.remainingMs, 0)
 })
+
+test('the clock of a job stands still until the last of two waits is over', async () => {
+  const job = new Job(caller(), 60)
+  await job.offTheClock(async () => {
+    await job.offTheClock(() => sleep(10))
+    await sleep(120)
+  })
+  assert.equal(job.signal.aborted, false)
+  await sleep(90)
+  assert.equal((job.signal.reason as ApiError).code, 'timeout')
+})

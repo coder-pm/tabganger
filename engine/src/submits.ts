@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError, EndedError } from './api/errors.ts'
+import { isServiceFrame } from './challenge.ts'
 import { FrameWaits, LOOK_MS } from './frame-waits.ts'
 import { Guard } from './guard.ts'
 import { Happenings } from './happenings.ts'
@@ -16,6 +17,8 @@ import { shownAddress } from './urls.ts'
 import { innerFrame, wheelField } from './wheel-field.ts'
 
 const END_LIMIT_MS = 1_000
+/** How long a page may take to say what the guard has held while the clock of the call stands still. */
+const HELD_LIMIT_MS = 3_000
 
 /** What an action is about to hit and in which frame. */
 export type Hit = Found & { frame: Frame }
@@ -44,8 +47,8 @@ interface Options {
   submitMs: number
   /** Resolves when the user allows the submit in this page. The signal withdraws the question. */
   ask: (summary: SubmitSummary, url: string, page: Page, signal: AbortSignal) => Promise<void>
-  /** How long the user may still take for a question that is open. 0 when none is. */
-  questionMs: () => number
+  /** The most that a wait for the user can add to the time of the call: for an answer and for a challenge. */
+  waitMs: () => number
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
 }
@@ -63,7 +66,7 @@ export class Submits {
   readonly #job: Job
   readonly #submitMs: number
   readonly #ask: Options['ask']
-  readonly #questionMs: () => number
+  readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
   /** For the tab of the call and the tabs that it has opened. */
   readonly #guards = new Map<Page, Guard>()
@@ -78,9 +81,13 @@ export class Submits {
   #expecting: Frame | null = null
   /** When the engine did something in the page for the last time. */
   #lastInput = -Infinity
+  /** The user has the page for themselves, so no tab of the call has the guard. */
+  #isOut = false
+  /** A form has gone out while the call waited for the user and no action has told that yet. */
+  #sentInWait = false
   #over = false
 
-  constructor({ page, asks, step, job, submitMs, ask, questionMs, isLeaving }: Options) {
+  constructor({ page, asks, step, job, submitMs, ask, waitMs, isLeaving }: Options) {
     this.asks = asks
     this.waits = new FrameWaits(page.mainFrame())
     this.#page = page
@@ -88,14 +95,16 @@ export class Submits {
     this.#job = job
     this.#submitMs = submitMs
     this.#ask = ask
-    this.#questionMs = questionMs
+    this.#waitMs = waitMs
     this.#isLeaving = isLeaving
-    if (asks) this.#guard(page, isLeaving)
+    if (asks) this.#guard(page)
   }
 
-  #guard(page: Page, isLeaving: () => boolean): void {
-    const until = (): number => Date.now() + this.#job.remainingMs + this.#questionMs() + this.#submitMs
-    this.#guards.set(page, new Guard({ page, isLeaving, until, waits: this.waits }))
+  #guard(page: Page): void {
+    // A page that waits for its next one can't be reached any more. So this has every wait in it that can
+    // still come and not only the one that is under way.
+    const until = (): number => Date.now() + this.#job.remainingMs + this.#waitMs() + this.#submitMs
+    this.#guards.set(page, new Guard({ page, isLeaving: () => this.#leaves(page), until, waits: this.waits }))
   }
 
   /** Whether the guard of this call is in the page. */
@@ -119,9 +128,8 @@ export class Submits {
   /** Also guards a tab that a page of this call has opened. */
   adopt(page: Page): void {
     if (!this.asks || this.#over) return
-    const happenings = new Happenings<never>(page, () => false)
-    this.#watched.set(page, happenings)
-    this.#guard(page, () => happenings.leaving)
+    this.#watched.set(page, new Happenings<never>(page, () => false))
+    if (!this.#isOut) this.#guard(page)
   }
 
   /** Stops to guard a tab that this call has opened. An open question about its page is over. */
@@ -135,17 +143,33 @@ export class Submits {
   }
 
   /**
-   * Takes the guard out of the tab of the call while the user is in it. It would hold the forms that the
-   * user sends. After an error it stays out.
+   * For the time in which the user solves a challenge. With `isUsers` the page belongs to the user, so the
+   * guard comes out of all tabs of the call. It would hold the forms that the user sends. Else it goes back
+   * in. The user is asked about what was held until now. Returns whether there was something.
    */
-  async withoutGuard(work: () => Promise<void>): Promise<void> {
-    const page = this.#page
-    if (!this.#guards.has(page)) return work()
+  async handOver(isUsers: boolean, settle: () => Promise<void>): Promise<boolean> {
+    if (!this.asks) return false
+    if (this.#isOut) {
+      if (!isUsers) {
+        this.#isOut = false
+        for (const page of [this.#page, ...this.#watched.keys()]) if (!page.isClosed()) this.#guard(page)
+        // The action that waited goes on right after this.
+        await this.arm()
+      }
+      return false
+    }
     // Until then a submit can still come from the last action.
-    await this.#step(() => sleep(this.lingerMs))
-    await this.#step(() => this.letGo(page))
-    await work()
-    this.#guard(page, this.#isLeaving)
+    if (isUsers) await this.#step(() => sleep(this.lingerMs))
+    const { asked, sent } = await this.#askAboutHeld(settle, HELD_LIMIT_MS)
+    if (sent) this.#sentInWait = true
+    if (!isUsers) return asked
+    this.#isOut = true
+    // It goes with the guard.
+    this.#allowed = null
+    const guards = [...this.#guards.values()]
+    this.#guards.clear()
+    await this.#step(() => Promise.all(guards.map((guard) => guard.end())))
+    return asked
   }
 
   /** Does something in the page that can lead to a submit. */
@@ -234,20 +258,28 @@ export class Submits {
    */
   async finish(settle: () => Promise<void>): Promise<boolean> {
     if (!this.asks) return false
-    let sent = false
+    let sent = this.#sentInWait
+    this.#sentInWait = false
     if (this.#allowed) {
       const { frame, id, passed } = this.#allowed
       if (await this.#read(frame, 'settle', id)) throw stale()
-      sent = await this.#soon(passed)
+      if (await this.#soon(passed)) sent = true
       this.#allowed = null
     }
+    return (await this.#askAboutHeld(settle)).sent || sent
+  }
+
+  /** Asks the user about each submit that was held and lets it go out when the user allows it. */
+  async #askAboutHeld(settle: () => Promise<void>, limitMs?: number): Promise<{ asked: boolean; sent: boolean }> {
+    let [asked, sent] = [false, false]
     for (;;) {
-      const frame = await this.#nextHeld()
-      if (!frame) return sent
+      const frame = await this.#nextHeld(limitMs)
+      if (!frame) return { asked, sent }
+      asked = true
       this.#allowed = await this.#askAbout(frame, lost)
       const { id, passed } = this.#allowed
       await this.#step(() => this.#giveGesture(frame))
-      if (this.#leaves(frame)) throw stale()
+      if (this.#leaves(frame.page())) throw stale()
       const outcome = await this.input(() => this.#read(frame, 'release', id))
       // Without an outcome the page has left, with the form or without it.
       if (outcome === 'stale' || (outcome === null && !(await this.#soon(passed)))) throw stale()
@@ -334,10 +366,16 @@ export class Submits {
     }
   }
 
-  async #nextHeld(): Promise<Frame | null> {
+  async #nextHeld(limitMs = Infinity): Promise<Frame | null> {
     for (const page of this.#guards.keys()) {
       for (const frame of page.frames()) {
-        const next = this.#leaves(frame) ? null : await this.#read(frame, 'next')
+        if (this.#leaves(page) || isServiceFrame(frame)) continue
+        let next: 'held' | 'lost' | 'none' | null = null
+        const reading = this.#read(frame, 'next').then((value) => {
+          next = value
+        })
+        if (limitMs === Infinity) await reading
+        else await this.#step(() => within(reading, limitMs))
         if (next === 'held') return frame
         if (next === 'lost') throw lost()
       }
@@ -345,8 +383,8 @@ export class Submits {
     return null
   }
 
-  #leaves(frame: Frame): boolean {
-    return (this.#guards.get(frame.page())?.isLeaving ?? this.#isLeaving)()
+  #leaves(page: Page): boolean {
+    return this.#watched.get(page)?.leaving ?? this.#isLeaving()
   }
 
   /** The addresses of the page and of the frame as they are right now. */
@@ -364,7 +402,7 @@ export class Submits {
       result = value
     })
     try {
-      await this.#step(() => this.waits.answers(frame, reading, { isLeaving: () => this.#leaves(frame) }))
+      await this.#step(() => this.waits.answers(frame, reading, { isLeaving: () => this.#leaves(frame.page()) }))
       return result
     } catch (error) {
       if (error instanceof ApiError) throw error

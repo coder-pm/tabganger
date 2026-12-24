@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -6,8 +8,10 @@ import type { Limits } from '../../src/limits.ts'
 import type { AttentionEntry } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 /** Short times, so that a test does not wait for a person. The late looks come only where a test wants them. */
 const TIMES: Partial<Limits> = { challengeGraceMs: 400, challengeLookMs: 50, challengeMs: 600, challengeLateLookMs: 60_000 }
@@ -352,4 +356,313 @@ test('the time for the user is checked in every call', async (t) => {
     for (const challengeTimeoutMs of [600_001, -1, 1.5, '1']) await acting.agent.fails(400, 'bad_request', 'POST', path, { body: { ...body, challengeTimeoutMs } })
   }
   assert.equal((await acting.agent.call('GET', `${path}/content?challengeTimeoutMs=600000`)).status, 200)
+})
+
+const NONE = { challengeTimeoutMs: 0 }
+const TURNSTILE = 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv/x/auto/normal'
+const SIGN = `document.title = 'Just a moment...'`
+const UNSIGN = `document.title = 'Cleared'`
+const WORDS = 'Words of an ordinary page. '.repeat(40)
+const click = (selector: string): object => ({ type: 'click', selector })
+const wait = (ms: number): object => ({ type: 'wait', ms })
+
+/** Counts the events of these types that come while the page shows the sign. */
+const counting = (...types: string[]): string =>
+  `<script>for (const type of ${JSON.stringify(types)}) addEventListener(type, () => { if (document.title.startsWith('Just')) document.body.dataset.count = Number(document.body.dataset.count ?? 0) + 1 }, true)</script>`
+const counted = async (acting: Acting): Promise<number> => Number((await acting.page.getAttribute('body', 'data-count')) ?? 0)
+
+/** The test answers in place of the services. Nothing goes out. Returns the paths that a form was sent to. */
+async function playServices(acting: Acting, body: string): Promise<string[]> {
+  const posts: string[] = []
+  await acting.open('/')
+  for (const host of ['challenges.cloudflare.com', 'newassets.hcaptcha.com']) {
+    await acting.engine.context(acting.profileId).route(`https://${host}/**`, async (route) => {
+      if (route.request().method() === 'POST') posts.push(new URL(route.request().url()).pathname)
+      await route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>Box</title>${body}` })
+    })
+  }
+  return posts
+}
+
+test('a short page to log in with the box of Cloudflare can be used, also once the box is solved', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, `<button onclick="document.body.textContent = 'Success'">Box</button>`)
+  const page = await acting.open(given(`<h1>Log in</h1><form><input id="user" aria-label="User"><input type="password"><iframe src="${TURNSTILE}" width="300" height="65"></iframe><button>Log in</button></form>`))
+  for (let n = 0; n < 2; n++) {
+    await acting.content()
+    await acting.form({ fields: [{ selector: '#user', value: 'x' }] })
+    await acting.agent.capture(`/tabs/${acting.tabId}/capture`, { format: 'png', fullPage: false })
+    if (n === 0) await page.frames()[1]?.click('button')
+  }
+  assert.equal(await page.frames()[1]?.textContent('body'), 'Success')
+  assert.equal(everMarked(acting), false)
+})
+
+test('the box of Cloudflare on a page without fields counts until it has its answer', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '<p>Box</p>')
+  const url = acting.site.url + given(`<h1>One more step</h1><iframe src="${TURNSTILE}" width="300" height="65"></iframe><input type="hidden" name="cf-turnstile-response">`)
+  const call = acting.agent.navigate(acting.tabId, url, LONG)
+  assert.equal((await mark(acting)).challenge, 'cloudflare')
+  await acting.page.evaluate(`document.querySelector('[name=cf-turnstile-response]').value = 'secret-marker'`)
+  await call
+  assert.deepEqual(entries(acting), [])
+  assert.ok(!JSON.stringify(await acting.content()).includes('secret-marker'))
+})
+
+test('ordinary pages with a part of a sign are none', async (t) => {
+  const acting = await start(t)
+  await acting.open('/')
+  const human = '<p>Verify you are human</p>'
+  const pages = {
+    'a long page with a form of that name': `<p>${WORDS}</p><form id="challenge-form">Try it</form>`,
+    'a hidden form of that name': '<form id="challenge-form" hidden>Try it</form>',
+    'a long page with the title': `<p>${WORDS}</p><script>${SIGN}</script>`,
+    'a text field': `${human}<input>`,
+    'a check box': `${human}<input type="checkbox">`,
+    'a text area': `${human}<textarea></textarea>`,
+    'a list': `${human}<select><option>One</option></select>`,
+    'an editable element': `${human}<div contenteditable>Text</div>`,
+    'a field in a shadow root': `${human}<div id="host"></div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input>'</script>`,
+  }
+  for (const [what, body] of Object.entries(pages)) {
+    const answer = await acting.agent.call('POST', `/tabs/${acting.tabId}/navigate`, { body: { url: acting.site.url + given(body), ...NONE } })
+    assert.equal(answer.status, 200, what)
+  }
+  assert.equal(everMarked(acting), false)
+  // These are no fields that a visitor sees.
+  const url = acting.site.url + given(`${human}<input type="hidden"><input type="submit"><input style="display:none"><textarea hidden></textarea><p contenteditable="false">Text</p>`)
+  await acting.agent.fails(409, 'challenge_required', 'POST', `/tabs/${acting.tabId}/navigate`, { body: { url, ...NONE } })
+})
+
+test('a form is not filled any further when a field leads to a challenge', async (t) => {
+  const acting = await start(t)
+  const fields = [{ selector: '#a', value: 'x' }, { selector: '#b', value: 'second' }, { selector: '#c', value: true }]
+  const body = given(`${counting('mousedown', 'keydown')}<form method="post" action="/posted"><input id="a" oninput="${SIGN}"><input id="b"><input id="c" type="checkbox"><button>Send</button></form>`)
+  await acting.open(body)
+  const { index } = await acting.formFails(409, 'challenge_required', { fields, submit: true, ...NONE })
+  assert.deepEqual([index, await counted(acting), entries(acting).length], [1, 0, 1])
+
+  // Solved in time, the call goes on.
+  await acting.open(body)
+  const call = acting.form({ fields, ...LONG })
+  await waitFor('the entry of this tab', () => entries(acting).some(({ tabId }) => tabId === acting.tabId))
+  await acting.page.evaluate(UNSIGN)
+  assert.equal((await call).submitted, false)
+  assert.deepEqual([await acting.page.inputValue('#b'), await acting.page.isChecked('#c'), await counted(acting)], ['second', true, 0])
+})
+
+test('a form is not sent when its last field leads to a challenge', async (t) => {
+  const acting = await start(t)
+  await acting.open(given(`<form method="post" action="/posted"><input id="a" oninput="${SIGN}"><button>Send</button></form>`))
+  await acting.formFails(409, 'challenge_required', { fields: [{ selector: '#a', value: 'x' }], submit: true, ...NONE })
+  assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+})
+
+for (const [what, action] of [
+  ['a click', click('#send')],
+  ['a key', { type: 'press', key: 'Enter' }],
+] as const) {
+  test(`a challenge that comes while the user is asked holds up ${what}`, async (t) => {
+    const acting = await start(t)
+    await acting.open(given(`${counting('mousedown', 'keydown')}<form method="post" action="/posted"><input name="a" value="v" autofocus><button id="send">Send</button></form>`))
+    const asked = acting.fails(409, 'challenge_required', [wait(1), action], NONE)
+    const question = await acting.question()
+    await acting.page.evaluate(SIGN)
+    await acting.answer(question, true)
+    const { index, results } = await asked
+    assert.deepEqual([index, results?.length, await counted(acting), acting.site.posts], [1, 1, 0, []])
+
+    // Solved in time, the action goes on. The user is asked again, because the page was out of the hands of the engine.
+    await acting.page.evaluate(UNSIGN)
+    const call = acting.act([action], LONG)
+    const second = await acting.question(1)
+    await acting.page.evaluate(SIGN)
+    await acting.answer(second, true)
+    await mark(acting)
+    await acting.page.evaluate(UNSIGN)
+    await acting.answer(await acting.question(2), true)
+    assert.equal((await call).results[0]?.submitted, true)
+    assert.deepEqual(acting.site.posts.map(({ body }) => body), ['a=v'])
+  })
+}
+
+test('a challenge that comes while the user is asked holds up the button of a script and an upload', async (t) => {
+  const acting = await start(t)
+  await acting.open(given(`${counting('mousedown')}<form><input id="a"><button id="go" type="button">Go</button></form>`))
+  const sending = acting.formFails(409, 'challenge_required', { fields: [{ selector: '#a', value: 'x' }], submit: { selector: '#go' }, ...NONE })
+  const question = await acting.question()
+  await acting.page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await sending
+  assert.equal(await counted(acting), 0)
+
+  const path = join(tempDir(t), 'file.txt')
+  writeFileSync(path, 'x')
+  await acting.open('/upload')
+  const uploading = acting.fails(409, 'challenge_required', [{ type: 'upload', selector: '#file', path }], NONE)
+  const upload = await acting.question(1)
+  await acting.page.evaluate(SIGN)
+  await acting.answer(upload, true)
+  await uploading
+  assert.equal(await acting.page.evaluate(`document.getElementById('file').files.length`), 0)
+})
+
+test('a long text and a long scroll stop when a challenge appears', async (t) => {
+  const acting = await start(t, { pace: 0.3 })
+  const text = 'x'.repeat(100)
+  const typing = given(`${counting('keydown')}<input id="a"><script>addEventListener('keydown', () => setTimeout(() => { if (!window.once) { window.once = true; ${SIGN} } }, 100))</script>`)
+  await acting.open(typing)
+  await acting.fails(409, 'challenge_required', [{ type: 'type', selector: '#a', text }], NONE)
+  assert.ok((await counted(acting)) < 15, `${await counted(acting)} keys`)
+  const before = await counted(acting)
+  await sleep(300)
+  assert.equal(await counted(acting), before)
+
+  await acting.open(typing)
+  const call = acting.act([{ type: 'type', selector: '#a', text }], LONG)
+  await waitFor('the entry of this tab', () => entries(acting).some(({ tabId }) => tabId === acting.tabId))
+  // The user had the focus somewhere else.
+  await acting.page.evaluate(`document.activeElement.blur(); ${UNSIGN}`)
+  assert.equal((await call).results[0]?.differs, undefined)
+  assert.equal(await acting.page.inputValue('#a'), text)
+
+  await acting.open(given(`${counting('wheel')}<div style="height:30000px">Tall</div><script>addEventListener('wheel', () => setTimeout(() => { ${SIGN} }, 100))</script>`))
+  await acting.fails(409, 'challenge_required', [{ type: 'scroll', dy: 20_000 }], NONE)
+  assert.ok((await counted(acting)) < 15, `${await counted(acting)} turns`)
+})
+
+test('a capture stops to scroll when a challenge appears and goes on after it', async (t) => {
+  const acting = await start(t)
+  await acting.open(given(`${counting('wheel', 'scroll')}<div style="height:30000px">Tall</div><script>addEventListener('wheel', () => setTimeout(() => { if (!document.body.dataset.once) { document.body.dataset.once = 'yes'; ${SIGN} } }, 100))</script>`))
+  const path = `/tabs/${acting.tabId}/capture`
+  await acting.agent.fails(409, 'challenge_required', 'POST', path, { body: { format: 'png', ...NONE } })
+  assert.ok((await counted(acting)) < 10, `${await counted(acting)} events`)
+  // It did not go back to the top either.
+  assert.ok((await acting.page.evaluate<number>('scrollY')) > 0)
+  await acting.page.evaluate(`delete document.body.dataset.once; ${UNSIGN}`)
+  const call = acting.agent.capture(path, { format: 'png', ...LONG })
+  await waitFor('the sign', () => acting.page.getAttribute('body', 'data-once'))
+  await sleep(600)
+  await acting.page.evaluate(UNSIGN)
+  assert.equal((await call).bytes.subarray(1, 4).toString(), 'PNG')
+  assert.deepEqual([await acting.page.evaluate('scrollY'), entries(acting)], [0, []])
+})
+
+const ORDER = '<form id="order" method="post" action="/posted"><input type="hidden" name="order" value="buy"></form>'
+const GRID = `document.body.insertAdjacentHTML('beforeend', '<iframe id=grid src=/recaptcha/api2/bframe style=width:400px;height:580px></iframe>')`
+
+for (const allow of [true, false]) {
+  test(`the user is asked about a form that comes with a picture task (${allow ? 'allowed' : 'denied'})`, async (t) => {
+    const acting = await start(t, { challengeMs: 20_000 })
+    await acting.open(given(`${ORDER}<button id="go" type="button" onclick="${GRID.replaceAll('"', '&quot;')}; setTimeout(() => order.requestSubmit(), 1500)">Go</button>`))
+    const actions = [click('#go'), wait(1)]
+    // The clock of the call stands still in the wait for the challenge and in the question inside of it.
+    const call = allow ? acting.act(actions, { timeoutMs: 5_000 }) : acting.fails(403, 'approval_denied', actions)
+    const question = await acting.question()
+    assert.deepEqual(acting.site.posts, [])
+    if (allow) await sleep(5_000)
+    await acting.answer(question, allow)
+    const answer = await call
+    if (allow) assert.equal((answer as { results: Array<{ submitted?: true }> }).results[1]?.submitted, true)
+    assert.deepEqual(acting.site.posts.map(({ body }) => body), allow ? ['order=buy'] : [])
+  })
+}
+
+test('the guard goes back in when an ordinary page with a picture task follows a waiting page', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 200, challengeMs: 20_000 })
+  await acting.open(given(`${ORDER}<button id="go" type="button" onclick="${SIGN}">Go</button>`))
+  const call = acting.fails(403, 'approval_denied', [click('#go'), wait(1)])
+  await mark(acting)
+  await acting.page.evaluate(`${GRID}; ${UNSIGN}`)
+  await waitFor('the other kind', () => entries(acting)[0]?.challenge === 'recaptcha')
+  await sleep(300)
+  await acting.page.evaluate(`document.getElementById('order').requestSubmit()`)
+  await acting.answer(await acting.question(), false)
+  await call
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('a form that was held before the user gets the page is asked about', async (t) => {
+  const acting = await start(t, { submitMs: 500, challengeMs: 20_000 })
+  await acting.open(given(`${ORDER}<button id="go" type="button" onclick="${SIGN}; setTimeout(() => order.requestSubmit(), 300); setTimeout(() => { ${UNSIGN} }, 2500)">Go</button>`))
+  const call = acting.fails(403, 'approval_denied', [click('#go'), wait(1)])
+  await acting.answer(await acting.question(), false)
+  await call
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('the frames of the services never get the guard', async (t) => {
+  const acting = await start(t)
+  const posts = await playServices(acting, '<form method="post" action="/checked"><button>Check</button></form>')
+  const page = await acting.open(given(`<p>${WORDS}</p><iframe src="https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox" width="303" height="78"></iframe>`))
+  const call = acting.act([wait(1), wait(2_000)])
+  await sleep(700)
+  await page.frames()[1]?.click('button')
+  await waitFor('the post', () => posts.length === 1)
+  await call
+  assert.deepEqual([posts, acting.questions], [['/checked'], []])
+})
+
+test('the forms in a tab that the call has opened are free while the user is needed', async (t) => {
+  const acting = await start(t, { challengeMs: 20_000 })
+  const popup = given('<form method="post" action="/posted"><input name="u" value="user"><button id="send">Sign in</button></form>')
+  await acting.open(given(`<button id="go" type="button" onclick="window.open('${popup}'); setTimeout(() => { ${SIGN} }, 50)">Go</button>`))
+  const main = acting.page
+  const call = acting.act([click('#go'), wait(1), wait(1_500)])
+  await mark(acting)
+  const opened = acting.page
+  assert.notEqual(opened, main)
+  await opened.click('#send')
+  await waitFor('the post', () => acting.site.posts.length === 1)
+  assert.deepEqual(acting.questions, [])
+  // After the wait the guard is back in both.
+  await opened.goto(acting.site.url + popup)
+  await main.evaluate(UNSIGN)
+  await waitFor('the end of the wait', () => entries(acting).length === 0)
+  await sleep(400)
+  await opened.evaluate(`document.querySelector('form').requestSubmit()`)
+  await acting.answer(await acting.question(), true)
+  await call
+  assert.equal(acting.site.posts.length, 2)
+})
+
+test('a challenge page that never finishes loading is handed to the user', async (t) => {
+  const acting = await start(t)
+  await acting.open('/')
+  const url = acting.site.url + given(`<script>${SIGN}</script><p>Checking</p><img src="/silent">`)
+  const { tabId } = await acting.agent.fails(409, 'challenge_required', 'POST', '/profiles/work/tabs', { body: { url, timeoutMs: 5_000, ...NONE } })
+  assert.equal(entries(acting)[0]?.tabId, tabId)
+  await acting.agent.call('DELETE', `/tabs/${tabId}`)
+
+  // The clock stands still, also when the wait is longer than the time of the call.
+  const call = acting.agent.navigate(acting.tabId, url, { timeoutMs: 3_000, ...LONG })
+  await mark(acting)
+  await sleep(3_500)
+  await acting.page.evaluate(`location.replace('/challenge?sign=none')`)
+  assert.equal((await call).title, 'Cleared')
+  assert.deepEqual(entries(acting), [])
+})
+
+test('the challenge of the page before does not hold up a slow navigation', async (t) => {
+  const acting = await stuck(t, { challengeGraceMs: 100 })
+  const { title } = await acting.agent.navigate(acting.tabId, `${acting.site.url}/slow?ms=5000`, NONE)
+  assert.equal(title, 'Slow')
+  assert.deepEqual(entries(acting), [])
+})
+
+test('the entry follows the page while a call waits and after it', async (t) => {
+  const acting = await start(t, { challengeLateLookMs: 100 })
+  await acting.open('/')
+  const body = { url: `${acting.site.url}/challenge`, challengeTimeoutMs: 6_000 }
+  const call = acting.agent.fails(409, 'challenge_required', 'POST', `/tabs/${acting.tabId}/navigate`, { body })
+  const first = await mark(acting)
+  const follows = async (path: string, challenge: string): Promise<void> => {
+    await acting.page.goto(acting.site.url + path)
+    await waitFor(`the entry for ${challenge}`, () => entries(acting)[0]?.challenge === challenge, 4_000)
+    assert.deepEqual(entries(acting), [{ ...first, challenge, url: acting.site.url + path.replace(/\?.*/, '') }])
+  }
+  await follows(given('<p>Verify you are human</p>'), 'generic')
+  await call
+  await follows('/challenge?sign=perimeterx', 'perimeterx')
 })

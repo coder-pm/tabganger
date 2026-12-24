@@ -7,6 +7,7 @@ import { ApiError } from './api/errors.ts'
 import { hasSecretField, rememberPasswords } from './content.ts'
 import { cut } from './cut.ts'
 import { errorFields } from './errors.ts'
+import type { PassChallenge } from './handoff.ts'
 import { elementGone, Hand, isTimeoutError, NEWS_MS, SPARE_MS } from './hand.ts'
 import type { Happened, Happenings } from './happenings.ts'
 import { seededRandom } from './human.ts'
@@ -91,8 +92,7 @@ export interface ActionTools<T> {
   keep: <H extends JSHandle>(handle: H) => H
   /** Resolves when the user allows the upload. The address is the one of the page. */
   askUpload: (summary: UploadSummary, url: string) => Promise<void>
-  /** Resolves when the page shows no challenge. Nothing is done in one. */
-  passChallenge: () => Promise<void>
+  passChallenge: PassChallenge
   /** For the activity log. Without an error it went well. */
   note: (action: ActivityAction, error?: unknown) => void
 }
@@ -201,9 +201,9 @@ export class Runner<T> {
   readonly #step: Step
 
   constructor(tools: ActionTools<T>) {
-    const { pointer, step, job, limits, submits, happenings } = tools
+    const { pointer, step, job, limits, submits, happenings, passChallenge } = tools
     const random = seededRandom(randomInt(2 ** 32))
-    this.hand = new Hand({ pointer, step, job, limits, random, submits, isLeaving: () => happenings.leaving, navigations: () => happenings.navigations })
+    this.hand = new Hand({ pointer, step, job, limits, random, submits, passChallenge, isLeaving: () => happenings.leaving, navigations: () => happenings.navigations })
     this.#tools = tools
     this.#page = tools.pointer.page
     this.#step = tools.step
@@ -383,11 +383,13 @@ export class Runner<T> {
   }
 
   async #attach(file: UploadFile, element: ElementHandle, frame: Frame): Promise<void> {
-    const { job, askUpload, copies } = this.#tools
+    const { job, askUpload, copies, passChallenge } = this.#tools
     const before = this.#addresses(frame)
     const [page, place] = before.map(shownAddress) as [string, string]
     const shown = { path: cut(file.path, MAX_SHOWN_PATH), size: file.size, target: place, ...(place === page ? {} : { page }) }
     await job.offTheClock(() => askUpload(shown, page))
+    // One can have come while the user was asked.
+    await passChallenge()
     // The user has allowed this file for this page and nothing else.
     if (!(await this.#step(() => file.isSame())) || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
     const copy = await copies.add(file)
