@@ -82,10 +82,14 @@ export type Difference = 'text' | 'spacing'
 /** The functions that `PAGE_TOOLS` puts into a frame. */
 export interface PageTools {
   address(): string
+  /** Another number in every document. */
+  documentId(): number
   /** Every element that can show a value, also in open shadow roots. Remembers the password fields. */
   fields(): Field[]
   /** The same with what the snapshot does not say about the elements that it has under these refs, and about editable ones that it left out. */
   read(refs: string[]): { fields: Field[]; details: PageDetail[] }
+  /** What the browser draws, in one line and also in open shadow roots, without what is in fields and editable elements. */
+  drawn(): string
   /** Remembers the password fields that are there now. */
   remember(): void
   /** Whether an upload can go into this element, which must still be in this document. */
@@ -557,6 +561,52 @@ export const PAGE_TOOLS = String.raw`(() => {
     return { fields, details: [...details.values()] }
   }
 
+  /**
+   * The browser itself gives the text of an element, but with the lists and editable elements in it and
+   * without its open shadow roots and what their slots take. So the elements around these are read piece
+   * by piece.
+   */
+  const drawn = () => {
+    const leftOut = new Set()
+    const opened = new Set()
+    for (const tree of allTrees()) {
+      for (const node of all(tree, '*')) {
+        const isLeftOut = isA(node, 'input', 'textarea', 'select') || isEditableRoot(node)
+        if (isLeftOut) leftOut.add(node)
+        else if (!shadowOf(node) && !isA(node, 'slot')) continue
+        for (let one = node; one && !opened.has(one); one = above(one)) opened.add(one)
+      }
+    }
+    const texts = []
+    const range = Document.prototype.createRange.call(document)
+    const visitText = (node, parent, { visibility }) => {
+      if (visibility !== 'visible' || (isA(parent, 'details') && !parent.open)) return
+      range.selectNodeContents(node)
+      if (range.getClientRects().length > 0) texts.push(node.data)
+    }
+    const visit = (node) => {
+      const style = getComputedStyle(node)
+      const isContents = style.display === 'contents'
+      if (!isContents && !isVisible(node)) return
+      const end = isContents || /^(inline|ruby)/.test(style.display) ? '' : ' '
+      texts.push(end)
+      // What is left out ends the text before it, so that nothing reads across it.
+      if (leftOut.has(node)) texts.push(' ')
+      else if (isHtml(node) && !opened.has(node)) texts.push(isA(node, 'br') ? ' ' : innerTextOf(node))
+      else {
+        for (const child of drawnIn(node)) {
+          if (nodeTypeOf(child) === 3) visitText(child, node, style)
+          else if (isElement(child)) visit(child)
+        }
+      }
+      texts.push(end)
+    }
+    const body = bodyOf(document)
+    // All of the page can be editable.
+    if (body && !leftOut.has(above(body))) visit(body)
+    return oneLine(texts.join(''))
+  }
+
   // Typing
 
   /** The field that is typed into and what was in it. That stays here, because it can be a secret. */
@@ -859,13 +909,17 @@ export const PAGE_TOOLS = String.raw`(() => {
     return { left: left + node.clientLeft + parseFloat(paddingLeft), top: top + node.clientTop + parseFloat(paddingTop) }
   }
 
+  const documentId = Math.random()
+
   globalThis[key] = {
     address: () => location.href,
+    documentId: () => documentId,
     fields() {
       remember()
       return allTrees().flatMap((tree) => [...all(tree, '*')].map((node) => fieldOf(node)).filter(Boolean))
     },
     read,
+    drawn,
     remember,
     takesFile: (node) => isHere(node) && isA(node, 'input') && node.type === 'file' && !node.matches(':disabled') && !node.webkitdirectory,
     watchFile(node) {

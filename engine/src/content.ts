@@ -4,7 +4,7 @@ import { serviceAround } from './challenge.ts'
 import { cut } from './cut.ts'
 import { settled } from './frame-moves.ts'
 import { FrameWaits } from './frame-waits.ts'
-import { Hiding } from './hide.ts'
+import { Hiding, oneLine } from './hide.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { callPage } from './page-call.ts'
@@ -26,14 +26,23 @@ export interface PageContent {
   elements: PageElement[]
 }
 
+/** The refs that a content has given out and the document that they belong to. */
+export interface GivenRefs {
+  refs: ReadonlySet<string>
+  /** Null when the page did not say. */
+  documentId: number | null
+}
+
 /** Reads the page. The refs in it are valid until the page changes or is read again. */
-export async function readContent(page: Page, step: Step, { textLength }: Limits): Promise<PageContent> {
+export async function readContent(page: Page, step: Step, { textLength }: Limits): Promise<{ content: PageContent; given: GivenRefs }> {
   const moved = new Set<Frame>()
   const note = (frame: Frame): void => void moved.add(frame)
   page.on('framenavigated', note)
   const waits = new FrameWaits(page.mainFrame())
   try {
     const before = await step(() => fieldsOf(page, waits))
+    // Before the snapshot: if another page comes in between, the refs belong to none.
+    const documentId = await step(() => documentOf(page))
     // The browser library asks every frame by itself for the snapshot.
     await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame)))))
     const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
@@ -49,9 +58,7 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     // The value of an element and the secrets that are taken out of it are from the same moment.
     const { fields: after, details } = await step(() => readFrames(page, waits, refsIn(nodes)))
 
-    // Between the two answers a frame can have got another page, whose secrets only one of them has. What is
-    // in the check of a service is for the user alone.
-    const isSeen = (frame: Frame): boolean => !serviceAround(frame) && (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
+    const isSeen = seenIn(before, after, moved)
     if (!isSeen(page.mainFrame())) throw new Error('the page did not say which fields it has')
     const refs = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
     const closed = await step(() => refsOf(page.frames().filter(serviceAround), waits))
@@ -62,10 +69,10 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     const [first, last] = [known(before), known(after)]
     const slices = new Slices(step)
     const shown = await hideSecrets(addDetails(leaveOutFrames(nodes, new Set(refs.values()), new Set(closed.values())), detailed), last, first, slices)
-    const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInLines(text)
+    const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInDrawn(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean
-    return {
+    const content = {
       url: page.url(),
       title: await new Hiding(secretValues([...first, ...last]), slices).hide(title),
       text: cut(whole, textLength),
@@ -73,9 +80,47 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
       snapshot: snapshotText(shown),
       elements: elementsOf(shown),
     }
+    return { content, given: { refs: refsIn(shown), documentId } }
   } finally {
     page.off('framenavigated', note)
   }
+}
+
+/**
+ * What the browser draws in each frame that answers, each in one line. What is in fields and editable
+ * elements is left out and the values of secret fields are taken out. Null when the main frame did not say
+ * which fields it has.
+ */
+export async function readDrawn(page: Page, step: Step, waits: FrameWaits): Promise<string[] | null> {
+  const moved = new Set<Frame>()
+  const note = (frame: Frame): void => void moved.add(frame)
+  page.on('framenavigated', note)
+  try {
+    const before = await step(() => fieldsOf(page, waits))
+    const drawn = await step(() => askFrames(page, waits, (frame) => callPage(frame, 'drawn')))
+    const after = await step(() => fieldsOf(page, waits))
+    const isSeen = seenIn(before, after, moved)
+    if (!isSeen(page.mainFrame())) return null
+    const hiding = new Hiding(secretTexts([...before.values(), ...after.values()].flat()), new Slices(step))
+    const texts: string[] = []
+    for (const [frame, text] of drawn) if (isSeen(frame)) texts.push(oneLine(await hiding.hideInDrawn(text)))
+    return texts
+  } finally {
+    page.off('framenavigated', note)
+  }
+}
+
+/** The number of the document in the main frame. Null while it changes. */
+export function documentOf(page: Page): Promise<number | null> {
+  return callPage(page.mainFrame(), 'documentId').catch(() => null)
+}
+
+/**
+ * Tells whether the fields of a frame are known. Between the two answers it can have got another page, whose
+ * secrets only one of them has. What is in the check of a service is for the user alone.
+ */
+function seenIn(before: Map<Frame, Field[]>, after: Map<Frame, Field[]>, moved: Set<Frame>): (frame: Frame) => boolean {
+  return (frame) => !serviceAround(frame) && (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
 }
 
 /** Makes every frame remember which of its elements are password fields now. */

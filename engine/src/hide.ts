@@ -48,16 +48,26 @@ export class Hiding {
   }
 
   /** The same for a text that keeps its lines. */
-  async hideInLines(text: string): Promise<string> {
+  hideInLines(text: string): Promise<string> {
+    return this.#hideIn(text, this.#long, this.#short)
+  }
+
+  /** The same for a text as the browser draws it. A style can draw a value in capitals, so the case does not count. */
+  hideInDrawn(text: string): Promise<string> {
+    return this.#hideIn(text, this.#long.map(withoutCase), this.#short.map(withoutCase), withoutCase)
+  }
+
+  /** `read` gives the text to look in. It must keep the place of every character. */
+  async #hideIn(text: string, long: string[], short: string[], read = (text: string): string => text): Promise<string> {
     if (this.isTooMuch) return ''
     let left = text
     for (;;) {
-      const gone = await this.#find(left, this.#long)
+      const gone = await this.#find(read(left), long)
       if (!gone) break
       // What was on both sides of a value can be one too.
       left = without(left, gone)
     }
-    const gone = await this.#find(left, [], this.#short)
+    const gone = await this.#find(read(left), [], short)
     return gone ? without(left, gone) : left
   }
 
@@ -167,6 +177,19 @@ export class Hiding {
 
 export function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
+}
+
+/** The text without upper case, as long as before. A letter whose other case has another length, such as "ß", stays as it is. */
+export function withoutCase(text: string): string {
+  return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase()).replace(/(?![a-z])\p{Changes_When_Casemapped}/gu, (letter) => {
+    // By way of the capital, because some letters share one, such as the two forms of the Greek sigma.
+    const capital = sameLength(letter, letter.toUpperCase())
+    return sameLength(capital, capital.toLowerCase())
+  })
+}
+
+function sameLength(letter: string, other: string): string {
+  return other.length === letter.length ? other : letter
 }
 
 /** The text without what is marked. `starts` says where in the text each mark belongs. */

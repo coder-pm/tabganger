@@ -11,7 +11,7 @@ import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
 import { takesWholePage } from './challenge.ts'
-import type { PageContent } from './content.ts'
+import type { GivenRefs, PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
 import { watchMoves } from './frame-moves.ts'
@@ -140,6 +140,8 @@ interface Tab {
   uploads: string[]
   /** How often the browser has shown its own error page in this tab. */
   errorPages: number
+  /** The refs of the last content that was read. */
+  given: GivenRefs
 }
 
 interface Options {
@@ -326,7 +328,9 @@ export class Tabs {
       this.#cleanEnd(tab, step, signal, async (step) => {
         await this.#passer(tab, step, job, challengeMs)()
         try {
-          return await readContent(tab.page, step, this.#limits)
+          const { content, given } = await readContent(tab.page, step, this.#limits)
+          tab.given = given
+          return content
         } catch (error) {
           if (error instanceof ApiError) throw error
           // A tab that is being closed looks the same for a moment.
@@ -431,6 +435,7 @@ export class Tabs {
               limits: this.#limits,
               happenings,
               submits,
+              given: tab.given,
               dataDir: this.#dataDir,
               copies: {
                 add: async (file) => {
@@ -692,6 +697,7 @@ export class Tabs {
       status: null,
       errorPages: 0,
       uploads: [],
+      given: { refs: new Set(), documentId: null },
     }
     this.#tabs.set(tab.id, tab)
     watchMoves(page)

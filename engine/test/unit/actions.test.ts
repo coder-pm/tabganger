@@ -36,6 +36,10 @@ test('actions with the fields of their type pass', async (t) => {
     { type: 'wait', selector: '#a' },
     { type: 'wait', selector: '#a', state: 'hidden' },
     { type: 'wait', for: 'load' },
+    { type: 'wait', text: 'x' },
+    { type: 'wait', text: 'x'.repeat(200) },
+    { type: 'wait', ref: 'e1', state: 'hidden' },
+    { type: 'wait', ref: 'f1e1', state: 'detached' },
   ]
   await call(404, 'tab_not_found', { actions: good, timeoutMs: 300_000 })
   await call(404, 'tab_not_found', { actions: Array(50).fill(click) })
@@ -72,9 +76,17 @@ test('a wrong action is refused with its position', async (t) => {
     [{ type: 'select', ref: 'e1', value: 'a', label: 'A' }, /either "value" or "label"/],
     [{ type: 'scroll' }, /one of "dy", "ref" or "selector"/],
     [{ type: 'scroll', dy: 1, ref: 'e1' }, /one of "dy", "ref" or "selector"/],
-    [{ type: 'wait' }, /one of "ms", "selector" or "for"/],
-    [{ type: 'wait', ms: 1, for: 'load' }, /one of "ms", "selector" or "for"/],
+    [{ type: 'wait' }, /one of "ms", "text", "selector", "ref" or "for"/],
+    [{ type: 'wait', ms: 1, for: 'load' }, /one of "ms", "text", "selector", "ref" or "for"/],
+    [{ type: 'wait', text: 'secret-marker', selector: '#a' }, /one of "ms", "text", "selector", "ref" or "for"/],
+    [{ type: 'wait', ref: 'e1', selector: '#a', state: 'hidden' }, /one of "ms", "text", "selector", "ref" or "for"/],
     [{ type: 'wait', ms: 1, state: 'hidden' }, /"state" needs a "selector"/],
+    [{ type: 'wait', text: 'secret-marker', state: 'hidden' }, /"state" needs a "selector"/],
+    [{ type: 'wait', text: '' }, /"text" must NOT have fewer than 1/],
+    [{ type: 'wait', text: 'secret-marker'.repeat(16) }, /"text" must NOT have more than 200/],
+    [{ type: 'wait', text: ' \n' }, /only spaces/],
+    [{ type: 'wait', ref: 'e1' }, /"state" "hidden" or "detached"/],
+    [{ type: 'wait', ref: 'e1', state: 'visible' }, /"state" "hidden" or "detached"/],
     [{ type: 'press', key: 'Control+V' }, /can not be pressed/],
   ]
   for (const [action, reason] of bad) {

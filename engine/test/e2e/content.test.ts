@@ -215,6 +215,17 @@ test('a secret is also taken out of the title, the text, the placeholders and th
   assert.deepEqual([text, truncated], ['x'.repeat(990), false])
 })
 
+test('a secret is taken out of the text in the case in which the page draws it', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(
+    given(`<input type="password" value="Hunter2xyz"><input name="cvv" value="a7"><p style="text-transform:uppercase">loud Hunter2xyz</p>
+      <p style="text-transform:lowercase">Quiet Hunter2xyz</p><p style="text-transform:uppercase">Code a7 of A72</p>`),
+  )
+  const { text, snapshot } = await acting.content()
+  assert.deepEqual(text.split(/\s*\n\s*/), ['LOUD', 'quiet', 'CODE  OF A72'])
+  assert.ok(!snapshot.includes('unter2'), snapshot)
+})
+
 test('the text does not tell which option of a secret list is chosen', async (t) => {
   const acting = await startActing(t)
   await acting.open(given('<select autocomplete="cc-exp-month"><option>month-a</option><option selected>month-b</option><option>month-c</option></select><p>Rest</p>'))

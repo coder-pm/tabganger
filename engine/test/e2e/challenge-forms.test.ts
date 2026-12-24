@@ -48,6 +48,7 @@ for (const [kind, sign] of [['takes the page', SIGN], ['lies over the page', GRI
 for (const [what, waiting, script] of [
   ['a time', wait(4_000), ''],
   ['an element', { type: 'wait', selector: '#cleared' }, ''],
+  ['a text', { type: 'wait', text: 'In' }, ''],
   // The page never finishes loading and becomes a challenge a little later.
   ['the load', { type: 'wait', for: 'load' }, '<img src="/silent">'],
 ] as const) {

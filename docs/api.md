@@ -284,7 +284,7 @@ The engine leaves out the values of fields that hold a secret, so that a passwor
 
 For an editable element its `aria-label` counts as a name too. All of its text is left out.
 
-Such a value is also taken out of the names, texts, placeholders, hints and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, up to three levels deep, as in an address inside of another one. The host always stays. A date with such a value in it is left out. If another field or an editable element holds the value, it is shown without its own value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
+Such a value is also taken out of the names, texts, placeholders, hints and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, up to three levels deep, as in an address inside of another one. The host always stays. A date with such a value in it is left out. If another field or an editable element holds the value, it is shown without its own value. In `text` the value is found in upper and lower case alike, because a style can draw it in capitals. The same goes for the text that a [`wait`](#waiting-for-a-text) searches. A letter whose capital has another length, such as `ß`, is only found as it is. All other texts are compared exactly. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
 
 If the secret fields of a page have more than 500 different values, the names, texts, placeholders, hints, dates and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role, their state and their `ref`. `text` and `title` are cleaned as always.
 
@@ -325,7 +325,7 @@ A click, a key or another action that sends a form waits until the user allows i
 | `select` | element, `value` or `label` | chooses an option of a `select` element |
 | `scroll` | `dy` or element | turns the wheel by `dy` pixels, up when it is negative, or until the element is in the window. `dy` is a whole number from -100000 to 100000 |
 | `press` | `key` | presses one key |
-| `wait` | `ms`, `selector` with optional `state`, or `for` | waits for a time, an element or the page |
+| `wait` | `ms`, `text`, `selector` with optional `state`, `ref` with `state`, or `for` | waits for a time, a text, an element or the page |
 | `upload` | element, `path` | puts a file into a file input |
 
 ### Elements
@@ -365,9 +365,33 @@ If the tab goes to another page before the whole text is typed, the typing stops
 
 - `ms` is a whole number from 0 to 30000.
 - `selector` waits until an element is there and visible. `state` can be `attached`, `detached`, `visible` or `hidden`.
+- `text` waits until the page shows this text of 1 to 200 characters. See [Waiting for a text](#waiting-for-a-text).
+- `ref` with the `state` `hidden` or `detached` waits until an element of the last content goes away. See [Waiting for the end of an element](#waiting-for-the-end-of-an-element).
 - `"for": "load"` waits until the page has loaded.
 
 A wait ends after 30 seconds or shortly before the call runs out of time. If it was in vain, the call gets 504 `timeout` and the tab stays open.
+
+#### Waiting for a text
+
+```json
+{ "type": "wait", "text": "Your reply was sent" }
+```
+
+The engine looks about four times a second at what the browser draws in the page, in its frames and in open shadow roots. Upper and lower case make no difference. Several spaces and line breaks in a row count as one space. The text is plain text and not a pattern. It must stand in one frame as a whole. A text of only spaces gets 400 `bad_request`.
+
+The wait looks at the text of the page and not at what is in a field, a list or an [editable element](#editable-elements), so a text that you have only typed does not end it. A preview or a list of drafts can show a typed text too. That ends the wait although nothing was sent.
+
+The wait never tells whether a secret is on the page. The [values of secret fields](#values-that-are-left-out) are taken out of the text before the search, so a wait for such a value or a part of it runs until its time is over. If the page does not say which fields it has, nothing is found.
+
+#### Waiting for the end of an element
+
+```json
+{ "type": "wait", "ref": "e12", "state": "hidden" }
+```
+
+With `hidden` the wait ends when the element can't be seen or is gone. With `detached` it ends only when the element is gone. An element that is gone already ends it at once. So does another page in the tab or in the frame of the element.
+
+The `ref` must be one that the last content of this tab gave out. Any other gets 404 `element_not_found`. After the tab has gone to another page, read the content first.
 
 ### Pace
 

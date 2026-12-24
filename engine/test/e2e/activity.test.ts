@@ -200,6 +200,7 @@ test('nothing that was typed, sent, uploaded or pressed is in a log', async (t) 
     { type: 'type', selector: '#name', text: MARKER },
     { type: 'click', selector: `#${MARKER}` },
     { type: 'wait', selector: `#${MARKER}` },
+    { type: 'wait', text: MARKER },
   ])
   await keep()
   await acting.act([{ type: 'click', selector: '#name' }, ...[...'\u00a7\u20ac'].map((key) => ({ type: 'press', key }))])

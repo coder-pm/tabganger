@@ -5,12 +5,14 @@ import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
 import type { ActivityAction } from './activity.ts'
 import { ApiError } from './api/errors.ts'
 import { mustNotBeService } from './challenge.ts'
-import { hasSecretField, rememberPasswords } from './content.ts'
+import type { GivenRefs } from './content.ts'
+import { documentOf, hasSecretField, readDrawn, rememberPasswords } from './content.ts'
 import { cut } from './cut.ts'
 import { errorFields } from './errors.ts'
 import type { PassChallenge } from './handoff.ts'
 import { elementGone, Hand, isTimeoutError, NEWS_MS, SPARE_MS } from './hand.ts'
 import type { Happened, Happenings } from './happenings.ts'
+import { oneLine, withoutCase } from './hide.ts'
 import { seededRandom } from './human.ts'
 import type { Job, Step } from './jobs.ts'
 import { parseKey } from './keys.ts'
@@ -26,6 +28,8 @@ import { UploadFile } from './upload.ts'
 import { shownAddress } from './urls.ts'
 
 const POLL_MS = 50
+/** The same for a text, for which the whole page is read. */
+const TEXT_POLL_MS = 250
 /** How long an action waits for the pages in the tab to look at their password fields. */
 const REMEMBER_MS = 2_000
 /** How long an upload waits for the page to say what it got. */
@@ -51,7 +55,7 @@ export type Action =
   | ({ type: 'upload'; path: string } & Target)
   | ({ type: 'scroll'; dy?: number } & Target)
   | { type: 'press'; key: string }
-  | { type: 'wait'; ms?: number; selector?: string; state?: WaitState; for?: 'load' }
+  | ({ type: 'wait'; ms?: number; text?: string; state?: WaitState; for?: 'load' } & Target)
 
 type Of<T extends Action['type']> = Extract<Action, { type: T }>
 
@@ -88,6 +92,8 @@ export interface ActionTools<T> {
   limits: Limits
   happenings: Happenings<T>
   submits: Submits
+  /** The refs of the last content of this tab. */
+  given: GivenRefs
   dataDir: string
   copies: TabCopies
   /** Gives the handle back at the end of the call. */
@@ -116,11 +122,15 @@ function problemOf(action: Action): string | null {
         ? 'This key can not be pressed. Use Enter, Tab, Shift+Tab, Escape, Backspace, Delete, Space, an arrow key, Home, End, PageUp, PageDown, one character or Control+A.'
         : null
     case 'wait':
-      if (count(action.ms, action.selector, action.for) !== 1) {
-        return 'A wait takes one of "ms", "selector" or "for". Send exactly one of them.'
+      if (count(action.ms, action.text, action.for) + targets !== 1) {
+        return 'A wait takes one of "ms", "text", "selector", "ref" or "for". Send exactly one of them.'
       }
-      return action.state !== undefined && action.selector === undefined
-        ? 'The field "state" needs a "selector". Add one or remove it.'
+      if (action.text?.trim() === '') return 'The text to wait for has only spaces. Send a text with other characters.'
+      if (ref !== undefined) {
+        return action.state === 'hidden' || action.state === 'detached' ? null : 'A wait for a "ref" needs the "state" "hidden" or "detached". For an element that comes later use a "selector" or a "text".'
+      }
+      return action.state !== undefined && selector === undefined
+        ? 'The field "state" needs a "selector" or a "ref". Add one or remove it.'
         : null
     case 'scroll':
       return targets + count(action.dy) === 1 ? null : 'A scroll takes one of "dy", "ref" or "selector". Send exactly one of them.'
@@ -187,8 +197,18 @@ interface PageNode {
 
 /** In the page. An element can be a form, whose fields take the place of its own properties. */
 declare const Node: { prototype: object }
-declare const Element: { prototype: object }
+declare const Element: {
+  prototype: { checkVisibility(options: { visibilityProperty: boolean }): boolean; getClientRects(): { length: number } }
+}
 declare const HTMLElement: { prototype: object }
+
+/** Runs in the page. */
+function placeOf(node: PageNode): { attached: boolean; visible: boolean } {
+  return {
+    attached: Reflect.get(Node.prototype, 'isConnected', node) as boolean,
+    visible: Element.prototype.checkVisibility.call(node, { visibilityProperty: true }) && Element.prototype.getClientRects.call(node).length > 0,
+  }
+}
 
 /** Inputs without a text to type. A date or a colour is picked in a window of the browser. */
 const NO_TEXT = ['button', 'checkbox', 'color', 'date', 'datetime-local', 'file', 'image', 'month', 'radio', 'range', 'reset', 'submit', 'time', 'week']
@@ -428,7 +448,7 @@ export class Runner<T> {
   }
 
   async #wait(action: Of<'wait'>): Promise<void> {
-    const { ms, selector, state = 'visible' } = action
+    const { ms, text, ref, selector, state = 'visible' } = action
     const { job, limits } = this.#tools
     if (ms !== undefined) {
       this.hand.needs(ms, 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.')
@@ -441,7 +461,7 @@ export class Runner<T> {
     }
     const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - SPARE_MS))
     let end = performance.now() + limit
-    if (selector === undefined) {
+    if (action.for !== undefined) {
       for (;;) {
         end += await this.#passChallenge()
         const left = Math.max(1, end - performance.now())
@@ -453,16 +473,45 @@ export class Runner<T> {
         }
       }
     }
+    const isThere = text !== undefined ? () => this.#shows(text) : ref !== undefined ? await this.#endOf(ref, state) : () => this.#isIn(selector ?? '', state)
+    const pause = text === undefined ? POLL_MS : TEXT_POLL_MS
     for (;;) {
       end += await this.#passChallenge()
-      // A page that changes at this moment is asked again.
-      const found = await this.#mustNotTell(selector)
-        .then(() => this.#step(() => this.#count(selector)))
-        .catch((error: unknown) => (error instanceof ApiError ? Promise.reject(error) : null))
-      const [attached, visible] = [(found?.all ?? 0) > 0, (found?.visible ?? 0) > 0]
-      if (found && { attached, detached: !attached, visible, hidden: !visible }[state]) return
-      if (performance.now() >= end) throw waitedInVain('The page did not get into this state.')
-      await this.#step(() => sleep(POLL_MS))
+      if (await isThere()) return
+      const left = end - performance.now()
+      if (left <= 0) throw waitedInVain('The page did not get into this state.')
+      await this.#step(() => sleep(Math.min(pause, left)))
+    }
+  }
+
+  async #isIn(selector: string, state: WaitState): Promise<boolean> {
+    // A page that changes at this moment is asked again.
+    const found = await this.#mustNotTell(selector)
+      .then(() => this.#step(() => this.#count(selector)))
+      .catch((error: unknown) => (error instanceof ApiError ? Promise.reject(error) : null))
+    const [attached, visible] = [(found?.all ?? 0) > 0, (found?.visible ?? 0) > 0]
+    return found !== null && { attached, detached: !attached, visible, hidden: !visible }[state]
+  }
+
+  async #shows(text: string): Promise<boolean> {
+    const drawn = await readDrawn(this.#page, this.#step, this.#tools.submits.waits)
+    const wanted = withoutCase(oneLine(text))
+    return drawn?.some((one) => withoutCase(one).includes(wanted)) ?? false
+  }
+
+  /** Returns what tells whether the element of a ref of the last content is gone or, for "hidden", can't be seen. */
+  async #endOf(ref: string, state: WaitState): Promise<() => Promise<boolean>> {
+    const { refs, documentId } = this.#tools.given
+    if (!refs.has(ref) || documentId === null || (await this.#step(() => documentOf(this.#page))) !== documentId) {
+      throw new ApiError('element_not_found', 'The last content of this page did not have this ref. Read the content first, then wait with a ref from there.')
+    }
+    const element = await this.#resolve(ref)
+    return async () => {
+      const now = element && (await this.#step(() => element.evaluate(placeOf).catch(() => null)))
+      if (now?.attached) return state === 'hidden' && !now.visible
+      // A tab that closes looks the same for a moment.
+      await this.#step(() => sleep(NEWS_MS))
+      return true
     }
   }
 
@@ -489,16 +538,20 @@ export class Runner<T> {
       return element
     }
     if (ref === undefined || !/^(f\d+)?e\d+$/.test(ref)) throw elementGone()
-    // Also fails when the frame of the ref is gone.
-    const element = await this.#step(() => this.#page.$(`aria-ref=${ref}`).catch(() => null))
+    const element = await this.#resolve(ref)
     if (element) {
-      this.#tools.keep(element)
       const frame = await this.#step(() => element.ownerFrame().catch(() => null))
       if (frame) mustNotBeService(frame)
       return element
     }
     await this.#step(() => sleep(NEWS_MS))
     throw elementGone()
+  }
+
+  /** Null when the element or its frame is gone. */
+  async #resolve(ref: string): Promise<ElementHandle | null> {
+    const element = await this.#step(() => this.#page.$(`aria-ref=${ref}`).catch(() => null))
+    return element && this.#tools.keep(element)
   }
 
   /** A selector that is found or not found would tell what a secret field holds. */

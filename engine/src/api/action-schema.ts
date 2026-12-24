@@ -4,6 +4,8 @@ import { object } from './schema.ts'
 
 const MAX_SCROLL = 100_000
 
+const MAX_WAIT_TEXT = 200
+
 const text = { type: 'string' }
 const target = { ref: text, selector: text }
 
@@ -19,7 +21,8 @@ export function actionSchema({ waitMs }: Limits): Record<string, unknown> {
     wait: [
       {
         ms: { type: 'integer', minimum: 0, maximum: waitMs },
-        selector: text,
+        ...target,
+        text: { ...text, minLength: 1, maxLength: MAX_WAIT_TEXT },
         state: { enum: ['attached', 'detached', 'visible', 'hidden'] },
         for: { enum: ['load'] },
       },
