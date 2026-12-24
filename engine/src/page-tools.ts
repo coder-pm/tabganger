@@ -206,6 +206,7 @@ export const PAGE_TOOLS = String.raw`(() => {
   const slotOf = reader(Element, 'assignedSlot')
   const shadowOf = reader(Element, 'shadowRoot')
   const activeOf = reader(Document, 'activeElement')
+  const bodyOf = reader(Document, 'body')
   const isEditable = reader(HTMLElement, 'isContentEditable')
   const innerTextOf = reader(HTMLElement, 'innerText')
   const attributeOf = caller(Element, 'getAttribute')
@@ -298,7 +299,17 @@ export const PAGE_TOOLS = String.raw`(() => {
     for (const tree of allTrees()) for (const input of all(tree, 'input')) wasPassword(input)
   }
   const isEditableHtml = (node) => isHtml(node) && isEditable(node)
-  const isEditableRoot = (node) => isEditableHtml(node) && !isEditableHtml(above(node))
+  /** The body of a frame inside a page when the user edits it. Null in every other document. */
+  const frameEditor = () => {
+    const body = bodyOf(document)
+    return globalThis !== top && isA(body, 'body') && isEditable(body) ? body : null
+  }
+  /** The body also when all of the document is editable. It has the ref and html has none. */
+  const isEditableRoot = (node) => {
+    if (!isEditableHtml(node)) return false
+    const body = isA(node, 'html', 'body') ? frameEditor() : null
+    return body ? node === body : !isEditableHtml(above(node))
+  }
   const textsIn = (node) => {
     const walker = Document.prototype.createTreeWalker.call(document, node, NodeFilter.SHOW_TEXT)
     const texts = []
@@ -515,13 +526,14 @@ export const PAGE_TOOLS = String.raw`(() => {
     const fields = []
     const found = []
     const leftOut = new Set()
+    const body = frameEditor()
     for (const tree of trees) {
       for (const node of all(tree, '*')) {
         const editor = editorIn(node)
         const field = fieldOf(node, editor)
         if (field) fields.push(field)
-        // The body of a frame that is an editor stays the page that it is.
-        const isEditor = editor !== null && !isA(node, 'body', 'html')
+        // The body of the page itself stays the page that it is.
+        const isEditor = editor !== null && (node === body || !isA(node, 'body', 'html'))
         const isKnown = known.has(node._ariaRef?.ref)
         if (!isKnown && !(isEditor && hasLiveRef(node))) continue
         const detail = detailOf(node, isEditor ? editor : null)
@@ -551,7 +563,8 @@ export const PAGE_TOOLS = String.raw`(() => {
   let typed = null
   const outermostEditable = (node) => {
     let found = node
-    for (let one = node; isEditableHtml(one); one = above(one)) found = one
+    // What the page puts beside its body is no part of the text.
+    for (let one = node; isEditableHtml(one) && !isA(one, 'html'); one = above(one)) found = one
     return found
   }
   const typedIn = (field) => (isA(field, 'input', 'textarea') ? field.value : readEditor(field).text)
@@ -867,6 +880,8 @@ export const PAGE_TOOLS = String.raw`(() => {
     hasFocus(node) {
       const root = rootOf(node)
       const active = root === document ? activeOf(document) : root.activeElement
+      // The body is the active element also when the focus is outside of its frame.
+      if (node === frameEditor() && !Document.prototype.hasFocus.call(document)) return false
       if (!active || active === node) return active === node
       return isHtml(node) && isEditable(node) && isHtml(active) && isEditable(active) && contains(active, node)
     },

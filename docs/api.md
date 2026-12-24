@@ -257,10 +257,17 @@ The rest of the answer is left out here. `value` is the text of the element by t
 
 In `snapshot` the paragraphs in an editable element are not listed one by one. Links, buttons and other elements for an agent in it are.
 
+Older forum editors are a frame whose whole page is what you write in. The body of such a frame is listed under the line of the frame, also when the page has made the frame editable with `designMode`. Use the `ref` of the `textbox` and not the one of the frame:
+
+```
+- iframe [ref=e5]:
+  - textbox "Message" [editable] [ref=f1e1]: "Thank you.\n\nIt works now."
+```
+
 These are not listed as editable elements:
 
 - one in a closed shadow root. It is not in the content at all.
-- the body of a page or a frame, as some older editors have it
+- the body of the page itself
 - one that takes no mouse
 - one that the page draws in the middle of a line of text (`display: inline`), when it has only text in it. Its text is then a part of the text around it.
 

@@ -62,6 +62,31 @@ const EDITORS = `<h1>Editors</h1>
   <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
     '<div id="inside" contenteditable role="textbox" aria-label="Inside" style="min-height:20px;border:1px solid">In the shadow</div><div role="button" tabindex="0">Post</div>'</script>`
 
+const frameWith = (html: string): string => `<iframe width="400" height="80" srcdoc="${html.replaceAll('"', '&quot;')}"></iframe>`
+
+/** Frames whose body is an editor, as older sites have it. The last one is from another site. */
+const FRAME_EDITORS = `<h1>Frame editors</h1>
+  <p>Before</p>
+  ${frameWith('<!doctype html><body contenteditable aria-label="Paragraphs"><p>One&nbsp;two</p><p><br></p><p>three <a href="/x">link</a></p></body>')}
+  <p>Between</p>
+  ${frameWith('<!doctype html><body contenteditable id="empty"></body>')}
+  ${frameWith('<!doctype html><body contenteditable data-placeholder="Say something">Only text</body>')}
+  ${frameWith(`<!doctype html><body id="design"><p>Designed</p><script>document.designMode = 'on'</script></body>`)}
+  ${frameWith('<!doctype html><html contenteditable><body id="whole"><p>Whole</p></body></html>')}
+  <iframe id="other" width="400" height="80"></iframe>
+  <p>After</p>
+  <script>document.getElementById('other').src = 'http://localhost:' + location.port + '/frame-editors/other'</script>`
+
+/** The text gets into the field that is sent when the form is submitted. */
+const FRAME_EDITOR_FORM = `<form method="post" action="/posted">
+    <textarea name="message" style="display:none"></textarea>
+    ${frameWith('<!doctype html><body contenteditable></body>')}
+    <button>Post reply</button>
+  </form>
+  <script>document.querySelector('form').addEventListener('submit', () => {
+    document.querySelector('textarea').value = document.querySelector('iframe').contentDocument.body.innerText
+  })</script>`
+
 const THREADS = `<h1>Threads</h1><table>
   <tr><td><a href="/threads/1?page=2#last">First</a></td><td><time datetime="2026-12-24T15:15:00+01:00">now</time></td></tr>
   <tr><td><a href="/threads/2">Second</a></td><td title="Dec 21, 2026 3:15 PM UTC"><span>3d</span></td></tr>
@@ -73,6 +98,9 @@ const THREADS = `<h1>Threads</h1><table>
 export const FORM_PAGES: Record<string, { title: string; body: string }> = {
   '/form': { title: 'Form', body: FORM + RECORDER },
   '/editors': { title: 'Editors', body: EDITORS },
+  '/frame-editors': { title: 'Frame editors', body: FRAME_EDITORS },
+  '/frame-editors/other': { title: 'Other', body: '<body contenteditable id="other"><p>Elsewhere</p>' },
+  '/frame-editors/form': { title: 'Reply', body: FRAME_EDITOR_FORM },
   '/threads': { title: 'Threads', body: THREADS },
   '/secrets': {
     title: 'Secrets',
