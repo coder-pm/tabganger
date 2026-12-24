@@ -1,0 +1,97 @@
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine-linux:
+    name: Engine (Linux x64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: Install the browser and what its tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb imagemagick poppler-utils
+          npx patchright install-deps chromium
+          npm run browser:install
+      # A downloaded Chrome can't start its sandbox while AppArmor keeps
+      # programs without a profile from making user namespaces.
+      - name: Let the sandbox of the browser make user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a -s "-screen 0 1440x900x24" npm test
+
+  engine-macos:
+    name: Engine (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - name: Install the browser and what its tests need
+        run: |
+          brew install imagemagick poppler
+          npm run browser:install
+      - run: npm test
+
+  app-macos:
+    name: App (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - name: Show the versions of the tools
+        run: |
+          xcodebuild -version
+          swift --version
+          node --version
+      # Some tests of the app start the engine.
+      - name: Install the engine
+        working-directory: engine
+        run: npm ci
+      - run: swift build
+        working-directory: app
+      - run: swift test
+        working-directory: app
+      - run: scripts/make-app.sh
