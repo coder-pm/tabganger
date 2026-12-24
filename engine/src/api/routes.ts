@@ -3,11 +3,12 @@ import type { Action } from '../actions.ts'
 import { checkActions } from '../actions.ts'
 import type { Capture, CaptureOptions } from '../capture.ts'
 import { unlessAborted } from '../jobs.ts'
+import type { LinkForm } from '../content.ts'
 import type { FormCall } from '../form.ts'
 import { checkForm } from '../form.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
-import type { CallRecord, Tabs, Times, Visit } from '../tabs.ts'
+import type { CallRecord, Tabs, Times, Visit, WorkTimes } from '../tabs.ts'
 import { within } from '../time.ts'
 import { parseWebUrl } from '../urls.ts'
 import { actionSchema } from './action-schema.ts'
@@ -74,6 +75,8 @@ interface VisitBody {
 
 type TimesBody = Pick<VisitBody, 'timeoutMs' | 'challengeTimeoutMs'>
 
+type WorkTimesBody = TimesBody & { approvalTimeoutMs?: number }
+
 interface CaptureBody {
   format: 'png' | 'pdf'
   fullPage?: boolean
@@ -95,6 +98,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
   const nothing = { ...object({}, []), nullable: true }
   const timeoutMs = { type: 'integer', minimum: 1, maximum: limits.maxJobMs }
   const challengeTimeoutMs = { type: 'integer', minimum: 0, maximum: limits.maxChallengeMs }
+  const approvalTimeoutMs = { type: 'integer', minimum: 1_000, maximum: limits.maxApprovalMs }
   const visitFields = {
     url: { type: 'string' },
     timeoutMs,
@@ -113,7 +117,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
   const visit = object(visitFields, ['url'])
   const capture = object(captureFields, ['format'])
   const actions = object(
-    { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs, challengeTimeoutMs },
+    { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs, challengeTimeoutMs, approvalTimeoutMs },
     ['actions'],
   )
   const text = { type: 'string' }
@@ -129,6 +133,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
       submit: { ...object(element, []), type: ['boolean', 'object'] },
       timeoutMs,
       challengeTimeoutMs,
+      approvalTimeoutMs,
     },
     ['fields'],
   )
@@ -137,6 +142,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     timeoutMs: timeoutMs ?? defaultMs,
     challengeMs: challengeTimeoutMs ?? limits.challengeMs,
   })
+  const toWorkTimes = ({ approvalTimeoutMs, ...times }: WorkTimesBody): WorkTimes => ({ ...toTimes(times, limits.actionMs), approvalMs: approvalTimeoutMs })
   const toVisit = ({ url, allowLogin, ...times }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
     url: parseWebUrl(url),
     allowLogin: allowLogin ?? false,
@@ -201,32 +207,32 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     }),
   )
 
-  api.get<{ Params: ById; Querystring: { challengeTimeoutMs?: string } }>(
+  api.get<{ Params: ById; Querystring: { challengeTimeoutMs?: string; links?: LinkForm } }>(
     '/tabs/:id/content',
-    { schema: { querystring: object({ challengeTimeoutMs: { type: 'string' } }, []) } },
+    { schema: { querystring: object({ challengeTimeoutMs: { type: 'string' }, links: { enum: ['relative', 'full'] } }, []) } },
     (request) => {
-      const challengeMs = toChallengeMs(request.query.challengeTimeoutMs)
-      return answer(request, tabs.content(request.params.id, challengeMs, request.caller))
+      const { challengeTimeoutMs, links = 'relative' } = request.query
+      return answer(request, tabs.content(request.params.id, toChallengeMs(challengeTimeoutMs), links, request.caller))
     },
   )
 
-  api.post<{ Params: ById; Body: { actions: Action[] } & TimesBody }>(
+  api.post<{ Params: ById; Body: { actions: Action[] } & WorkTimesBody }>(
     '/tabs/:id/actions',
     { schema: { body: actions } },
     (request) => {
       const { actions, ...times } = request.body
       checkActions(actions)
-      return answerSending(request, (record) => tabs.act(request.params.id, actions, toTimes(times, limits.actionMs), request.caller, record))
+      return answerSending(request, (record) => tabs.act(request.params.id, actions, toWorkTimes(times), request.caller, record))
     },
   )
 
-  api.post<{ Params: ById; Body: Omit<FormCall, 'submit'> & Partial<FormCall> & TimesBody }>(
+  api.post<{ Params: ById; Body: Omit<FormCall, 'submit'> & Partial<FormCall> & WorkTimesBody }>(
     '/tabs/:id/form',
     { schema: { body: form } },
     (request) => {
       const { fields, submit = false, ...times } = request.body
       checkForm({ fields, submit })
-      return answerSending(request, (record) => tabs.form(request.params.id, { fields, submit }, toTimes(times, limits.actionMs), request.caller, record))
+      return answerSending(request, (record) => tabs.form(request.params.id, { fields, submit }, toWorkTimes(times), request.caller, record))
     },
   )
 

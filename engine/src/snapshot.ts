@@ -132,6 +132,22 @@ export function leaveOutFrames(nodes: SnapshotNode[], seen: Set<string>, closed 
 }
 
 /**
+ * The snapshot with full addresses of the links. The library writes them relative to the base of their document
+ * where it can. An address that is full already or that can't be resolved stays as it is.
+ */
+export function withFullLinks(nodes: SnapshotNode[], base: string): SnapshotNode[] {
+  const visit = (node: SnapshotNode, base: string): SnapshotNode => {
+    const { url, children, baseURI: inner = base } = node
+    return {
+      ...node,
+      ...(url === undefined || URL.canParse(url) ? {} : { url: URL.parse(url, base)?.href ?? url }),
+      ...(children ? { children: children.map((child) => (typeof child === 'string' ? child : visit(child, inner))) } : {}),
+    }
+  }
+  return nodes.map((node) => visit(node, base))
+}
+
+/**
  * Puts the details of the frames into the snapshot. An editable element that is not in it gets its place.
  * What is in one is its value, so of its content only the controls stay. `ref` is the one of the element
  * that the frame is in, null for the main frame. An element comes before those in it.
@@ -213,6 +229,7 @@ export function snapshotText(nodes: SnapshotNode[]): string {
     const { role, text, children = [] } = node
     if (role === 'text') return add(depth, `text: ${quoted(text ?? '')}`)
     const key = keyOf(node)
+    const lost = lostName(node)
     const properties = [
       ['url', node.url],
       ['baseURI', node.baseURI],
@@ -221,8 +238,8 @@ export function snapshotText(nodes: SnapshotNode[]): string {
       ['hint', node.hint && `${node.hint.from} ${node.hint.text}`],
       ['time', node.time],
     ].filter((entry): entry is [string, string] => entry[1] !== undefined)
-    if (properties.length === 0 && children.length === 0 && text !== undefined) return add(depth, `${key}: ${quoted(text)}`)
-    const inner = text === undefined ? children : [text, ...children]
+    if (properties.length === 0 && children.length === 0 && text !== undefined && lost === undefined) return add(depth, `${key}: ${quoted(text)}`)
+    const inner = [lost, text, ...children].filter((child) => child !== undefined)
     if (properties.length === 0 && inner.length === 0) return add(depth, key)
     add(depth, `${key}:`)
     for (const [name, value] of properties) add(depth + 1, `/${name}: ${quoted(value)}`)
@@ -230,6 +247,25 @@ export function snapshotText(nodes: SnapshotNode[]): string {
   }
   for (const node of nodes) visit(node, 0)
   return lines.join('\n')
+}
+
+/**
+ * A name that is too long for the line of its element, unless its text is in the element anyway. The library
+ * leaves out a text that is the same as the name, so nothing else would show it.
+ */
+function lostName({ name = '', text, children }: SnapshotNode): string | undefined {
+  if (name.length <= MAX_NAME) return undefined
+  const inside = textIn({ text, children })
+  return withoutSpaces(inside).includes(withoutSpaces(name)) ? undefined : name
+}
+
+/** The names and texts of an element and of all in it. */
+function textIn({ name = '', text = '', children = [] }: Pick<SnapshotNode, 'name' | 'text' | 'children'>): string {
+  return [name, text, ...children.map((child) => (typeof child === 'string' ? child : textIn(child)))].join('')
+}
+
+function withoutSpaces(text: string): string {
+  return text.replace(/\s+/g, '')
 }
 
 function keyOf(node: SnapshotNode): string {

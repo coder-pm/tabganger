@@ -12,7 +12,7 @@ import type { Field } from './secrets.ts'
 import { hideSecrets, isSecret, refsIn, secretTexts, secretValues } from './secrets.ts'
 import type { PageDetail, PageElement, SnapshotNode } from './snapshot.ts'
 import { Slices } from './slices.ts'
-import { addDetails, elementsOf, leaveOutFrames, snapshotText } from './snapshot.ts'
+import { addDetails, elementsOf, leaveOutFrames, snapshotText, withFullLinks } from './snapshot.ts'
 
 const TRIES = 3
 
@@ -26,6 +26,9 @@ export interface PageContent {
   elements: PageElement[]
 }
 
+/** Whether the address of a link is relative to its document where it can be, or always a full one. */
+export type LinkForm = 'relative' | 'full'
+
 /** The refs that a content has given out and the document that they belong to. */
 export interface GivenRefs {
   refs: ReadonlySet<string>
@@ -34,7 +37,7 @@ export interface GivenRefs {
 }
 
 /** Reads the page. The refs in it are valid until the page changes or is read again. */
-export async function readContent(page: Page, step: Step, { textLength }: Limits): Promise<{ content: PageContent; given: GivenRefs }> {
+export async function readContent(page: Page, step: Step, { textLength }: Limits, links: LinkForm): Promise<{ content: PageContent; given: GivenRefs }> {
   const moved = new Set<Frame>()
   const note = (frame: Frame): void => void moved.add(frame)
   page.on('framenavigated', note)
@@ -52,9 +55,10 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     // Read through the prototype, so that no element with such a name can take the place of one.
     const facts = `(() => {
       const [title, body] = ['title', 'body'].map((name) => Reflect.get(Document.prototype, name, document))
-      return { title, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
+      const base = Reflect.get(Node.prototype, 'baseURI', document)
+      return { title, base, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
     })()`
-    const { title, text } = await step(() => askPage<{ title: string; text: string }>(page, facts))
+    const { title, base, text } = await step(() => askPage<{ title: string; base: string; text: string }>(page, facts))
     // The value of an element and the secrets that are taken out of it are from the same moment.
     const { fields: after, details } = await step(() => readFrames(page, waits, refsIn(nodes)))
 
@@ -68,7 +72,9 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
       [...found].flatMap(([frame, fields]) => (isSeen(frame) ? fields : fields.map((field) => ({ ...field, rendered: false }))))
     const [first, last] = [known(before), known(after)]
     const slices = new Slices(step)
-    const shown = await hideSecrets(addDetails(leaveOutFrames(nodes, new Set(refs.values()), new Set(closed.values())), detailed), last, first, slices)
+    const detailedNodes = addDetails(leaveOutFrames(nodes, new Set(refs.values()), new Set(closed.values())), detailed)
+    // Before the secrets are taken out, because the base can have one in it.
+    const shown = await hideSecrets(links === 'full' ? withFullLinks(detailedNodes, base) : detailedNodes, last, first, slices)
     const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInDrawn(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean

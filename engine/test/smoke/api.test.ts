@@ -124,6 +124,22 @@ test('a client that disconnects and a user who is late, in the real process', as
   await waitFor('the log', () => engine.stderr.includes('status=499'))
 })
 
+test('an Allow after the computer has slept past the end of the question does nothing, in the real process', async (t) => {
+  const engine = new EngineProcess(t, { script: join(import.meta.dirname, '../helpers/sleeping-engine.ts') })
+  await engine.configure(tempDir(t))
+  const agent = new Agent((await engine.state()).api.port)
+  await engine.create('work')
+  const failure = agent.fails(408, 'approval_timeout', 'DELETE', '/profiles/work')
+  const { requestId } = await waitFor('the question', () => engine.messages.find((message) => message.type === 'approval.request'))
+  engine.child.kill('SIGUSR2')
+  await waitFor('the sleep', () => engine.stderr.includes('slept\n'))
+  const reply = await engine.command({ type: 'approval.resolve', id: 'late', requestId, allow: true })
+  assert.ok(!reply.ok && reply.error.code === 'approval_not_found')
+  await failure
+  assert.deepEqual(engine.messages.filter((message) => message.type === 'approval.closed'), [{ type: 'approval.closed', requestId, reason: 'timeout' }])
+  assert.equal(((await agent.call('GET', '/status')).body as { profiles: number }).profiles, 1)
+})
+
 test('a capture puts no URL, title, path or token into the log', async (t) => {
   const site = await startSite()
   onCleanup(t, () => site.close())

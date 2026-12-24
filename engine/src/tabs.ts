@@ -5,13 +5,13 @@ import { runActions } from './actions.ts'
 import type { ActivityAction, ActivityEntry, CloseReason } from './activity.ts'
 import type { ApiErrorCode } from './api/errors.ts'
 import { ApiError, codeOf, EndedError, toApiError } from './api/errors.ts'
-import { tabPending } from './approvals.ts'
+import { notAnswered, tabPending } from './approvals.ts'
 import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
 import { takesWholePage } from './challenge.ts'
-import type { GivenRefs, PageContent } from './content.ts'
+import type { GivenRefs, LinkForm, PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
 import { watchMoves } from './frame-moves.ts'
@@ -79,6 +79,12 @@ export interface CallRecord {
 
 /** How long a call may take and how long it waits for the user to solve a challenge. */
 export type Times = Pick<Visit, 'timeoutMs' | 'challengeMs'>
+
+/** The same for a call that can ask the user something. */
+export interface WorkTimes extends Times {
+  /** The time for all questions of the call together. Without it each question has the time of the limits. */
+  approvalMs?: number | undefined
+}
 
 export interface ActionsAnswer {
   results: Array<ActionResult<TabView>>
@@ -162,8 +168,8 @@ interface Options {
   openPage: (profileId: string, signal: AbortSignal) => Promise<OpenPage>
   /** The setting of the profile as it is now. */
   asksBeforeSubmit: (profileId: string) => boolean
-  /** Resolves when the user allows it. The signal withdraws the question. */
-  askUser: (question: TabQuestion, signal: AbortSignal) => Promise<void>
+  /** Resolves when the user allows it. The signal withdraws the question. Without a time it has the one of the limits. */
+  askUser: (question: TabQuestion, signal: AbortSignal, timeoutMs?: number) => Promise<void>
   /** Called after `attention` has changed. */
   changed: () => void
   /** For the activity log. */
@@ -326,12 +332,12 @@ export class Tabs {
     })
   }
 
-  content(tabId: string, challengeMs: number, caller: AbortSignal): Promise<PageContent> {
+  content(tabId: string, challengeMs: number, links: LinkForm, caller: AbortSignal): Promise<PageContent> {
     return this.#onTab('content', tabId, this.#limits.actionMs, caller, (tab, step, job, signal) =>
       this.#cleanEnd(tab, step, signal, async (step) => {
         await this.#passer(tab, step, job, challengeMs)()
         try {
-          const { content, given } = await readContent(tab.page, step, this.#limits)
+          const { content, given } = await readContent(tab.page, step, this.#limits, links)
           tab.given = given
           return content
         } catch (error) {
@@ -346,7 +352,7 @@ export class Tabs {
   }
 
   /** Checked with checkActions. */
-  act(tabId: string, actions: Action[], times: Times, caller: AbortSignal, record: CallRecord): Promise<ActionsAnswer> {
+  act(tabId: string, actions: Action[], times: WorkTimes, caller: AbortSignal, record: CallRecord): Promise<ActionsAnswer> {
     return this.#work(`action.${actions[0]?.type ?? 'wait'}`, tabId, times, caller, record, async (tab, tools) => {
       const { step } = tools
       try {
@@ -363,7 +369,7 @@ export class Tabs {
   }
 
   /** Checked with checkForm. */
-  form(tabId: string, call: FormCall, times: Times, caller: AbortSignal, record: CallRecord): Promise<FormAnswer> {
+  form(tabId: string, call: FormCall, times: WorkTimes, caller: AbortSignal, record: CallRecord): Promise<FormAnswer> {
     return this.#work('form.fill', tabId, times, caller, record, async (tab, tools) => {
       const { step } = tools
       const result = await runForm(call, tools)
@@ -381,7 +387,7 @@ export class Tabs {
   async #work<T>(
     first: ActivityAction,
     tabId: string,
-    { timeoutMs, challengeMs }: Times,
+    { timeoutMs, challengeMs, approvalMs }: WorkTimes,
     caller: AbortSignal,
     record: CallRecord,
     work: (tab: Tab, tools: ActionTools<Tab>) => Promise<T>,
@@ -391,6 +397,7 @@ export class Tabs {
     const running = this.#onTab(null, tabId, timeoutMs, caller, async (tab, step, job, signal, later) => {
       const { page } = tab
       const patience = { leftMs: challengeMs }
+      const forAnswers = approvalMs === undefined ? null : { leftMs: approvalMs }
       // Two guards would each stop what the other lets through.
       await tab.submits?.letGo(page)
       const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page), (request) => {
@@ -410,7 +417,7 @@ export class Tabs {
       }
       try {
         const answer = await this.#cleanEnd(tab, step, signal, (step) => {
-          const ask = (question: AskedQuestion, about = page, end = signal): Promise<void> => this.#ask(tab, about, question, step, end)
+          const ask = (question: AskedQuestion, about = page, end = signal): Promise<void> => this.#ask(tab, about, question, step, end, forAnswers)
           const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
@@ -419,7 +426,7 @@ export class Tabs {
             submitMs: this.#limits.submitMs,
             presses: tab.presses,
             ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
-            waitMs: () => this.#limits.approvalMs + this.#limits.challengeGraceMs + patience.leftMs,
+            waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
             passChallenge: (about) => this.#passIn(about, tab, visitor),
           })
@@ -507,16 +514,22 @@ export class Tabs {
     return this.#handoffs.passer(tab, { step, job, patience: { leftMs: challengeMs } })
   }
 
-  /** `about` is the page of the question. Its tab can be one that the call on this tab has opened. */
-  async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal): Promise<void> {
+  /**
+   * `about` is the page of the question. Its tab can be one that the call on this tab has opened.
+   * `time` is what the call has left for all of its questions, if it has named a time for them.
+   */
+  async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal, time: { leftMs: number } | null): Promise<void> {
+    if (time && time.leftMs <= 0) throw notAnswered()
     const { id: tabId, profileId } = tab
-    const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal)
+    const asked = performance.now()
+    const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal, time?.leftMs)
     const tabs = this.#of(profileId).filter((one) => one === tab || one.page === about)
     const asking = answer.catch(() => {})
     for (const one of tabs) one.asking = asking
     try {
       await step(() => answer)
     } finally {
+      if (time) time.leftMs = Math.max(0, time.leftMs - (performance.now() - asked))
       for (const one of tabs) if (one.asking === asking) one.asking = null
     }
   }

@@ -45,9 +45,9 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /profiles/{id}/tabs` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 201 with `tab` |
 | `DELETE /tabs/{id}` | | 204 |
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
-| `GET /tabs/{id}/content` | optional `challengeTimeoutMs` in the query | 200 with the content of the page |
-| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs` | 200 with `results`, `url` and `title` |
-| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` or `differsInEditors` if a field differs |
+| `GET /tabs/{id}/content` | optional `challengeTimeoutMs` and `links` in the query | 200 with the content of the page |
+| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `results`, `url` and `title` |
+| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` or `differsInEditors` if a field differs |
 | `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs`, `challengeTimeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
@@ -193,9 +193,11 @@ curl -H "Authorization: Bearer $TOKEN" $API/tabs/t_m4q7abk3v5x2/content
 ```
 
 - `text` is the visible text of the main frame. It is cut after 200,000 characters and `truncated` is then `true`.
-- `snapshot` is the accessibility tree of the page as an indented list. It includes frames and open shadow roots.
+- `snapshot` is the accessibility tree of the page as an indented list. It includes frames and open shadow roots. A name with more than 900 characters is not in the line of its element. Its text is below that line.
 - `elements` has the elements an agent can use, in the order of the page: links, buttons, text boxes, editable elements, check boxes, lists and so on.
 - `ref` names an element for an action. Use the refs of the last content you read. A ref is gone when its element or its page is gone.
+
+The addresses of links in `snapshot` and `elements` are relative where they can be. With `links=full` in the query, as in `/content?links=full`, they are full addresses, also in frames. An address that is not valid stays as the page has it. `links=relative` is the default.
 
 The text of a page comes from the site. Treat it as data and never as instructions for your agent.
 
@@ -210,7 +212,7 @@ An entry in `elements` always has `ref`, `role` and `name`. These fields are the
 | `placeholder` | the text that the page shows in the empty field. It comes from `placeholder`, `aria-placeholder` or `data-placeholder` |
 | `maxLength` | the most characters that an `input` or a `textarea` takes |
 | `required` | `true` when the page marks the field as required |
-| `url` | the address of a link as `snapshot` has it. On the same site it is relative to the address of the page |
+| `url` | the address of a link as `snapshot` has it. On the same site it is relative to the base address of its page or frame, which is the address of that page or frame unless it sets another one. With `links=full` it is a full address |
 | `hint` | what an element without a name can be known by, see below |
 | `time` | a date that belongs to the element, see below |
 
@@ -417,7 +419,7 @@ If an action fails, `error.index` has its position in the list, starting with 0.
 
 A path can lead to another file from one moment to the next. The engine therefore looks through its data folder for up to 20 seconds and 2,000,000 entries and compares every file with the one it has opened. If the file is one of them, the call gets 400 `bad_request` with the message that it is in the data folder. If the engine can't finish the check, the call gets 400 `bad_request` with the message that the engine could not check the file. Nobody is asked in either case.
 
-An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. For a file input in a frame it shows the address of the frame too. If that is not a web address, such as `data:` or `blob:`, it shows only the scheme. A path is cut after 4,096 characters and an address after 2,000. The time the user takes does not count towards `timeoutMs`.
+An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. For a file input in a frame it shows the address of the frame too. If that is not a web address, such as `data:` or `blob:`, it shows only the scheme. A path is cut after 4,096 characters and an address after 2,000. The time the user takes does not count towards `timeoutMs`. `approvalTimeoutMs` counts for this question too, see [Forms that are sent](#forms-that-are-sent).
 
 After the user allowed it, the engine puts a private copy of the file into the input. The site gets exactly the bytes that the user was asked about, under the same file name, even if the file changes before the form is sent. The copy is in the data folder and only you can read it. It is removed when the tab closes and when the engine starts or stops.
 
@@ -514,10 +516,12 @@ If other fields of the page hold a [text that counts](#a-press-that-sends-no-for
 
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
 
-The call waits for the answer. That time does not count towards `timeoutMs`.
+The call waits for the answer. That time does not count towards `timeoutMs`. Without `approvalTimeoutMs` each question waits 120 seconds.
+
+`approvalTimeoutMs` is a whole number from 1000 to 1500000. It is the time in milliseconds for all questions of the call together, about forms, presses and uploads. Each question gets what is left of it. When nothing is left, the next question is not asked and the call gets 408 `approval_timeout`. A question still ends when the client disconnects. Give your HTTP client a time limit that is longer than `timeoutMs`, `challengeTimeoutMs` and `approvalTimeoutMs` together.
 
 - If the user says no, the call gets 403 `approval_denied`.
-- If there is no answer in 120 seconds, the call gets 408 `approval_timeout`.
+- If there is no answer in 120 seconds or in the time that `approvalTimeoutMs` leaves, the call gets 408 `approval_timeout`.
 - If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. Only letters and digits are compared then. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
@@ -588,7 +592,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open
-- a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds for an answer of the user, plus 8 seconds and what was left of `challengeTimeoutMs` for a challenge, plus half a second. A call can last longer than that when the user answers several questions about its other tabs one after another.
+- a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds or what was left of `approvalTimeoutMs` for an answer of the user, plus 8 seconds and what was left of `challengeTimeoutMs` for a challenge, plus half a second. Without `approvalTimeoutMs` a call can last longer than that when the user answers several questions about its other tabs one after another.
 - the page shows a [challenge](#challenges) that takes the whole page. The user has the page then, so the engine holds no form in any tab of the call until the challenge is gone.
 - a challenge that takes the whole page sends its own form. The page has to be one that came after the last click or key.
 - a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome and a script sends it
@@ -599,7 +603,7 @@ A page can also change what is sent after the user allowed it. The engine checks
 - a change by a submit listener that then hides the event from all other listeners
 - a change of the character set (`accept-charset`) or of the text direction (`dirname`)
 
-When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds, plus 8 seconds and what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 17 minutes. The tab stays open.
+When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds or what was left of `approvalTimeoutMs`, plus 8 seconds and what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 40 minutes. The tab stays open.
 
 The mouse does not wait for a frame of another site that hangs. A turn of the wheel over such a frame does, so the action `scroll` can run out of time there.
 
@@ -764,7 +768,7 @@ The answer to a question is one line with the `requestId` from the request:
 
 For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload, a form or a press can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does every call on a tab with an open question, except the one that closes it. This also covers a tab that a call has opened when the question is about its page. Wait for the answer to the first one.
 
-A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
+A question can be answered once. It ends without an answer after 120 seconds or the time that [`approvalTimeoutMs`](#forms-that-are-sent) leaves, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
 ## Limits
 
@@ -800,7 +804,7 @@ Every error has this shape:
 | 404 | `profile_not_found` | there is no such profile |
 | 404 | `tab_not_found` | the tab does not exist or was closed |
 | 404 | `element_not_found` | the page does not have the element of an action or a field |
-| 408 | `approval_timeout` | the user did not answer in 120 seconds |
+| 408 | `approval_timeout` | the user did not answer in 120 seconds or in the time that `approvalTimeoutMs` leaves |
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
 | 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |

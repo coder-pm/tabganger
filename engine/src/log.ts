@@ -1,7 +1,17 @@
-type Level = 'info' | 'warn' | 'error'
+const LEVELS = ['info', 'warn', 'error'] as const
+
+export type Level = (typeof LEVELS)[number]
 type Fields = Record<string, string | number | boolean | null>
 
+let least: Level = 'info'
+
+/** Lines below this level are not written from here on. */
+export function setLogLevel(level: Level): void {
+  least = level
+}
+
 function write(level: Level, message: string, fields: Fields): void {
+  if (LEVELS.indexOf(level) < LEVELS.indexOf(least)) return
   const pairs = Object.entries(fields).map(([key, value]) => {
     const text = String(value)
     return ` ${key}=${/^[^\s"=]+$/.test(text) ? text : JSON.stringify(text)}`

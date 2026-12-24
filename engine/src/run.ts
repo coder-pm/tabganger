@@ -30,6 +30,8 @@ export interface RunOverrides {
   shutdownLimitMs?: number
   /** The limits of the API. */
   limits?: Partial<Limits>
+  /** The time of day at an answer to a question. */
+  now?: () => number
   sandbox?: boolean
   browsersDir?: string
   createDriver?: (dirs: { browsersDir: string; tmpDir: string }) => BrowserDriver
@@ -251,11 +253,13 @@ function limits({
   lockWaitMs,
   closeLimitMs,
   limits,
-}: RunOverrides): Pick<EngineConfig, 'lockWaitMs' | 'closeLimitMs' | 'limits'> {
+  now,
+}: RunOverrides): Pick<EngineConfig, 'lockWaitMs' | 'closeLimitMs' | 'limits' | 'now'> {
   return {
     ...(lockWaitMs === undefined ? {} : { lockWaitMs }),
     ...(closeLimitMs === undefined ? {} : { closeLimitMs }),
     ...(limits === undefined ? {} : { limits }),
+    ...(now === undefined ? {} : { now }),
   }
 }
 

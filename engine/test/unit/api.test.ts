@@ -145,6 +145,7 @@ test('the limits are the ones in the documentation', () => {
       tabsPerProfile: number(/(?:holds|has) (\d+) tabs/g),
       idleTabMs: number(/closes after (\d+) minutes without a call/g) * 60_000,
       approvalMs: number(/(?:answer after|answer in) (\d+) seconds/g) * 1_000,
+      maxApprovalMs: number(/`approvalTimeoutMs` is a whole number from 1000 to (\d+)/g),
       denialMs: number(/`approval_denied` for (\d+) seconds/g) * 1_000,
       navigationMs: number(/from 1 to 300000\. The default is (\d+)\.\n/g),
       captureMs: number(/from 1 to 300000\. The default is (\d+)\. It covers/g),
@@ -248,6 +249,25 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
     const body = { ...all, ...capture, profile: 'nobody' }
     await agent.fails(404, 'profile_not_found', 'POST', '/capture', { body })
   }
+})
+
+test('the time for questions and the form of the links are checked', async (t) => {
+  const { agent } = await setup(t)
+  const calls: Array<[string, object]> = [
+    ['/tabs/t_example/actions', { actions: [{ type: 'wait', ms: 1 }] }],
+    ['/tabs/t_example/form', { fields: [{ selector: '#x', value: 'x' }] }],
+  ]
+  for (const [path, body] of calls) {
+    for (const approvalTimeoutMs of [999, 1_500_001, 1_000.5, '1000']) {
+      const { message } = await agent.fails(400, 'bad_request', 'POST', path, { body: { ...body, approvalTimeoutMs } })
+      assert.match(message, /approvalTimeoutMs/)
+    }
+    for (const approvalTimeoutMs of [1_000, 1_500_000]) await agent.fails(404, 'tab_not_found', 'POST', path, { body: { ...body, approvalTimeoutMs } })
+  }
+  for (const query of ['links=other', 'links=', 'links=FULL', 'links=full&links=full']) {
+    await agent.fails(400, 'bad_request', 'GET', `/tabs/t_example/content?${query}`)
+  }
+  for (const links of ['full', 'relative']) await agent.fails(404, 'tab_not_found', 'GET', `/tabs/t_example/content?links=${links}`)
 })
 
 test('a capture that names no profile needs a default one', async (t) => {

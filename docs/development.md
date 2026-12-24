@@ -35,7 +35,7 @@ The answer has the id of the new profile. Use it to open the browser window:
 {"type":"profile.open","id":"2","profileId":"<id of the profile>"}
 ```
 
-Some calls of the API wait for the user, for example before a form is sent. The engine then writes a line of the type `approval.request` to stdout. Its `summary` shows what the user has to know. Answer within 120 seconds with the `requestId` of that line and with `true` or `false`:
+Some calls of the API wait for the user, for example before a form is sent. The engine then writes a line of the type `approval.request` to stdout. Its `summary` shows what the user has to know. Answer within 120 seconds, or within the time that the call names in `approvalTimeoutMs`, with the `requestId` of that line and with `true` or `false`:
 
 ```json
 {"type":"approval.resolve","id":"3","requestId":"<requestId of the question>","allow":true}
@@ -67,7 +67,9 @@ An unknown option such as `node src/main.ts --help` prints the list of options.
 - `tmp/`, partial browser downloads, captures in progress and the browser's own copies of files you download, emptied at each start
 - `tmp/uploads/`, the private copies of uploaded files, removed when their tab closes and when the engine starts and stops
 
-With `--data-dir` you can pick another folder. The engine sets its permissions to 0700 and empties `tmp/` in it, so it only takes a folder that is missing, empty or its own. A folder counts as its own when it holds `engine.lock.db` or `profiles.json`. Any other folder is refused and stays as it was. A token file, a `browsers` folder and `.DS_Store` may be there before the first start. The engine also refuses a data folder in which one of its own files or folders is a symbolic link. To keep the browser somewhere else, use `--browsers-dir`.
+With `--data-dir` you can pick another folder. `npm start` sets it to `.tabganger/`. Without the option the engine uses `~/Library/Application Support/Tabganger` on a Mac. On Linux it uses `$XDG_DATA_HOME/tabganger` when that variable holds an absolute path and `~/.local/share/tabganger` otherwise.
+
+The engine sets its permissions to 0700 and empties `tmp/` in it, so it only takes a folder that is missing, empty or its own. A folder counts as its own when it holds `engine.lock.db` or `profiles.json`. Any other folder is refused and stays as it was. A token file, a `browsers` folder and `.DS_Store` may be there before the first start. The engine also refuses a data folder in which one of its own files or folders is a symbolic link. To keep the browser somewhere else, use `--browsers-dir`.
 
 Anyone who can read `profiles/` can use the logins in it. To start over, stop the engine and delete `.tabganger/`.
 

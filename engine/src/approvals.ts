@@ -16,7 +16,10 @@ type About = Pick<Question, 'tabId' | 'pageUrl'>
 
 interface Options {
   mode: ApproveMode
+  /** How long a question stays open when it names no time. */
   timeoutMs: number
+  /** The time of day. */
+  now?: () => number
   send: (message: EngineMessage) => void
   /** Called after the list of open questions has changed. */
   changed: () => void
@@ -27,6 +30,8 @@ interface Options {
 interface OpenQuestion {
   request: ApprovalRequest
   about: About
+  /** The time of day at which it is over. */
+  end: number
   /** Settles the question once and takes it off the list. */
   settle: (error: ApiError | null) => void
 }
@@ -46,8 +51,8 @@ export class Approvals {
   }
 
   /** Resolves when the user allows it. Rejects in every other case. */
-  async ask(question: Question, signal: AbortSignal): Promise<void> {
-    const { mode, timeoutMs, send, changed, note } = this.#options
+  async ask(question: Question, signal: AbortSignal, timeoutMs = this.#options.timeoutMs): Promise<void> {
+    const { mode, send, changed, note } = this.#options
     signal.throwIfAborted()
     if (mode === 'allow') return
     if (mode === 'deny') throw denied()
@@ -61,21 +66,20 @@ export class Approvals {
         'The user is already being asked the same about this profile. Wait for the answer, then try again if you still need to.',
       )
     }
+    const end = this.#now() + timeoutMs
     const request: ApprovalRequest = {
       requestId: `r_${randomBytes(16).toString('base64url')}`,
       kind,
       profileId,
       profileName: question.profileName,
       url: question.url,
-      expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
+      expiresAt: new Date(end).toISOString(),
       summary: question.summary,
     }
     const { requestId } = request
     const { promise, resolve, reject } = Promise.withResolvers<void>()
     const abort = (): void => this.#withdraw(requestId, signal.reason as EndedError)
-    const timer = setTimeout(() => {
-      this.#withdraw(requestId, new EndedError('timeout', 'approval_timeout', 'The user did not answer in time. Ask the user, then try again.'))
-    }, timeoutMs)
+    const timer = setTimeout(() => this.#withdraw(requestId, notAnswered()), timeoutMs)
     const settle = (error: ApiError | null): void => {
       this.#open.delete(requestId)
       clearTimeout(timer)
@@ -85,7 +89,7 @@ export class Approvals {
     }
     signal.addEventListener('abort', abort, { once: true })
     const about = { tabId, pageUrl }
-    this.#open.set(requestId, { request, about, settle })
+    this.#open.set(requestId, { request, about, end, settle })
     note('approval.asked', request, about)
     send({ type: 'approval.request', ...request })
     changed()
@@ -97,8 +101,11 @@ export class Approvals {
   /** The user's answer. */
   resolve(requestId: string, allow: boolean): void {
     const question = this.#open.get(requestId)
-    if (!question) {
-      throw new EngineError('approval_not_found', 'This question is no longer open. Nothing was done.')
+    if (!question) throw notOpen()
+    // The timer stands still while the computer sleeps, so it can be late.
+    if (allow && this.#now() > question.end) {
+      this.#withdraw(requestId, notAnswered())
+      throw notOpen()
     }
     question.settle(allow ? null : denied())
     this.#options.note(allow ? 'approval.allowed' : 'approval.denied', question.request, question.about)
@@ -112,6 +119,10 @@ export class Approvals {
     }
   }
 
+  #now(): number {
+    return (this.#options.now ?? Date.now)()
+  }
+
   #withdraw(requestId: string, error: EndedError): void {
     const question = this.#open.get(requestId)
     if (!question) return
@@ -119,6 +130,14 @@ export class Approvals {
     this.#options.send({ type: 'approval.closed', requestId, reason: error.reason })
     this.#options.changed()
   }
+}
+
+function notOpen(): EngineError {
+  return new EngineError('approval_not_found', 'This question is no longer open. Nothing was done.')
+}
+
+export function notAnswered(): EndedError {
+  return new EndedError('timeout', 'approval_timeout', 'The user did not answer in time. Ask the user, then try again.')
 }
 
 function denied(): ApiError {

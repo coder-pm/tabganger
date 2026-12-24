@@ -55,6 +55,8 @@ export interface EngineConfig {
   lockWaitMs?: number
   closeLimitMs?: number
   limits?: Partial<Limits>
+  /** The time of day at an answer to a question. */
+  now?: () => number
 }
 
 export interface EngineOptions {
@@ -116,9 +118,9 @@ export class Engine implements ApiHost {
       uploadsDir: this.#paths.uploadsDir,
       openPage: (profileId, signal) => this.#openPage(profileId, signal),
       asksBeforeSubmit: (profileId) => this.#profiles.get(profileId).askBeforeSubmit,
-      askUser: ({ summary, ...question }, signal) => {
+      askUser: ({ summary, ...question }, signal, timeoutMs) => {
         const profileName = this.#profiles.get(question.profileId).name
-        return this.#approvals.ask({ ...question, profileName, summary: { ...summary } }, signal)
+        return this.#approvals.ask({ ...question, profileName, summary: { ...summary } }, signal, timeoutMs)
       },
       changed: () => this.sendState(),
       note: (entry) => this.#note(entry),
@@ -126,6 +128,7 @@ export class Engine implements ApiHost {
     this.#approvals = new Approvals({
       mode: options.config.approve,
       timeoutMs: this.limits.approvalMs,
+      ...(options.config.now ? { now: options.config.now } : {}),
       send: options.send,
       changed: () => this.sendState(),
       note: (action, { kind, profileId, summary }, { tabId, pageUrl }) => {

@@ -39,8 +39,10 @@ export function dataPaths(dataDir: string): DataPaths {
   }
 }
 
-export function defaultDataDir(): string {
-  return join(homedir(), 'Library', 'Application Support', 'Tabganger')
+export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  if (platform !== 'linux') return join(home, 'Library', 'Application Support', 'Tabganger')
+  const { XDG_DATA_HOME: data = '' } = env
+  return join(isAbsolute(data) ? data : join(home, '.local', 'share'), 'tabganger')
 }
 
 export function defaultDownloadsDir(): string {
