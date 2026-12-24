@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
@@ -14,6 +13,7 @@ import {
 import { rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { EngineError, errorFields, FatalError } from './errors.ts'
+import { randomId } from './ids.ts'
 import { log } from './log.ts'
 import { isProfileId, nameKey, parseName } from './names.ts'
 import type { DataPaths } from './paths.ts'
@@ -38,7 +38,6 @@ interface ProfileList {
 }
 
 const DEFAULT_KEYCHAIN: KeychainMode = 'mock'
-const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
 
 /** The profile list and the profile folders. */
 export class ProfileStore {
@@ -72,16 +71,36 @@ export class ProfileStore {
     return this.#list.profiles
   }
 
+  /** By id first, then by name with the comparison that keeps names unique. */
+  find(idOrName: string): Profile {
+    const { profiles } = this.#list
+    const key = nameKey(idOrName)
+    const profile = profiles.find((p) => p.id === idOrName) ?? profiles.find((p) => nameKey(p.name) === key)
+    if (!profile) throw profileNotFound()
+    return profile
+  }
+
   get(id: string): Profile {
     const profile = this.#list.profiles.find((p) => p.id === id)
     if (!profile) throw profileNotFound()
     return profile
   }
 
+  /** Returns the name as it would be stored. Throws when it is not allowed or taken. */
+  checkName(input: string, ownId?: string): string {
+    const parsed = parseName(input)
+    if (!parsed.ok) throw new EngineError('name_invalid', parsed.message)
+    const key = nameKey(parsed.name)
+    if (this.#list.profiles.some((p) => p.id !== ownId && nameKey(p.name) === key)) {
+      throw new EngineError('name_taken', 'Another profile already has this name. Choose another name.')
+    }
+    return parsed.name
+  }
+
   create(name: string): Profile {
     const profile: Profile = {
-      id: newId(),
-      name: this.#freeName(name),
+      id: randomId('p'),
+      name: this.checkName(name),
       createdAt: new Date().toISOString(),
       askBeforeSubmit: true,
       keychain: DEFAULT_KEYCHAIN,
@@ -91,7 +110,7 @@ export class ProfileStore {
   }
 
   rename(id: string, name: string): Profile {
-    return this.#replace({ ...this.get(id), name: this.#freeName(name, id) })
+    return this.#replace({ ...this.get(id), name: this.checkName(name, id) })
   }
 
   setAskBeforeSubmit(id: string, askBeforeSubmit: boolean): Profile {
@@ -135,16 +154,6 @@ export class ProfileStore {
     this.#save({ ...this.#list, deleting: this.#list.deleting.filter((other) => other !== id) })
   }
 
-  #freeName(input: string, ownId?: string): string {
-    const parsed = parseName(input)
-    if (!parsed.ok) throw new EngineError('name_invalid', parsed.message)
-    const key = nameKey(parsed.name)
-    if (this.#list.profiles.some((p) => p.id !== ownId && nameKey(p.name) === key)) {
-      throw new EngineError('name_taken', 'Another profile already has this name. Choose another name.')
-    }
-    return parsed.name
-  }
-
   #replace(profile: Profile): Profile {
     this.#save({
       ...this.#list,
@@ -169,13 +178,7 @@ export class ProfileStore {
 }
 
 export function profileNotFound(): EngineError {
-  return new EngineError('profile_not_found', 'This profile does not exist.')
-}
-
-function newId(): string {
-  // 256 is a multiple of 32, so every letter is equally likely.
-  const letters = [...randomBytes(12)].map((byte) => ID_ALPHABET.charAt(byte % 32))
-  return `p_${letters.join('')}`
+  return new EngineError('profile_not_found', 'This profile does not exist. Check the list of profiles.')
 }
 
 /** A crash leaves the old file or the new one, never half of one. */

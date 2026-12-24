@@ -7,6 +7,8 @@ export interface Site {
   close(): Promise<void>
   /** Every POST the site received, oldest first. */
   posts: Array<{ path: string; body: string }>
+  /** Paths of answers that the browser gave up on, oldest first. */
+  dropped: string[]
 }
 
 interface Request {
@@ -23,6 +25,7 @@ export const PRIVATE_TEXT = 'private-page-text'
 const THIRTY_DAYS = 30 * 24 * 60 * 60
 
 const ROUTES: Record<string, Handler> = {
+  'GET /': (_request, response) => page(response, 'Home', '<p>Home</p>'),
   'GET /login': (_request, response) => {
     page(
       response,
@@ -76,6 +79,36 @@ const ROUTES: Record<string, Handler> = {
     const lines = Array.from({ length: 2_000 }, (_, n) => `if (n === ${n}) return '${PRIVATE_TEXT} ${n}'`)
     response.end(`window.find = (n) => {\n${lines.join('\n')}\n}\nfind(1)`)
   },
+  // Answers after the time in the query.
+  'GET /slow': ({ query }, response) => {
+    setTimeout(() => page(response, 'Slow', '<p>Slow</p>'), Number(query.get('ms')))
+  },
+  // Starts and never finishes loading.
+  'GET /never': (_request, response) => {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    response.write('<!doctype html><html lang="en"><title>Never</title><body><p>Never done</p>')
+  },
+  // A script that loops forever: at once after the load or after the time in the query.
+  'GET /loop': ({ query }, response) => {
+    const after = query.get('ms')
+    const start = after === null ? 'loop()' : `setTimeout(loop, ${Number(after)})`
+    page(response, 'Loop', `<script>function loop() { for (;;); } window.addEventListener('load', () => { ${start} })</script>`)
+  },
+  // Opens a tab by itself, which the browser may block, and on a click.
+  'GET /popup': (_request, response) => {
+    page(response, 'Popup', `<a id="open" href="/alert" target="_blank">Open</a><script>window.open('/')</script>`)
+  },
+  // Asks something while it loads and again when it is left.
+  'GET /alert': (_request, response) => {
+    page(
+      response,
+      'Alert',
+      `<p id="answer"></p><script>
+        document.getElementById('answer').textContent = String(confirm('Sure?'))
+        window.addEventListener('beforeunload', (event) => event.preventDefault())
+      </script>`,
+    )
+  },
   'GET /download': (_request, response) => {
     page(response, 'Download', '<a href="/files/report.txt">Report</a>')
   },
@@ -88,10 +121,14 @@ const ROUTES: Record<string, Handler> = {
 
 export async function startSite(): Promise<Site> {
   const posts: Site['posts'] = []
+  const dropped: Site['dropped'] = []
   const server = createServer((message, response) => {
     void readBody(message).then((body) => {
       const { pathname: path, searchParams: query } = new URL(message.url ?? '/', 'http://127.0.0.1')
       if (message.method === 'POST') posts.push({ path, body })
+      response.once('close', () => {
+        if (!response.writableFinished) dropped.push(path)
+      })
       const handler = ROUTES[`${message.method} ${path}`]
       if (handler) return handler({ body, cookies: parseCookies(message.headers.cookie), query }, response)
       response.statusCode = 404
@@ -103,6 +140,7 @@ export async function startSite(): Promise<Site> {
   return {
     url: `http://127.0.0.1:${port}`,
     posts,
+    dropped,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())

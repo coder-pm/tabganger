@@ -14,6 +14,7 @@ import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
+import { pickPort } from '../helpers/ports.ts'
 
 interface Setup {
   engine: TestEngine
@@ -54,11 +55,13 @@ async function assertLockFree(dataDir: string, expected: boolean): Promise<void>
 
 test('the first state shows an empty engine and the version from package.json', async (t) => {
   const { engine, dataDir } = await setup(t)
+  const { port } = engine.state.api
+  assert.ok(port > 0)
   assert.deepEqual(engine.state, {
     type: 'state',
     engine: { version: '0.1.0', protocol: 1 },
     browser: { status: 'ready', progress: null, error: null },
-    api: { listening: false, port: 7717, error: null },
+    api: { listening: true, port, error: null },
     profiles: [],
     attention: [],
     approvals: [],
@@ -353,20 +356,21 @@ test('stop gives up on a browser that can not even be killed', async (t) => {
 
 test('settings.update takes every field and shows the port', async (t) => {
   const { engine } = await setup(t)
+  const port = pickPort()
   await engine.ok({
     type: 'settings.update',
     token: TOKEN,
-    port: 7718,
+    port,
     captureDir: '/tmp/captures',
     defaultProfile: null,
   })
-  assert.equal(engine.state.api.port, 7718)
+  assert.deepEqual(engine.state.api, { listening: true, port, error: null })
 })
 
-test('a second configure and an approval are refused', async (t) => {
+test('a second configure and an answer to no question are refused', async (t) => {
   const { engine } = await setup(t)
   await engine.fails({ type: 'configure', protocol: 1, token: TOKEN, port: 7717 }, 'already_configured')
-  await engine.fails({ type: 'approval.resolve', requestId: 'r_example', allow: true }, 'unknown_command')
+  await engine.fails({ type: 'approval.resolve', requestId: 'r_example', allow: true }, 'approval_not_found')
 })
 
 test('an existing data folder gets mode 0700 and an empty tmp/', async (t) => {

@@ -1,6 +1,6 @@
 # Development
 
-The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list and reports its state. There is no Mac app and no HTTP API yet.
+The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. There is no Mac app yet.
 
 ## Install
 
@@ -19,7 +19,7 @@ The second command downloads the Chromium build that the engine needs. It goes i
 npm start
 ```
 
-This starts the engine in standalone mode with `.tabganger/` as its data folder. It reads commands from the terminal, one JSON object per line. Its answers go to stdout and its log goes to stderr.
+This starts the engine in standalone mode with `.tabganger/` as its data folder. It reads commands from the terminal, one JSON object per line. Its answers go to stdout and its log goes to stderr. The API is at `http://127.0.0.1:7717/v1`. Use `npm start -- --port 7718` for another port.
 
 Create a profile:
 
@@ -46,7 +46,7 @@ An unknown option such as `node src/main.ts --help` prints the list of options.
 - `profiles.json`, the list of profiles
 - `profiles/`, one browser folder per profile, with its cookies and logins
 - `browsers/`, the downloaded Chromium
-- `api-token`, a token created at the first start, readable only by you
+- `api-token`, the token of the API, created at the first start and readable only by you
 - `engine.lock.db`, which stops a second engine from using the same folder
 - `engine.pid`, the process id of the running engine
 - `tmp/`, partial browser downloads and the browser's own copies of files you download, emptied at each start

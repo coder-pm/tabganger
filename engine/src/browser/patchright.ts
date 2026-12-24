@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { basename, join, parse, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import type { BrowserContext, BrowserType, Download } from 'patchright'
+import type { BrowserContext, BrowserType, Dialog, Download, Page } from 'patchright'
 import { errorFields } from '../errors.ts'
 import { log } from '../log.ts'
 import { within } from '../time.ts'
@@ -14,6 +14,8 @@ import { installBrowser } from './install.ts'
 
 const SHOW_LIMIT_MS = 5_000
 const SHOW_ONE_TAB_LIMIT_MS = 1_000
+const OPEN_TAB_LIMIT_MS = 10_000
+const CLOSE_TAB_LIMIT_MS = 5_000
 const CLOSE_LIMIT_MS = 10_000
 // How long the browser may take to end by itself after its last tab was closed.
 const LAST_TAB_GRACE_MS = 500
@@ -146,6 +148,10 @@ export class PatchrightSession implements BrowserSession {
   readonly #ended: Promise<void>
   #gone = false
   readonly #saving = new Set<Promise<void>>()
+  readonly #agentPages = new WeakSet<Page>()
+  #onPopup: (opener: Page, popup: Page) => void = () => {}
+  /** The last tab that was asked to close. Never rejects. */
+  #closingTab: Promise<void> = Promise.resolve()
   #closing: Promise<void> | null = null
 
   private constructor(
@@ -180,12 +186,16 @@ export class PatchrightSession implements BrowserSession {
     context.on('download', early)
     // With no listener Patchright answers every dialog with "cancel" at once. A listener that does
     // nothing leaves the dialog on screen for the user.
-    context.on('dialog', () => {})
+    const quiet = (): void => {}
+    context.on('dialog', quiet)
     const pid = await findBrowserPid(options.userDataDir)
     const session = new PatchrightSession(context, ended, pid, options, downloadsPath)
     context.off('download', early)
-    context.on('download', (download) => session.#save(download))
-    for (const download of downloads) session.#save(download)
+    context.on('download', (download) => session.#take(download))
+    for (const download of downloads) session.#take(download)
+    context.on('dialog', (dialog) => session.#answer(dialog))
+    context.off('dialog', quiet)
+    context.on('page', (page) => void session.#adopt(page))
     return session
   }
 
@@ -196,6 +206,30 @@ export class PatchrightSession implements BrowserSession {
   background(): Promise<void> {
     // The window stays where it is. A minimized window may stop drawing, which breaks captures.
     return Promise.resolve()
+  }
+
+  async openTab(): Promise<Page> {
+    const opening = this.#newPage()
+    if (!(await within(opening, OPEN_TAB_LIMIT_MS))) {
+      opening.then((page) => page.close()).catch(() => {})
+      throw new Error('the browser does not answer')
+    }
+    const page = await opening
+    this.#agentPages.add(page)
+    return page
+  }
+
+  closeTab(page: Page): Promise<void> {
+    // One at a time. Two that look at once would each see the other's tab and leave none.
+    const closing = this.#closingTab.then(async () => {
+      if (!(await within(this.#closeTab(page), CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
+    })
+    this.#closingTab = closing.catch(() => {})
+    return closing
+  }
+
+  onPopup(listener: (opener: Page, popup: Page) => void): void {
+    this.#onPopup = listener
   }
 
   close(): Promise<void> {
@@ -223,9 +257,52 @@ export class PatchrightSession implements BrowserSession {
         // The next tab may work.
       }
     }
+    await this.#newPage()
+  }
+
+  async #newPage(): Promise<Page> {
     // Closing the last tab normally ends the browser. Asking a dying browser for a tab is a race.
     if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
-    await this.context.newPage()
+    return this.context.newPage()
+  }
+
+  async #closeTab(page: Page): Promise<void> {
+    if (page.isClosed() || this.#closing) return
+    if (this.context.pages().every((other) => other === page)) await this.context.newPage()
+    await page.close()
+  }
+
+  async #adopt(page: Page): Promise<void> {
+    const opener = await page.opener()
+    if (!opener || !this.#agentPages.has(opener)) return
+    this.#agentPages.add(page)
+    this.#onPopup(opener, page)
+  }
+
+  #answer(dialog: Dialog): void {
+    const page = dialog.page()
+    // In a tab of the user the dialog stays on screen for the user.
+    if (!page || !this.#agentPages.has(page)) return
+    // The question whether to leave a page is the one that blocks a navigation when it is dismissed.
+    const answered = dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()
+    answered.catch((error: unknown) => {
+      if (!page.isClosed()) log.warn('a dialog was not answered', errorFields(error))
+    })
+  }
+
+  #take(download: Download): void {
+    if (this.#agentPages.has(download.page())) this.#cancel(download)
+    else this.#save(download)
+  }
+
+  #cancel(download: Download): void {
+    void (async () => {
+      await download.cancel()
+      // A small file can be complete before it is cancelled. The browser removes the others itself.
+      if ((await download.failure()) === null) await download.delete()
+    })().catch((error: unknown) => {
+      if (!this.#closing) log.warn('a download was not removed', errorFields(error))
+    })
   }
 
   async #close(): Promise<void> {

@@ -22,6 +22,17 @@ export class FakeSession implements BrowserSession {
     return Promise.resolve()
   }
 
+  /** The fake has no pages. Tests that need one use a real browser. */
+  openTab(): Promise<never> {
+    return Promise.reject(new Error('the fake browser has no tabs'))
+  }
+
+  closeTab(): Promise<never> {
+    return this.openTab()
+  }
+
+  onPopup(): void {}
+
   close(): Promise<void> {
     this.closes++
     if (this.stuck) return new Promise((resolve) => this.onClosed(resolve))

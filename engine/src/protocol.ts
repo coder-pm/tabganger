@@ -124,23 +124,24 @@ export type ReplyMessage =
   | { type: 'reply'; id: string; ok: true; result: Record<string, unknown> }
   | { type: 'reply'; id: string; ok: false; error: { code: ErrorCode; message: string } }
 
+export const APPROVAL_CLOSED_REASONS = [
+  'timeout',
+  'client_gone',
+  'tab_closed',
+  'profile_closed',
+  'stale',
+  'token_changed',
+  'shutdown',
+] as const
+
+export type ApprovalClosedReason = (typeof APPROVAL_CLOSED_REASONS)[number]
+
 export type EngineMessage =
   | ReplyMessage
   | StateMessage
   | { type: 'fatal'; code: FatalCode; message: string }
   | ({ type: 'approval.request' } & ApprovalRequest)
-  | {
-      type: 'approval.closed'
-      requestId: string
-      reason:
-        | 'timeout'
-        | 'client_gone'
-        | 'tab_closed'
-        | 'profile_closed'
-        | 'stale'
-        | 'token_changed'
-        | 'shutdown'
-    }
+  | { type: 'approval.closed'; requestId: string; reason: ApprovalClosedReason }
 
 export type ParsedLine =
   | { kind: 'command'; command: Command }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { BROWSER_STATUSES, ERROR_CODES, FATAL_CODES, PROFILE_STATUSES } from '../../src/protocol.ts'
+import { APPROVAL_CLOSED_REASONS, BROWSER_STATUSES, ERROR_CODES, FATAL_CODES, PROFILE_STATUSES } from '../../src/protocol.ts'
 
 type Check = (value: unknown, path: string) => void
 
@@ -99,7 +99,7 @@ const MESSAGES: Record<string, Check> = {
   'approval.closed': object({
     type: text,
     requestId: text,
-    reason: oneOf('timeout', 'client_gone', 'tab_closed', 'profile_closed', 'stale', 'token_changed', 'shutdown'),
+    reason: oneOf(...APPROVAL_CLOSED_REASONS),
   }),
 }
 

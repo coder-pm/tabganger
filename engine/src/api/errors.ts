@@ -1,0 +1,87 @@
+import { EngineError, errorFields } from '../errors.ts'
+import { log } from '../log.ts'
+import type { ApprovalClosedReason } from '../protocol.ts'
+
+/** Every error code of the API with its HTTP status. The order is the order of the statuses. */
+export const API_ERRORS = {
+  bad_request: 400,
+  name_invalid: 400,
+  unauthorized: 401,
+  forbidden: 403,
+  approval_denied: 403,
+  not_found: 404,
+  profile_not_found: 404,
+  tab_not_found: 404,
+  element_not_found: 404,
+  approval_timeout: 408,
+  name_taken: 409,
+  login_required: 409,
+  challenge_required: 409,
+  approval_stale: 409,
+  too_large: 413,
+  unsupported_media_type: 415,
+  too_many_tabs: 429,
+  internal: 500,
+  delete_incomplete: 500,
+  navigation_failed: 502,
+  browser_launch_failed: 502,
+  browser_missing: 503,
+  shutting_down: 503,
+  timeout: 504,
+} as const
+
+export type ApiErrorCode = keyof typeof API_ERRORS
+
+/** An error an agent gets. The message must not repeat a URL, a token or a value from the call. */
+export class ApiError extends Error {
+  readonly code: ApiErrorCode
+  /** A tab the call left open. */
+  readonly tabId: string | undefined
+
+  constructor(code: ApiErrorCode, message: string, tabId?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.tabId = tabId
+  }
+
+  get status(): number {
+    return API_ERRORS[this.code]
+  }
+
+  withTab(tabId: string): ApiError {
+    return new ApiError(this.code, this.message, tabId)
+  }
+}
+
+/** The reason of an abort signal: work that something outside of it has ended. */
+export class EndedError extends ApiError {
+  readonly reason: ApprovalClosedReason
+
+  constructor(reason: ApprovalClosedReason, code: ApiErrorCode, message: string) {
+    super(code, message)
+    this.name = 'EndedError'
+    this.reason = reason
+  }
+}
+
+export function errorBody({ code, message, tabId }: ApiError): Record<string, unknown> {
+  return { error: tabId === undefined ? { code, message } : { code, message, tabId } }
+}
+
+/** What an agent may know about any error. */
+export function toApiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error
+  if (error instanceof EngineError) {
+    if (error.code === 'delete_incomplete') {
+      // The engine's own message has the path of the folder. That is for the user.
+      return new ApiError(
+        'delete_incomplete',
+        'The profile is deleted but its folder could not be removed. The engine tries again at its next start.',
+      )
+    }
+    if (Object.hasOwn(API_ERRORS, error.code)) return new ApiError(error.code as ApiErrorCode, error.message)
+  }
+  log.error('an API call failed', errorFields(error))
+  return new ApiError('internal', 'Something went wrong in the engine. Its log has the details.')
+}

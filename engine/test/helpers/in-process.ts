@@ -25,7 +25,8 @@ export class TestEngine {
         managed: false,
         dataDir,
         token: TOKEN,
-        port: 7717,
+        // Any free port. The state has the real one.
+        port: 0,
         captureDir: join(dataDir, 'captures'),
         downloadsDir: join(dataDir, 'downloads'),
         defaultProfile: null,

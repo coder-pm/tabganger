@@ -4,6 +4,6 @@
   "ok": false,
   "error": {
     "code": "shutting_down",
-    "message": "The engine is shutting down."
+    "message": "The engine is shutting down. Start it again, then repeat this."
   }
 }

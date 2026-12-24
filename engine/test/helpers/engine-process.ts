@@ -8,6 +8,7 @@ import type { RunOverrides } from '../../src/run.ts'
 import { onCleanup } from './cleanup.ts'
 import { TOKEN } from './environment.ts'
 import { assertEngineMessage } from './message-shapes.ts'
+import { pickPort } from './ports.ts'
 import { waitFor } from './wait.ts'
 
 const MAIN = join(import.meta.dirname, '../../src/main.ts')
@@ -39,7 +40,10 @@ export class EngineProcess {
   #closed = false
 
   constructor(t: TestContext, options: StartOptions = {}) {
-    const { args = [], overrides, script, env = {} } = options
+    const { overrides, script, env = {} } = options
+    const args = [...(options.args ?? [])]
+    // The default port may belong to a real engine on this computer.
+    if (args.includes('--standalone') && !args.includes('--port')) args.push('--port', String(pickPort()))
     const command = script ? [script, ...args] : engineCommand(args, overrides)
     this.child = spawn(process.execPath, command, { env: { ...process.env, ...env } })
     this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -127,7 +131,7 @@ export function configureMessage(dataDir: string, fields: Record<string, unknown
     id: 'configure',
     protocol: 1,
     token: TOKEN,
-    port: 7717,
+    port: pickPort(),
     dataDir,
     downloadsDir: join(dataDir, 'downloads'),
     ...fields,

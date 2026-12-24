@@ -1,0 +1,275 @@
+import type { ServerResponse } from 'node:http'
+import { STATUS_CODES } from 'node:http'
+import type { Duplex } from 'node:stream'
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import Fastify from 'fastify'
+import { errorFields } from '../errors.ts'
+import { log } from '../log.ts'
+import type { StateMessage } from '../protocol.ts'
+import { within } from '../time.ts'
+import { ApiError, EndedError, errorBody, toApiError } from './errors.ts'
+import { checkRequest } from './gate.ts'
+import type { ApiHost } from './routes.ts'
+import { addRoutes } from './routes.ts'
+
+// Never "localhost" and never every address: other computers must not reach the API.
+const ADDRESS = '127.0.0.1'
+const BODY_LIMIT = 1024 * 1024
+// A profile name of 64 characters can need 12 bytes for each in a URL.
+const MAX_PARAMETER_LENGTH = 1_000
+const LAST_ANSWERS_MS = 500
+
+const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Fires when nobody waits for the answer any more. Its reason is an EndedError. */
+    caller: AbortSignal
+  }
+}
+
+/** The HTTP API on one port at a time. */
+export class ApiServer {
+  readonly #host: ApiHost
+  readonly #token: () => string
+  /** One for each call that passed the gate and has no answer yet. */
+  readonly #calls = new Set<AbortController>()
+  /** Servers that still answer. All but the current one take no new connections. */
+  readonly #servers = new Set<FastifyInstance>()
+  #current: FastifyInstance | null = null
+  #view: StateMessage['api']
+  #moving: Promise<void> = Promise.resolve()
+  /** Set when the engine stops. */
+  #closed: EndedError | null = null
+
+  constructor(options: { host: ApiHost; token: () => string; port: number }) {
+    this.#host = options.host
+    this.#token = options.token
+    this.#view = { listening: false, port: options.port, error: null }
+  }
+
+  get view(): StateMessage['api'] {
+    return { ...this.#view }
+  }
+
+  /** Listens on the port and leaves the one before. Never rejects: a failure is in the view. */
+  listen(port: number): Promise<void> {
+    this.#moving = this.#moving.then(() => this.#listen(port))
+    return this.#moving
+  }
+
+  /** Ends every call that has no answer yet. */
+  endCalls(reason: EndedError): void {
+    for (const call of this.#calls) call.abort(reason)
+  }
+
+  /** Answers every open call and every new one with the reason. */
+  refuseAll(reason: EndedError): void {
+    this.#closed = reason
+    this.endCalls(reason)
+  }
+
+  /** Takes no more connections and waits a moment for the last answers to go out. */
+  async close(): Promise<void> {
+    await this.#moving
+    this.#view.listening = false
+    this.#current = null
+    await Promise.all(
+      [...this.#servers].map(async (server) => {
+        const closed = this.#retire(server)
+        if (await within(closed, LAST_ANSWERS_MS)) return
+        server.server.closeAllConnections()
+        await closed
+      }),
+    )
+  }
+
+  async #listen(port: number): Promise<void> {
+    if (this.#closed || (this.#current && this.#view.port === port)) return
+    // Calls that came in on the old port still get their answers there.
+    if (this.#current) void this.#retire(this.#current)
+    this.#current = null
+    this.#view = { listening: false, port, error: null }
+    const server = this.#build()
+    try {
+      await server.listen({ host: ADDRESS, port })
+    } catch (error) {
+      log.error('the API can not listen on its port', { port, ...errorFields(error) })
+      this.#view.error = 'port_in_use'
+      await server.close()
+      return
+    }
+    this.#servers.add(server)
+    this.#current = server
+    // Differs from the one asked for only when that was 0, which picks a free port.
+    this.#view = { listening: true, port: portOf(server), error: null }
+  }
+
+  async #retire(server: FastifyInstance): Promise<void> {
+    // At once, so that the port is free for the next listener.
+    if (server.server.listening) server.server.close()
+    await server.close()
+    this.#servers.delete(server)
+  }
+
+  #build(): FastifyInstance {
+    const gate = ({ raw }: FastifyRequest): ApiError | null =>
+      checkRequest(
+        { target: raw.url ?? '', headers: raw.headersDistinct },
+        raw.socket.localPort ?? 0,
+        this.#token(),
+      )
+
+    const server = Fastify({
+      // It would write URLs and headers.
+      logger: false,
+      bodyLimit: BODY_LIMIT,
+      exposeHeadRoutes: false,
+      routerOptions: { maxParamLength: MAX_PARAMETER_LENGTH },
+      // By default a field the API does not know is dropped without a word and "7" passes for 7.
+      ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
+      // Without this Node answers a request that has no Host by itself, before the gate.
+      http: { requireHostHeader: false },
+      // The framework's own answer has another shape and does not pass the gate.
+      return503OnClosing: false,
+      // A URL that can't be decoded never reaches a hook.
+      frameworkErrors: (error, request, reply) => {
+        prepare(request, reply)
+        void sendError(reply, gate(request) ?? frameworkError(error))
+      },
+      clientErrorHandler: answerBrokenRequest,
+    })
+    server.removeContentTypeParser('text/plain')
+    // Node would refuse an Expect header it does not know by itself.
+    server.server.on('checkExpectation', (request, response) => server.routing(request, response))
+
+    server.decorateRequest('caller')
+    server.addHook('onRequest', (request, reply, done) => {
+      prepare(request, reply)
+      const refusal = gate(request) ?? this.#closed
+      if (refusal) return done(refusal)
+      request.caller = this.#openCall(reply.raw)
+      done()
+    })
+    server.addHook('preHandler', (request, _reply, done) => {
+      // The token can change while a slow body still arrives.
+      if (request.caller.aborted) done(request.caller.reason as EndedError)
+      else done()
+    })
+    server.addHook('onSend', (_request, reply, _payload, done) => {
+      if (!server.server.listening) reply.header('connection', 'close')
+      done()
+    })
+    server.setErrorHandler((error: FastifyError, _request, reply) => sendError(reply, frameworkError(error)))
+    server.setNotFoundHandler((_request, reply) =>
+      sendError(reply, new ApiError('not_found', 'The API has no such call. Check the method and the path.')),
+    )
+    void server.register(
+      (routes, _options, done) => {
+        addRoutes(routes, this.#host)
+        done()
+      },
+      { prefix: '/v1' },
+    )
+    return server
+  }
+
+  #openCall(response: ServerResponse): AbortSignal {
+    const call = new AbortController()
+    this.#calls.add(call)
+    // The close of the request fires in normal operation too. Only this one tells that the client
+    // went away before it had its answer.
+    response.once('close', () => {
+      this.#calls.delete(call)
+      if (!response.writableFinished) {
+        call.abort(new EndedError('client_gone', 'internal', 'The client closed the connection.'))
+      }
+    })
+    return call.signal
+  }
+}
+
+function portOf(server: FastifyInstance): number {
+  const address = server.server.address()
+  return typeof address === 'object' && address ? address.port : 0
+}
+
+function prepare(request: FastifyRequest, reply: FastifyReply): void {
+  void reply.headers(HEADERS)
+  const started = performance.now()
+  const { raw } = reply
+  raw.once('close', () => {
+    log.info('api', {
+      method: request.method,
+      // The pattern. The path can hold the name of a profile.
+      route: request.routeOptions.url ?? 'unknown',
+      status: raw.writableFinished ? raw.statusCode : 499,
+      ms: Math.round(performance.now() - started),
+    })
+  })
+}
+
+function sendError(reply: FastifyReply, error: ApiError): FastifyReply {
+  return reply.code(error.status).send(errorBody(error))
+}
+
+/** Puts the framework's own errors into the words of the API. Its messages can quote the request. */
+function frameworkError(error: FastifyError | Error): ApiError {
+  if (!('code' in error) || error instanceof ApiError) return toApiError(error)
+  if (error.validation) return invalidBody(error.validation)
+  switch (error.code) {
+    case 'FST_ERR_CTP_INVALID_MEDIA_TYPE':
+      return new ApiError('unsupported_media_type', 'The body must be JSON. Send it with the Content-Type application/json.')
+    case 'FST_ERR_CTP_BODY_TOO_LARGE':
+      return new ApiError('too_large', 'The body is larger than 1 MB. Send a smaller one.')
+    case 'FST_ERR_CTP_EMPTY_JSON_BODY':
+      return new ApiError('bad_request', 'The body is empty. Send a JSON object or leave out the Content-Type header.')
+    case 'FST_ERR_CTP_INVALID_JSON_BODY':
+      return new ApiError('bad_request', 'The body is not valid JSON. Correct it and try again.')
+    case 'FST_ERR_BAD_URL':
+      return new ApiError('bad_request', 'The path is not valid. Encode special characters with a percent sign.')
+  }
+  const { statusCode } = error
+  if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
+    return new ApiError('bad_request', 'The request is not valid. Check it and try again.')
+  }
+  return toApiError(error)
+}
+
+function invalidBody([problem]: NonNullable<FastifyError['validation']>): ApiError {
+  // Only fields of the schema are named. The name of an unknown field is a value of the caller.
+  if (problem?.keyword === 'additionalProperties') {
+    return new ApiError('bad_request', 'The body has a field this call does not take. Remove it and try again.')
+  }
+  if (problem?.keyword === 'required') {
+    return new ApiError('bad_request', `The field "${String(problem.params.missingProperty)}" is missing. Add it and try again.`)
+  }
+  const field = problem?.instancePath.slice(1)
+  if (!field) return new ApiError('bad_request', 'The body must be a JSON object. Send one with the fields of this call.')
+  return new ApiError('bad_request', `The field "${field}" ${problem?.message}. Correct it and try again.`)
+}
+
+/** Bytes that are not an HTTP request. There is no request to check, so the answer says nothing else. */
+function answerBrokenRequest(error: Error & { code?: string }, socket: Duplex): void {
+  if (error.code === 'ECONNRESET' || !socket.writable) {
+    socket.destroy()
+    return
+  }
+  const refusal =
+    error.code === 'HPE_HEADER_OVERFLOW'
+      ? new ApiError('too_large', 'The headers of the request are too large. Send smaller ones.')
+      : new ApiError('bad_request', 'The request is not valid HTTP. Check the client.')
+  const body = JSON.stringify(errorBody(refusal))
+  const headers = {
+    ...HEADERS,
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    connection: 'close',
+  }
+  const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`)
+  log.warn('a request that is not valid HTTP was refused', { status: refusal.status })
+  socket.end(
+    [`HTTP/1.1 ${refusal.status} ${STATUS_CODES[refusal.status]}`, ...lines, '', body].join('\r\n'),
+    () => socket.destroy(),
+  )
+}

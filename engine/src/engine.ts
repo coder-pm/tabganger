@@ -1,9 +1,15 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { EndedError } from './api/errors.ts'
+import type { ApiHost, ApiProfile, ApiStatus } from './api/routes.ts'
+import { ApiServer } from './api/server.ts'
+import { Approvals } from './approvals.ts'
 import type { ApproveMode } from './args.ts'
 import type { BrowserDriver, BrowserSession } from './browser/driver.ts'
 import { LaunchError } from './browser/driver.ts'
 import { checkDataFolder, dataDirUnusable, refuseManagedFolder } from './data-folder.ts'
 import { EngineError, errorFields, FatalError } from './errors.ts'
+import type { Limits } from './limits.ts'
+import { DEFAULT_LIMITS } from './limits.ts'
 import { DataLock, readOwnerPid } from './lock.ts'
 import { log } from './log.ts'
 import type { DataPaths } from './paths.ts'
@@ -12,12 +18,16 @@ import type { Profile } from './profiles.ts'
 import { profileNotFound, ProfileStore } from './profiles.ts'
 import type { BrowserView, Command, EngineMessage, ProfileStatus, ProfileView, StateMessage } from './protocol.ts'
 import { PROTOCOL_VERSION } from './protocol.ts'
+import type { OpenPage } from './tabs.ts'
+import { Tabs } from './tabs.ts'
 import { within } from './time.ts'
 
 const LOCK_WAIT_MS = 15_000
 const CLOSE_ALL_LIMIT_MS = 5_000
 const KILL_WAIT_MS = 1_000
 const ENDING_LIMIT_MS = 5_000
+
+export const SHUTTING_DOWN = 'The engine is shutting down. Start it again, then repeat this.'
 
 export const ENGINE_VERSION = (
   JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
@@ -38,6 +48,7 @@ export interface EngineConfig {
   tokenFile?: string
   lockWaitMs?: number
   closeLimitMs?: number
+  limits?: Partial<Limits>
 }
 
 export interface EngineOptions {
@@ -48,6 +59,7 @@ export interface EngineOptions {
 
 /** What the engine knows about one profile's browser. */
 interface Slot {
+  readonly profileId: string
   status: Exclude<ProfileStatus, 'deleting'>
   deleting: boolean
   session: BrowserSession | null
@@ -63,7 +75,9 @@ export function createEngine(options: EngineOptions): Engine {
   return new Engine(options)
 }
 
-export class Engine {
+export class Engine implements ApiHost {
+  readonly limits: Limits
+  readonly tabs: Tabs
   readonly #config: EngineConfig
   readonly #paths: DataPaths
   readonly #driver: BrowserDriver
@@ -72,6 +86,8 @@ export class Engine {
   readonly #abort = new AbortController()
   /** Deletes that have not settled. A deleted profile leaves the slots before its folder is gone. */
   readonly #deletes = new Set<Promise<void>>()
+  readonly #approvals: Approvals
+  readonly #api: ApiServer
   #browser: BrowserView = { status: 'missing', progress: null, error: null }
   #lock: DataLock | null = null
   #store: ProfileStore | null = null
@@ -84,9 +100,21 @@ export class Engine {
     this.#paths = dataPaths(options.config.dataDir)
     this.#driver = options.driver
     this.#send = options.send
+    this.limits = { ...DEFAULT_LIMITS, ...options.config.limits }
+    this.tabs = new Tabs({ limits: this.limits, openPage: (profileId) => this.#openPage(profileId) })
+    this.#approvals = new Approvals({
+      mode: options.config.approve,
+      timeoutMs: this.limits.approvalMs,
+      send: options.send,
+      changed: () => this.sendState(),
+    })
+    this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port })
   }
 
-  /** Takes the data folder and loads it. Rejects with a FatalError. Sends nothing. */
+  /**
+   * Takes the data folder, loads it and opens the API. Rejects with a FatalError, or with an
+   * EngineError when a setting does not fit the data. Sends nothing.
+   */
   start(): Promise<void> {
     this.#starting ??= this.#start()
     return this.#starting
@@ -101,7 +129,10 @@ export class Engine {
       } else if (command.type === 'configure') {
         throw new EngineError('already_configured', 'The engine already has its settings.')
       } else {
-        await this.start().catch(() => {})
+        const failure = await this.start().catch((error: unknown) => error)
+        if (failure instanceof EngineError) {
+          throw new EngineError('not_configured', 'The engine did not accept its settings. Send "configure" again.')
+        }
         if (this.#stopping) throw shuttingDown()
         // The start failed. The fatal message ends this command.
         if (!this.#store) return
@@ -122,10 +153,10 @@ export class Engine {
       type: 'state',
       engine: { version: ENGINE_VERSION, protocol: PROTOCOL_VERSION },
       browser: { ...this.#browser },
-      api: { listening: false, port: this.#config.port, error: null },
+      api: this.#api.view,
       profiles: this.#views(),
       attention: [],
-      approvals: [],
+      approvals: this.#approvals.requests,
     }
     this.#send(state)
   }
@@ -146,6 +177,54 @@ export class Engine {
       if (slot.session) slot.session.kill()
       else if (slot.status === 'starting') this.#driver.kill(this.#profiles.folder(profileId))
     }
+  }
+
+  // What agents can do with profiles
+
+  status(): ApiStatus {
+    const { status, progress } = this.#browser
+    return {
+      state: 'running',
+      version: ENGINE_VERSION,
+      browser: { status, progress },
+      profiles: this.listProfiles().length,
+      tabs: this.tabs.count,
+      attention: [],
+    }
+  }
+
+  /** Without the profiles that are being deleted. No other call finds them any more. */
+  listProfiles(): ApiProfile[] {
+    const kept = this.#profiles.all().filter(({ id }) => !this.#slots.get(id)?.deleting)
+    return kept.map((profile) => this.#apiView(profile))
+  }
+
+  createProfile(name: string): ApiProfile {
+    return this.#apiView(this.#create(name))
+  }
+
+  findProfile(idOrName: string): string {
+    return this.#slot(this.#profiles.find(idOrName).id).profileId
+  }
+
+  async renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile> {
+    const { name: from } = this.#profiles.get(profileId)
+    // A name that can't be used is refused before anyone is asked.
+    const to = this.#profiles.checkName(name, profileId)
+    await this.#approvals.ask(
+      { kind: 'profile.rename', profileId, profileName: from, url: null, summary: { from, to } },
+      caller,
+    )
+    return this.#apiView(this.#rename(profileId, to))
+  }
+
+  async deleteForAgent(profileId: string, caller: AbortSignal): Promise<void> {
+    const { name, createdAt } = this.#profiles.get(profileId)
+    await this.#approvals.ask(
+      { kind: 'profile.delete', profileId, profileName: name, url: null, summary: { name, createdAt } },
+      caller,
+    )
+    await this.#delete(profileId)
   }
 
   get #stopping(): boolean {
@@ -181,9 +260,11 @@ export class Engine {
       mkdirSync(paths.tmpDir, { mode: 0o700 })
       await this.#checkBrowser()
       signal.throwIfAborted()
+      checkDefaultProfile(store, this.#config.defaultProfile)
       this.#store = store
+      await this.#api.listen(this.#config.port)
     } catch (error) {
-      if (error instanceof FatalError || signal.aborted) throw error
+      if (error instanceof FatalError || error instanceof EngineError || signal.aborted) throw error
       log.error('the start failed', errorFields(error))
       throw dataDirUnusable(paths)
     }
@@ -191,7 +272,9 @@ export class Engine {
 
   async #stop(): Promise<boolean> {
     this.#abort.abort(shuttingDown())
+    this.#api.refuseAll(new EndedError('shutdown', 'shutting_down', SHUTTING_DOWN))
     await this.#starting?.catch(() => {})
+    await this.#api.close()
     await this.#installing
     const slots = [...this.#slots.values()]
     const done = Promise.all([
@@ -213,17 +296,10 @@ export class Engine {
     switch (command.type) {
       case 'profiles.list':
         return { profiles: this.#views() }
-      case 'profiles.create': {
-        const profile = this.#profiles.create(command.name)
-        this.sendState()
-        return { profile: this.#view(profile) }
-      }
-      case 'profiles.rename': {
-        this.#slot(command.profileId)
-        const profile = this.#profiles.rename(command.profileId, command.name)
-        this.sendState()
-        return { profile: this.#view(profile) }
-      }
+      case 'profiles.create':
+        return { profile: this.#view(this.#create(command.name)) }
+      case 'profiles.rename':
+        return { profile: this.#view(this.#rename(command.profileId, command.name)) }
       case 'profiles.update': {
         this.#slot(command.profileId)
         const profile = this.#profiles.setAskBeforeSubmit(command.profileId, command.askBeforeSubmit)
@@ -238,6 +314,8 @@ export class Engine {
         return {}
       case 'profile.close': {
         const slot = this.#slot(command.profileId)
+        // At once. A long job must not hold up the user.
+        this.tabs.endProfile(slot.profileId)
         await this.#enqueue(slot, () => this.#closeBrowser(slot))
         return {}
       }
@@ -246,15 +324,23 @@ export class Engine {
         return {}
       case 'settings.update': {
         const { token, port, captureDir, defaultProfile } = command
-        if (token !== undefined) this.#config.token = token
-        if (port !== undefined) this.#config.port = port
+        // Before any other field, so that a refused command changes nothing.
+        checkDefaultProfile(this.#profiles, defaultProfile ?? null)
+        if (token !== undefined && token !== this.#config.token) {
+          this.#config.token = token
+          this.#api.endCalls(
+            new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'),
+          )
+        }
         if (captureDir !== undefined) this.#config.captureDir = captureDir
         if (defaultProfile !== undefined) this.#config.defaultProfile = defaultProfile
+        if (port !== undefined) await this.#api.listen(port)
         this.sendState()
         return {}
       }
       case 'approval.resolve':
-        throw new EngineError('unknown_command', 'This engine has no approvals.')
+        this.#approvals.resolve(command.requestId, command.allow)
+        return {}
       case 'configure':
       case 'shutdown':
         return {}
@@ -279,13 +365,44 @@ export class Engine {
     }
   }
 
+  #apiView(profile: Profile): ApiProfile {
+    const { id, name, askBeforeSubmit, createdAt, status } = this.#view(profile)
+    return { id, name, askBeforeSubmit, createdAt, status }
+  }
+
+  #create(name: string): Profile {
+    const profile = this.#profiles.create(name)
+    this.sendState()
+    return profile
+  }
+
+  #rename(profileId: string, name: string): Profile {
+    this.#slot(profileId)
+    const profile = this.#profiles.rename(profileId, name)
+    // An open question shows the old name, which is what the user judges it by.
+    this.#approvals.withdrawAll(
+      profileId,
+      new EndedError('stale', 'approval_stale', 'The profile was renamed while the user was asked. Check the profile, then try again.'),
+    )
+    this.sendState()
+    return profile
+  }
+
   /** A profile that is being deleted no longer exists for new work. */
   #slot(profileId: string): Slot {
     this.#profiles.get(profileId)
     let slot = this.#slots.get(profileId)
     if (!slot) {
       const done = Promise.resolve()
-      slot = { status: 'stopped', deleting: false, session: null, launching: done, ended: done, queue: done }
+      slot = {
+        profileId,
+        status: 'stopped',
+        deleting: false,
+        session: null,
+        launching: done,
+        ended: done,
+        queue: done,
+      }
       this.#slots.set(profileId, slot)
     }
     if (slot.deleting) throw profileNotFound()
@@ -293,12 +410,15 @@ export class Engine {
   }
 
   /** One operation at a time per profile. Two browsers on one folder would damage it. */
-  #enqueue(slot: Slot, work: () => Promise<void>): Promise<void> {
+  #enqueue<T>(slot: Slot, work: () => Promise<T>): Promise<T> {
     const run = slot.queue.then(() => {
       if (this.#stopping) throw shuttingDown()
       return work()
     })
-    slot.queue = run.catch(() => {})
+    slot.queue = run.then(
+      () => {},
+      () => {},
+    )
     return run
   }
 
@@ -308,13 +428,25 @@ export class Engine {
   }
 
   #open(profileId: string): Promise<void> {
+    return this.#withBrowser(profileId, (session) => session.show())
+  }
+
+  #openPage(profileId: string): Promise<OpenPage> {
+    return this.#withBrowser(profileId, async (session) => {
+      const page = await session.openTab()
+      await session.background()
+      return { session, page }
+    })
+  }
+
+  /** Runs the work on the profile's browser, which is started first if it does not run. */
+  #withBrowser<T>(profileId: string, work: (session: BrowserSession) => Promise<T>): Promise<T> {
     const slot = this.#slot(profileId)
     return this.#enqueue(slot, async () => {
       if (slot.deleting) throw profileNotFound()
       if (slot.session) {
         try {
-          await slot.session.show()
-          return
+          return await work(slot.session)
         } catch {
           // The user can end the browser at any moment, for example by closing the last tab.
           if (!(await within(slot.ended, ENDING_LIMIT_MS))) {
@@ -324,11 +456,19 @@ export class Engine {
           if (slot.deleting) throw profileNotFound()
         }
       }
-      await this.#launch(slot, this.#profiles.get(profileId))
+      const session = await this.#launch(slot, this.#profiles.get(profileId))
+      try {
+        return await work(session)
+      } catch (error) {
+        if (this.#stopping) throw shuttingDown()
+        if (slot.deleting) throw profileNotFound()
+        log.warn('the browser ended or hung right after its start', { profileId, ...errorFields(error) })
+        throw launchFailed()
+      }
     })
   }
 
-  async #launch(slot: Slot, profile: Profile): Promise<void> {
+  async #launch(slot: Slot, profile: Profile): Promise<BrowserSession> {
     if (this.#browser.status !== 'ready') throw browserMissing()
     const userDataDir = this.#profiles.ensureFolder(profile.id)
     this.#setStatus(slot, 'starting')
@@ -341,9 +481,11 @@ export class Engine {
       })
       .then((session) => {
         slot.session = session
+        session.onPopup((opener, popup) => this.tabs.adopt(opener, popup))
         slot.ended = new Promise((resolve) => {
           session.onClosed(() => {
             slot.session = null
+            this.tabs.endProfile(slot.profileId)
             this.#setStatus(slot, 'stopped')
             resolve()
           })
@@ -380,19 +522,13 @@ export class Engine {
       throw launchFailed()
     }
     this.#setStatus(slot, 'running')
-    try {
-      await session.show()
-    } catch (error) {
-      if (this.#stopping) throw shuttingDown()
-      if (slot.deleting) throw profileNotFound()
-      log.warn('the browser ended or hung right after its start', { profileId: profile.id, ...errorFields(error) })
-      throw launchFailed()
-    }
+    return session
   }
 
   async #closeBrowser(slot: Slot): Promise<void> {
     await slot.launching
     if (!slot.session) return
+    this.tabs.endProfile(slot.profileId)
     this.#setStatus(slot, 'closing')
     await slot.session.close()
     await slot.ended
@@ -401,6 +537,9 @@ export class Engine {
   #delete(profileId: string): Promise<void> {
     const slot = this.#slot(profileId)
     slot.deleting = true
+    this.tabs.endProfile(profileId)
+    const { message } = profileNotFound()
+    this.#approvals.withdrawAll(profileId, new EndedError('profile_closed', 'profile_not_found', message))
     this.sendState()
     const running = this.#enqueue(slot, async () => {
       try {
@@ -468,8 +607,13 @@ export class Engine {
   }
 }
 
+function checkDefaultProfile(store: ProfileStore, profileId: string | null): void {
+  if (profileId === null || store.all().some(({ id }) => id === profileId)) return
+  throw new EngineError('bad_request', 'The default profile does not exist. Choose another one or send null for none.')
+}
+
 function shuttingDown(): EngineError {
-  return new EngineError('shutting_down', 'The engine is shutting down.')
+  return new EngineError('shutting_down', SHUTTING_DOWN)
 }
 
 function browserMissing(): EngineError {

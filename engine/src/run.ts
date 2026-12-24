@@ -6,9 +6,10 @@ import type { BrowserDriver } from './browser/driver.ts'
 import { PatchrightDriver } from './browser/patchright.ts'
 import { checkDataFolder, refuseManagedFolder } from './data-folder.ts'
 import type { Engine, EngineConfig } from './engine.ts'
-import { createEngine, ENGINE_VERSION } from './engine.ts'
+import { createEngine, ENGINE_VERSION, SHUTTING_DOWN } from './engine.ts'
 import { cleanEnvironment } from './environment.ts'
-import { errorFields, FatalError } from './errors.ts'
+import { EngineError, errorFields, FatalError } from './errors.ts'
+import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { dataPaths, defaultCaptureDir, defaultDataDir, defaultDownloadsDir } from './paths.ts'
 import type { ConfigureCommand, EngineMessage, ErrorCode } from './protocol.ts'
@@ -27,6 +28,8 @@ export interface RunOverrides {
   closeLimitMs?: number
   /** How long the whole shutdown may take. */
   shutdownLimitMs?: number
+  /** The limits of the API. */
+  limits?: Partial<Limits>
   sandbox?: boolean
   browsersDir?: string
   createDriver?: (dirs: { browsersDir: string; tmpDir: string }) => BrowserDriver
@@ -92,25 +95,40 @@ export function runEngine(argv: string[], overrides: RunOverrides = {}): void {
   }
   const fail = (error: FatalError): void => shutdown(error.code, { code: error.exitCode, fatal: error })
 
+  const waitForConfigure = (): void => {
+    if (stopping) return
+    configureTimer = setTimeout(() => {
+      fail(new FatalError('configure_missing', 'The engine got no settings from the app in time.', 3))
+    }, overrides.configureWaitMs ?? CONFIGURE_WAIT_MS)
+  }
+
   const start = async (config: EngineConfig, browsersDir: string, configureId: string | null): Promise<void> => {
     const { tmpDir } = dataPaths(config.dataDir)
     const createDriver = overrides.createDriver ?? ((dirs) => new PatchrightDriver(dirs))
-    engine = createEngine({ config, driver: createDriver({ browsersDir, tmpDir }), send })
+    const starting = createEngine({ config, driver: createDriver({ browsersDir, tmpDir }), send })
+    engine = starting
     try {
-      await engine.start()
+      await starting.start()
     } catch (error) {
       if (error instanceof FatalError && !stopping) return fail(error)
+      if (error instanceof EngineError && configureId !== null && !stopping) {
+        // The settings are wrong. The app may send better ones, for which the data folder is free.
+        await starting.stop()
+        engine = null
+        waitForConfigure()
+        return refuse(configureId, error.code, error.message)
+      }
       if (!stopping) throw error
     }
     if (stopping) {
-      if (configureId !== null) refuse(configureId, 'shutting_down', 'The engine is shutting down.')
+      if (configureId !== null) refuse(configureId, 'shutting_down', SHUTTING_DOWN)
       return
     }
     if (configureId !== null) {
       const result = { version: ENGINE_VERSION, protocol: PROTOCOL_VERSION, dataDir: config.dataDir }
       send({ type: 'reply', id: configureId, ok: true, result })
     }
-    engine.sendState()
+    starting.sendState()
   }
 
   const configure = (command: ConfigureCommand): void => {
@@ -138,7 +156,7 @@ export function runEngine(argv: string[], overrides: RunOverrides = {}): void {
       parsed.kind === 'command' ? [parsed.command.id, parsed.command.type] : [parsed.id, parsed.type]
 
     if (!engine) {
-      if (stopping) return refuse(id, 'shutting_down', 'The engine is shutting down.')
+      if (stopping) return refuse(id, 'shutting_down', SHUTTING_DOWN)
       if (parsed.kind === 'command' && parsed.command.type === 'configure') return configure(parsed.command)
       if (parsed.kind === 'other_protocol') {
         return fail(
@@ -191,9 +209,7 @@ export function runEngine(argv: string[], overrides: RunOverrides = {}): void {
   }, PARENT_CHECK_MS)
 
   if (args.mode === 'managed') {
-    configureTimer = setTimeout(() => {
-      fail(new FatalError('configure_missing', 'The engine got no settings from the app in time.', 3))
-    }, overrides.configureWaitMs ?? CONFIGURE_WAIT_MS)
+    waitForConfigure()
     return
   }
   try {
@@ -231,8 +247,16 @@ function standaloneConfig(
   return { config, browsersDir: args.browsersDir ?? overrides.browsersDir ?? paths.browsersDir, tokenFile }
 }
 
-function limits({ lockWaitMs, closeLimitMs }: RunOverrides): Pick<EngineConfig, 'lockWaitMs' | 'closeLimitMs'> {
-  return { ...(lockWaitMs === undefined ? {} : { lockWaitMs }), ...(closeLimitMs === undefined ? {} : { closeLimitMs }) }
+function limits({
+  lockWaitMs,
+  closeLimitMs,
+  limits,
+}: RunOverrides): Pick<EngineConfig, 'lockWaitMs' | 'closeLimitMs' | 'limits'> {
+  return {
+    ...(lockWaitMs === undefined ? {} : { lockWaitMs }),
+    ...(closeLimitMs === undefined ? {} : { closeLimitMs }),
+    ...(limits === undefined ? {} : { limits }),
+  }
 }
 
 function killSelf(): void {

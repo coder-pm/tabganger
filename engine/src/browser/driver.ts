@@ -1,3 +1,4 @@
+import type { Page } from 'patchright'
 import type { KeychainMode } from '../profiles.ts'
 
 export interface LaunchOptions {
@@ -25,6 +26,18 @@ export interface BrowserSession {
   show(): Promise<void>
   /** Keeps the window out of the way while an agent works. */
   background(): Promise<void>
+  /**
+   * Opens a tab for an agent. In such a tab, and in every tab its pages open, dialogs are answered at
+   * once and downloads are cancelled. Rejects when the browser has ended or does not answer.
+   */
+  openTab(): Promise<Page>
+  /**
+   * Closes a tab. The last tab of the browser is replaced by an empty one, because the browser ends
+   * with its last tab. Rejects when the tab does not close in time.
+   */
+  closeTab(page: Page): Promise<void>
+  /** Calls the listener for every tab that a page in an agent's tab opens. */
+  onPopup(listener: (opener: Page, popup: Page) => void): void
   /** Resolves when the browser process is gone. Safe to call more than once. */
   close(): Promise<void>
   /** Ends the browser at once with SIGKILL. Fresh cookies are lost, so this is the last resort. */
