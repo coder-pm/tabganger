@@ -9,7 +9,7 @@ import { capturePage } from './capture.ts'
 import { errorFields } from './errors.ts'
 import { randomId } from './ids.ts'
 import type { Step } from './jobs.ts'
-import { Job, JobQueue, unlessAborted } from './jobs.ts'
+import { Job, JobQueue, Line, unlessAborted } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { within } from './time.ts'
@@ -20,8 +20,8 @@ const STOP_LOADING_LIMIT_MS = 1_000
 const ERROR_PAGE_LIMIT_MS = 1_000
 const CLOSED_SIGN_MS = 250
 
-/** After these the user has to do something in the tab, so it stays open. */
-const NEEDS_USER = new Set<ApiErrorCode>(['login_required', 'challenge_required'])
+/** After these the tab stays open: the user has to do something there, or it has another page to look at. */
+const KEEPS_TAB = new Set<ApiErrorCode>(['login_required', 'challenge_required', 'page_changed'])
 
 const PAGE_FACTS = `({
   title: String(document.title),
@@ -80,7 +80,10 @@ export class Tabs {
   readonly #limits: Limits
   readonly #tmpDir: string
   readonly #openPage: Options['openPage']
+  readonly #captures: Line
   readonly #tabs = new Map<string, Tab>()
+  /** Pages of tabs that the engine has closed. */
+  readonly #closedPages = new WeakSet<Page>()
   /** Profile ids, one entry for each tab that is on its way. */
   #opening: string[] = []
 
@@ -88,6 +91,7 @@ export class Tabs {
     this.#limits = limits
     this.#tmpDir = tmpDir
     this.#openPage = openPage
+    this.#captures = new Line(limits.capturesAtOnce)
   }
 
   get count(): number {
@@ -112,7 +116,7 @@ export class Tabs {
     return view(await this.#openAnd(profileId, visit, caller, (tab) => Promise.resolve(tab)))
   }
 
-  /** Takes the capture in a tab of its own, which is closed again unless the user is needed there. */
+  /** Takes the capture in a tab of its own, which is closed again unless an error needs it. */
   async captureUrl(
     profileId: string,
     visit: Visit,
@@ -149,7 +153,7 @@ export class Tabs {
           return work(tab, step)
         })
       } catch (error) {
-        if (error instanceof ApiError && NEEDS_USER.has(error.code)) throw error.withTab(tab.id)
+        if (error instanceof ApiError && KEEPS_TAB.has(error.code)) throw error.withTab(tab.id)
         await this.#closeQuietly(tab)
         throw error
       }
@@ -200,21 +204,27 @@ export class Tabs {
     await this.#close(this.#get(tabId))
   }
 
-  /** Takes in a tab that a page in an agent's tab has opened. Closes it when that tab is gone. */
+  /**
+   * Takes in a tab that a page in an agent's tab has opened, also when that tab has closed itself
+   * since. Sign-ins do that. Closes it when the engine has closed the opener or the profile is full.
+   */
   adopt(profileId: string, popup: OpenPage, opener: Page | null): void {
     if (popup.page.isClosed()) return
-    const known = this.#of(profileId).some(({ page }) => page === opener)
-    if (known && !this.#isFull(profileId)) {
+    const openerClosed = opener !== null && this.#closedPages.has(opener)
+    if (!openerClosed && !this.#isFull(profileId)) {
       this.#watchIdle(this.#add(profileId, popup))
       return
     }
-    log.warn('a tab opened by a page was closed', { profileId, reason: known ? 'too_many_tabs' : 'opener_gone' })
+    log.warn('a tab opened by a page was closed', { profileId, reason: openerClosed ? 'opener_closed' : 'too_many_tabs' })
     popup.session.closeTab(popup.page).catch(logCloseFailure)
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. */
   endProfile(profileId: string): void {
-    for (const tab of this.#of(profileId)) this.#forget(tab)
+    for (const tab of this.#of(profileId)) {
+      this.#closedPages.add(tab.page)
+      this.#forget(tab)
+    }
   }
 
   #of(profileId: string): Tab[] {
@@ -287,6 +297,7 @@ export class Tabs {
 
   async #close(tab: Tab): Promise<void> {
     if (!this.#forget(tab)) return
+    this.#closedPages.add(tab.page)
     try {
       await tab.session.closeTab(tab.page)
     } catch (error) {
@@ -338,11 +349,9 @@ export class Tabs {
 
   async #capture({ page }: Tab, step: Step, options: CaptureOptions): Promise<Capture> {
     try {
-      return await capturePage(page, options, { step, limits: this.#limits, tmpDir: this.#tmpDir })
+      return await capturePage(page, options, { step, limits: this.#limits, tmpDir: this.#tmpDir, line: this.#captures })
     } catch (error) {
       if (error instanceof ApiError) throw error
-      // A tab that is being closed looks the same for a moment.
-      await step(() => sleep(CLOSED_SIGN_MS))
       log.error('a capture failed', errorFields(error))
       throw new ApiError('internal', 'The page could not be captured. It may have changed at that moment. Try again.')
     }

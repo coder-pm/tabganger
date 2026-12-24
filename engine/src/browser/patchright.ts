@@ -153,6 +153,10 @@ export class PatchrightSession implements BrowserSession {
   readonly #agentPages = new WeakSet<Page>()
   /** The browser's own ids of the tabs of agents, with those of tabs that have just opened. */
   readonly #agentTargets = new Set<string>()
+  /** The tabs of agents by the same ids. */
+  readonly #pages = new Map<string, Page>()
+  /** For a tab that a page has opened, the tab of that page. */
+  readonly #openers = new Map<string, Page>()
   /** For a new tab, settles when it is known whether it belongs to an agent. Never rejects. */
   readonly #adopting = new WeakMap<Page, Promise<void>>()
   #onPopup: (opener: Page | null, popup: Page) => void = () => {}
@@ -292,8 +296,7 @@ export class PatchrightSession implements BrowserSession {
     const page = await this.#newPage()
     // In this order: #adopt sees the new tab too and must not take it for a popup.
     this.#agentPages.add(page)
-    const target = await this.#targetOf(page)
-    if (target !== null) this.#agentTargets.add(target)
+    await this.#remember(page)
     return page
   }
 
@@ -312,9 +315,14 @@ export class PatchrightSession implements BrowserSession {
       const protocol = await this.context.browser()?.newBrowserCDPSession()
       if (!protocol) throw new Error('no browser')
       protocol.on('Target.targetCreated', ({ targetInfo: { targetId, openerId } }) => {
-        if (openerId !== undefined && this.#agentTargets.has(openerId)) this.#agentTargets.add(targetId)
+        if (openerId === undefined || !this.#agentTargets.has(openerId)) return
+        this.#agentTargets.add(targetId)
+        const opener = this.#pages.get(openerId)
+        if (opener) this.#openers.set(targetId, opener)
       })
-      protocol.on('Target.targetDestroyed', ({ targetId }) => void this.#agentTargets.delete(targetId))
+      protocol.on('Target.targetDestroyed', ({ targetId }) => {
+        for (const known of [this.#agentTargets, this.#pages, this.#openers]) known.delete(targetId)
+      })
       await protocol.send('Target.setDiscoverTargets', { discover: true })
     } catch (error) {
       log.warn('the browser does not report its new tabs', errorFields(error))
@@ -335,15 +343,27 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async #adopt(page: Page): Promise<void> {
-    const opener = await page.opener()
+    let opener = await page.opener()
+    let target: string | null = null
     if (opener) {
       if (!(await this.#isAgents(opener))) return
     } else {
-      const target = await this.#targetOf(page)
+      target = await this.#targetOf(page)
       if (target === null || !this.#agentTargets.has(target) || this.#agentPages.has(page)) return
+      opener = this.#openers.get(target) ?? null
     }
     this.#agentPages.add(page)
     this.#onPopup(opener, page)
+    // Not waited for: a dialog in the new tab gets its answer after this function.
+    void this.#remember(page, target)
+  }
+
+  /** Notes the browser's own id of an agent's tab, for the tabs that its pages open. */
+  async #remember(page: Page, known: string | null = null): Promise<void> {
+    const target = known ?? (await this.#targetOf(page))
+    if (target === null || page.isClosed()) return
+    this.#agentTargets.add(target)
+    this.#pages.set(target, page)
   }
 
   async #isAgents(page: Page): Promise<boolean> {

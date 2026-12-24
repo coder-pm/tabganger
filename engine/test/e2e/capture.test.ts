@@ -4,8 +4,9 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { constants, inflateSync } from 'node:zlib'
 import { SECTION } from '../site/server.ts'
-import { assertNothingLeft, installed, setupCaptures } from '../helpers/capture.ts'
+import { assertNothingLeft, installed, onPicture, setupCaptures } from '../helpers/capture.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { decodePng } from '../helpers/png.ts'
@@ -52,6 +53,20 @@ test('a PDF has pages of the size asked for, and screen media unless print is as
   assert.match(onScreen, /Only on a\s+screen/)
   assert.match(onPaper, /Section 0\b/)
   assert.doesNotMatch(onPaper, /Only on a/)
+})
+
+test('a PDF has the backgrounds of the page', async (t) => {
+  const { agent, site } = await setupCaptures(t)
+  const { bytes } = await agent.capture('/capture', { url: `${site.url}/colours?n=1`, format: 'pdf' })
+  let drawn = ''
+  for (const { index, 0: start } of bytes.toString('latin1').matchAll(/stream\r?\n/g)) {
+    try {
+      drawn += inflateSync(bytes.subarray(index + start.length), { finishFlush: constants.Z_SYNC_FLUSH }).toString('latin1')
+    } catch {
+      // Not every stream is compressed.
+    }
+  }
+  assert.match(drawn, /\b1 0 1 rg\b/, 'the colour of the first square')
 })
 
 test('the page gets its media type back after a PDF, also when printing fails', async (t) => {
@@ -115,13 +130,11 @@ test('the path of a saved file is percent-encoded', async (t) => {
 test('a client that disconnects stops the capture and leaves no file', async (t) => {
   const { agent, site, captureDir, tmpDir, engine, profileId, newest } = await setupCaptures(t)
   const { id } = await agent.openTab('work', `${site.url}/long?n=60`)
-  const page = newest()
-  const screenshot = page.screenshot.bind(page)
   let slices = 0
-  page.screenshot = (options) => {
+  onPicture(newest(), (request, take) => {
     slices++
-    return screenshot(options)
-  }
+    return take(request)
+  })
   const body = { format: 'png', save: true }
   const client = new AbortController()
   const calling = agent.call('POST', `/tabs/${id}/capture`, { body, signal: client.signal })

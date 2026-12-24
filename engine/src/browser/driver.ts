@@ -37,8 +37,8 @@ export interface BrowserSession {
    */
   closeTab(page: Page): Promise<void>
   /**
-   * Calls the listener for every tab that a page in an agent's tab opens. The opener is null when it
-   * was closed in the meantime.
+   * Calls the listener for every tab that a page in an agent's tab opens. The opener may be closed
+   * by then. It is null when it closed itself before the engine knew it.
    */
   onPopup(listener: (opener: Page | null, popup: Page) => void): void
   /** Resolves when the browser process is gone. Safe to call more than once. */

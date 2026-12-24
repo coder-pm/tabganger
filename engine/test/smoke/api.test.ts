@@ -140,7 +140,7 @@ test('a capture puts no URL, title, path or token into the log', async (t) => {
   // The folder turns into something that can't be written, then the page hangs.
   assert.ok((await engine.command({ type: 'settings.update', id: 'file', captureDir: '/dev/null/secret-marker' })).ok)
   const failures = [
-    await agent.fails(500, 'internal', 'POST', '/capture', { body: { ...marked, format: 'png', save: true } }),
+    await agent.fails(400, 'bad_request', 'POST', '/capture', { body: { ...marked, format: 'png', save: true } }),
     await agent.fails(504, 'timeout', 'POST', '/capture', {
       body: { profile: 'work', url: `${site.url}/loop?ms=0&secret-marker`, format: 'png', timeoutMs: 1_000 },
     }),

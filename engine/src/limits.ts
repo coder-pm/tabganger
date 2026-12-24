@@ -23,10 +23,15 @@ export interface Limits {
   settleMs: number
   /** The network counts as quiet after this time without a request. */
   quietMs: number
+  /** Captures that may take their picture or print at the same time, in all profiles together. */
+  capturesAtOnce: number
   /** A PNG ends here, in CSS pixels. */
+  maxCaptureWidth: number
   maxCaptureHeight: number
   /** A tall PNG is taken in parts of this height, in device pixels. */
   sliceHeight: number
+  /** The most device pixels in one part. From about 128 million on, Chromium leaves areas empty. */
+  slicePixels: number
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -42,6 +47,9 @@ export const DEFAULT_LIMITS: Limits = {
   lazyMs: 30_000,
   settleMs: 5_000,
   quietMs: 500,
+  capturesAtOnce: 2,
+  maxCaptureWidth: 16_384,
   maxCaptureHeight: 50_000,
   sliceHeight: 8_000,
+  slicePixels: 32_000_000,
 }

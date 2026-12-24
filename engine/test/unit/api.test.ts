@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, join } from 'node:path'
@@ -161,10 +161,13 @@ test('the limits are the ones in the documentation', () => {
       lazySteps: number(/scrolls (\d+) steps/g),
       lazyMs: number(/steps and (\d+) seconds at most/g) * 1_000,
       settleMs: number(/waits up to (\d+) seconds there/g) * 1_000,
+      capturesAtOnce: number(/most (\d+) captures/g),
+      maxCaptureWidth: number(/wider than ([\d,]+) CSS pixels/g),
       maxCaptureHeight: number(/PNG ends at ([\d,]+) CSS pixels/g),
-      // These two are inner workings and not on the page.
+      // These are inner workings and not on the page.
       quietMs: DEFAULT_LIMITS.quietMs,
       sliceHeight: DEFAULT_LIMITS.sliceHeight,
+      slicePixels: DEFAULT_LIMITS.slicePixels,
     },
     DEFAULT_LIMITS,
   )
@@ -254,16 +257,40 @@ test('a capture folder that can not be used is refused before the work and witho
   const profile = await engine.create('work')
   const file = join(tempDir(t), 'secret-marker')
   writeFileSync(file, '')
+  const locked = tempDir(t)
+  chmodSync(locked, 0o500)
   const body = { url: 'http://127.0.0.1/', format: 'png', profile, save: true }
-  for (const [captureDir, status, code] of [
-    ['secret-marker', 400, 'bad_request'],
-    [file, 500, 'internal'],
-    [join(file, 'folder'), 500, 'internal'],
-  ] as const) {
+  for (const captureDir of ['secret-marker', file, join(file, 'folder'), locked]) {
     await engine.ok({ type: 'settings.update', captureDir })
-    const { message } = await agent.fails(status, code, 'POST', '/capture', { body })
+    const { message } = await agent.fails(400, 'bad_request', 'POST', '/capture', { body })
     assert.ok(!message.includes('secret-marker'), message)
   }
+  assert.equal(driver.launches.length, 0)
+})
+
+test('a capture folder inside the data folder is refused, also behind a link', async (t) => {
+  const dataDir = tempDir(t)
+  const driver = new FakeDriver()
+  const engine = await new TestEngine(t, driver, dataDir).start()
+  const agent = new Agent(engine.state.api.port)
+  const elsewhere = tempDir(t)
+  symlinkSync(dataDir, join(elsewhere, 'link'))
+  for (const captureDir of [dataDir, join(dataDir, 'captures'), join(elsewhere, 'link', 'captures')]) {
+    const message = await engine.fails({ type: 'settings.update', captureDir, token: NEW_TOKEN }, 'bad_request')
+    assert.ok(!message.includes(dataDir))
+  }
+  // Nothing of the refused updates counts.
+  const profile = await engine.create('work')
+  assert.equal((await agent.call('GET', '/status')).status, 200)
+
+  // The folder turns into a link after it was accepted.
+  const captureDir = join(elsewhere, 'captures')
+  await engine.ok({ type: 'settings.update', captureDir })
+  symlinkSync(join(dataDir, 'profiles'), captureDir)
+  const body = { url: 'http://127.0.0.1/', format: 'png', profile, save: true }
+  const { message } = await agent.fails(400, 'bad_request', 'POST', '/capture', { body })
+  assert.match(message, /inside the data folder/)
+  assert.ok(!message.includes(dataDir))
   assert.equal(driver.launches.length, 0)
 })
 

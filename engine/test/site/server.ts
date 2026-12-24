@@ -27,6 +27,9 @@ export const PRIVATE_TEXT = 'private-page-text'
 /** The height of a section of /long in CSS pixels. */
 export const SECTION = 700
 
+/** The height of a block of /blocks in CSS pixels. */
+export const BLOCK = 500
+
 /** Colours of /long that are not the colour of a section. */
 export const MARKS = {
   fixed: 'rgb(255,0,255)',
@@ -45,6 +48,35 @@ export function sectionColour(n: number): string {
 const THIRTY_DAYS = 30 * 24 * 60 * 60
 
 const WAITING_IMAGE = `data:image/svg+xml,${encodeURIComponent(square(MARKS.waiting))}`
+
+const TALL_EXTRAS: Record<string, string> = {
+  // In the middle of the window, with a first row in a colour of its own.
+  box: `<div id="box" class="box" style="height:700px;margin:40px"><p></p><div></div></div>
+    <script>document.getElementById('box').addEventListener('scroll', (event) => { event.target.title = 'moved' })</script>`,
+  // Closed until a test opens it.
+  menu: `<div id="menu" class="box" hidden style="position:fixed;inset:200px"><p></p><div></div></div>
+    <script>
+      let deepest = 0
+      const menu = document.getElementById('menu')
+      menu.addEventListener('scroll', () => { deepest = Math.max(deepest, menu.scrollTop); menu.title = String(deepest) })
+    </script>`,
+  // The wheel reaches only the frame, wherever the mouse is.
+  frame: `<iframe style="position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0" srcdoc="<body style='height:9000px'>"></iframe>`,
+  // Does not let the page move until 2.3 seconds after the first try.
+  intro: `<script>
+      let first = 0
+      addEventListener('scroll', () => {
+        if (scrollY === 0) return
+        first ||= Date.now()
+        if (Date.now() - first < 2300) scrollTo(0, 0)
+      })
+    </script>`,
+  // Changes its colour under the mouse.
+  card: `<style>#card { position: fixed; inset: 300px; background: ${sectionColour(4)} } #card:hover { background: ${MARKS.fixed} }</style>
+    <div id="card"></div>`,
+  // An image that starts after the load and never comes.
+  waiting: `<img id="waiting"><script>addEventListener('load', () => { document.getElementById('waiting').src = '/silent' })</script>`,
+}
 
 const ROUTES: Record<string, Handler> = {
   'GET /': (_request, response) => page(response, 'Home', '<p>Home</p>'),
@@ -110,6 +142,8 @@ const ROUTES: Record<string, Handler> = {
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
     response.write('<!doctype html><html lang="en"><title>Never</title><body><p>Never done</p>')
   },
+  // Never answers.
+  'GET /silent': () => {},
   // A script that loops forever: at once after the load or after the time in the query.
   'GET /loop': ({ query }, response) => {
     const after = query.get('ms')
@@ -220,6 +254,53 @@ const ROUTES: Record<string, Handler> = {
         `<div style="position:absolute;left:${(n % 10) * 20}px;top:${Math.floor(n / 10) * 20}px;width:20px;height:20px;background:${colour}"></div>`,
     )
     page(response, 'Colours', squares.join(''))
+  },
+  // `n` blocks of 500 pixels in the colours of the sections of /long and no text at all. With
+  // `gradient` one element draws them all.
+  'GET /blocks': ({ query }, response) => {
+    const count = Number(query.get('n') ?? 14)
+    const width = query.has('width') ? `width:${Number(query.get('width'))}px;` : ''
+    const all = Array.from({ length: count }, (_, n) => n)
+    const stripes = all.map((n) => `${sectionColour(n)} ${n * BLOCK}px ${(n + 1) * BLOCK}px`)
+    const blocks = query.has('gradient')
+      ? `<div style="${width}height:${count * BLOCK}px;background:linear-gradient(${stripes.join()})"></div>`
+      : all.map((n) => `<div style="${width}height:${BLOCK}px;background:${sectionColour(n)}"></div>`).join('')
+    page(response, 'Blocks', `<style>body { margin: 0 }</style>${blocks}`)
+  },
+  // A page of 7,300 pixels with a block near its end that changes when it is seen. `with` adds
+  // something that gets in the way of the wheel or of the end of a capture.
+  'GET /tall': ({ query }, response) => {
+    const extra = TALL_EXTRAS[query.get('with') ?? ''] ?? ''
+    page(
+      response,
+      'Tall',
+      `<style>
+        body { margin: 0; height: 7300px; background: ${sectionColour(1)} }
+        .box { overflow: auto; background: ${sectionColour(2)} }
+        .box div { height: 12000px }
+        .box p { margin: 0; height: 100px; background: ${sectionColour(3)} }
+        #late { position: absolute; top: 7000px; width: 100px; height: 100px; background: ${MARKS.waiting} }
+        #late.seen { background: ${MARKS.seen} }
+      </style>
+      ${extra}
+      <div id="late"></div>
+      <script>
+        const late = document.getElementById('late')
+        new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) late.className = 'seen'
+        }).observe(late)
+      </script>`,
+    )
+  },
+  // A long page that goes to the address `to` once the event `on` happens in its window.
+  'GET /leaves': ({ query }, response) => {
+    const [on, to] = [query.get('on'), query.get('to') ?? '/blocks?n=40'].map((value) => JSON.stringify(value))
+    page(
+      response,
+      'Leaves',
+      `<style>body { margin: 0; height: 20000px; background: ${sectionColour(50)} }</style>
+      <script>addEventListener(${on}, () => { location.href = ${to} })</script>`,
+    )
   },
   'GET /download': (_request, response) => {
     page(response, 'Download', '<a href="/files/report.txt">Report</a>')

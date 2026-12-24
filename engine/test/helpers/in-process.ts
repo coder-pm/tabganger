@@ -7,7 +7,7 @@ import { PatchrightDriver } from '../../src/browser/patchright.ts'
 import type { Engine, EngineConfig } from '../../src/engine.ts'
 import { createEngine } from '../../src/engine.ts'
 import type { Command, EngineMessage, ProfileView, ReplyMessage, StateMessage } from '../../src/protocol.ts'
-import { onCleanup } from './cleanup.ts'
+import { onCleanup, tempDir } from './cleanup.ts'
 import { BROWSERS_DIR, SANDBOX, TOKEN } from './environment.ts'
 import { assertEngineMessage } from './message-shapes.ts'
 
@@ -27,7 +27,7 @@ export class TestEngine {
         token: TOKEN,
         // Any free port. The state has the real one.
         port: 0,
-        captureDir: join(dataDir, 'captures'),
+        captureDir: join(tempDir(t), 'captures'),
         downloadsDir: join(dataDir, 'downloads'),
         defaultProfile: null,
         sandbox: SANDBOX,

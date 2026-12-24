@@ -5,9 +5,20 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { launchSettings, PatchrightDriver } from '../../src/browser/patchright.ts'
 import { capturePage } from '../../src/capture.ts'
+import { Line } from '../../src/jobs.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { MARKS, SECTION, sectionColour, startSite } from '../site/server.ts'
-import { assertNothingLeft, checkLongPage, coloursOf, installed, measureColours, setupCaptures, windowOf } from '../helpers/capture.ts'
+import {
+  assertNothingLeft,
+  checkLongPage,
+  coloursOf,
+  installed,
+  isSlice,
+  measureColours,
+  onPicture,
+  setupCaptures,
+  windowOf,
+} from '../helpers/capture.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
 import type { Pixels } from '../helpers/png.ts'
@@ -93,16 +104,14 @@ test('a page that gets shorter in the middle gives a picture of what is left', a
   const { id } = await agent.openTab('work', `${site.url}/long?n=26`)
   const page = newest()
   const { width, scale } = await windowOf(page)
-  const screenshot = page.screenshot.bind(page)
   let slices = 0
-  page.screenshot = async (options) => {
-    const bytes = await screenshot(options)
-    // The first one can be the single pixel.
-    if (options?.clip?.width !== 1 && ++slices === 1) {
+  onPicture(page, async (request, take) => {
+    const picture = await take(request)
+    if (isSlice(request) && ++slices === 1) {
       await page.evaluate(`document.querySelectorAll('section').forEach((section, n) => n >= 15 && section.remove())`)
     }
-    return bytes
-  }
+    return picture
+  })
   const { bytes } = await agent.capture(`/tabs/${id}/capture`, { format: 'png' })
   const image = decodePng(bytes)
   assert.deepEqual([image.width, image.height], [width * scale, 15 * SECTION * scale])
@@ -114,14 +123,12 @@ test('a page that gets shorter in the middle gives a picture of what is left', a
 test('a slice that does not fit gives an error, keeps the tab and leaves no file', async (t) => {
   const { agent, site, newest, tmpDir, captureDir } = await setupCaptures(t)
   const { id } = await agent.openTab('work', `${site.url}/long?n=26`)
-  const page = newest()
-  const screenshot = page.screenshot.bind(page)
   let slices = 0
-  page.screenshot = (options) => {
-    const clip = options?.clip
-    if (!clip || clip.width === 1 || ++slices !== 2) return screenshot(options)
-    return screenshot({ ...options, clip: { ...clip, width: clip.width - 10 } })
-  }
+  onPicture(newest(), (request, take) => {
+    const { clip } = request
+    if (!clip || !isSlice(request) || ++slices !== 2) return take(request)
+    return take({ ...request, clip: { ...clip, width: clip.width - 10 } })
+  })
   const body = { format: 'png', save: true }
   const { message, tabId } = await agent.fails(500, 'internal', 'POST', `/tabs/${id}/capture`, { body })
   assert.match(message, /could not be captured/)
@@ -165,7 +172,7 @@ test('a screen with two device pixels per CSS pixel', async (t) => {
   const context = await (await import('patchright')).chromium.launchPersistentContext(userDataDir, { ...settings, args })
   onCleanup(t, () => context.close())
   const page = firstTab(context)
-  const tools = { step: <T>(work: () => Promise<T>) => work(), limits: DEFAULT_LIMITS, tmpDir }
+  const tools = { step: <T>(work: () => Promise<T>) => work(), limits: DEFAULT_LIMITS, tmpDir, line: new Line(1) }
   const take = async (fullPage: boolean): Promise<Pixels> => {
     const { file, size } = await capturePage(page, { format: 'png', fullPage }, tools)
     const bytes = Buffer.alloc(size)

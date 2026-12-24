@@ -60,3 +60,38 @@ export class JobQueue {
     this.#closed.abort(reason)
   }
 }
+
+/** Lets a number of works run at the same time, whatever tab they are on. The others wait in line. */
+export class Line {
+  #free: number
+  readonly #waiting: Array<() => void> = []
+
+  constructor(places: number) {
+    this.#free = places
+  }
+
+  /** The step ends the wait with its job. */
+  async run<T>(step: Step, work: () => Promise<T>): Promise<T> {
+    const { promise: turn, resolve: start } = Promise.withResolvers<void>()
+    this.#waiting.push(start)
+    this.#next()
+    try {
+      await step(() => turn)
+      return await work()
+    } finally {
+      const place = this.#waiting.indexOf(start)
+      if (place >= 0) this.#waiting.splice(place, 1)
+      else this.#free++
+      this.#next()
+    }
+  }
+
+  #next(): void {
+    while (this.#free > 0) {
+      const start = this.#waiting.shift()
+      if (!start) return
+      this.#free--
+      start()
+    }
+  }
+}

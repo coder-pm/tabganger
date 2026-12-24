@@ -5,7 +5,7 @@
   "token": "example-token-0000000000000000000000000000",
   "port": 7717,
   "dataDir": "/tmp/tabganger-example",
-  "captureDir": "/tmp/tabganger-example/captures",
-  "downloadsDir": "/tmp/tabganger-example/downloads",
+  "captureDir": "/tmp/tabganger-example-captures",
+  "downloadsDir": "/tmp/tabganger-example-downloads",
   "defaultProfile": "p_k3v5x2m4q7ab"
 }

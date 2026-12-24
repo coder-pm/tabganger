@@ -151,7 +151,7 @@ List the tabs of a profile:
 curl -H "Authorization: Bearer $TOKEN" $API/profiles/work/tabs
 ```
 
-The answer is `{ "tabs": [ … ] }` with one entry like the one above per tab. The list has the tabs opened through the API and the tabs that pages in them opened. Tabs that the user opened by hand are not in it.
+The answer is `{ "tabs": [ … ] }` with one entry like the one above per tab. The list has the tabs opened through the API and the tabs that pages in them opened. A tab that a page opened stays in it when the tab it came from closes itself, as some sign-ins do. Tabs that the user opened by hand are not in it.
 
 Close a tab:
 
@@ -193,23 +193,31 @@ The fields of both calls:
 - `paper` is only for PDF. It is `a4` or `letter`. The default is `a4`.
 - `media` is only for PDF. The default is `screen`, so the PDF has the colours and the layout of the page on the screen. With `print` the page uses its print styles, if it has any.
 - `save` also writes the file into the capture folder when it is `true`. The default is `false`.
-- `timeoutMs` is a whole number from 1 to 300000. The default is 60000. It covers the whole call: the wait for other calls on the tab, the load of the page and the capture.
+- `timeoutMs` is a whole number from 1 to 300000. The default is 60000. It covers the whole call: the wait for other calls on the tab, the load of the page, the wait for other captures and the capture. Only the copy for `save` is not in it.
 
 A field that does not fit the format gets 400 `bad_request`.
 
 `POST /capture` also takes `url`, `allowLogin` and `challengeTimeoutMs` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The engine started alone has no default profile until it gets one with a `settings.update` line on stdin.
 
-If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After any other error the tab is closed.
+If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After 409 `page_changed` the tab stays open too. After any other error it is closed.
+
+### Pages that change
+
+If the tab goes to another page during a capture, the call ends at once with 409 `page_changed`, because the file would show parts of two pages. This also happens when the page loads itself again. The tab stays open and the error has its `tabId`. Read its address in the list of tabs and capture it again if it is the page you want. A change of the address without a new page, such as another fragment, does not end a capture.
 
 ### Content that loads late
 
-Before every capture the engine scrolls from the top of the page to its end and waits up to 5 seconds there for images and the network. It scrolls 60 steps and 30 seconds at most. Then it goes back to the top, or with `"fullPage": false` to the place where the page was.
+Before every capture the engine scrolls from the top of the page to its end and waits up to 5 seconds there for images and the network. It scrolls 60 steps and 30 seconds at most. Then it goes back to the top, or with `"fullPage": false` to the place where the page was. It also goes back when the capture fails or the client disconnects.
 
-Only the page itself is scrolled. A box with its own scrollbar shows what it showed before. The tab does not have to be the one in front.
+Only the page itself is scrolled. A box with its own scrollbar is not scrolled through, so content in it that loads late can be missing. If the scrolling moves such a box, the engine puts it back before the capture. The tab does not have to be the one in front.
 
-### Long pages
+### Large pages
 
-A PNG ends at 50,000 CSS pixels. If the page goes on below that, the answer has the header `X-Tabganger-Truncated: true`. The height is measured once before the picture is taken. If the page grows after that, the new part is missing. If it gets shorter, so does the picture. A bar that is fixed to the window appears once, where it is when the page is at its top.
+A PNG ends at 50,000 CSS pixels. A page that is wider than 16,384 CSS pixels is cut at its right side. In both cases the answer has the header `X-Tabganger-Truncated: true`. The height is measured once before the picture is taken. If the page grows after that, the new part is missing. If it gets shorter, so does the picture. A bar that is fixed to the window appears once, where it is when the page is at its top.
+
+### Zoom
+
+A PNG follows the zoom that the user has set for the site in the browser. At 125 % the page has the layout it has in the window and each CSS pixel is 1.25 times as large in the file. Nothing is cut because of the zoom. The limits above count CSS pixels, so the file can have more pixels than that.
 
 ### Colours
 
@@ -217,9 +225,9 @@ A PNG has the colours as the display shows them. They follow the colour profile 
 
 ### Saved files
 
-With `"save": true` the file is in the answer and in the capture folder. The folder is `~/Pictures/Tabganger` or the one from `--capture-dir`. If it is missing, the engine creates it with access only for you. The header `X-Tabganger-File` has the full path, percent-encoded.
+With `"save": true` the file is in the answer and in the capture folder. The folder is `~/Pictures/Tabganger` or the one from `--capture-dir`. If it is missing, the engine creates it with access only for you. It must not be the data folder of the engine or a folder in it. A folder that can't be used gets 400 `bad_request` before the page is opened. The header `X-Tabganger-File` has the full path, percent-encoded.
 
-A name is made of the time in UTC, the id of the profile and six random characters, for example `2026-12-24T09-30-00Z_p_k3v5x2m4q7ab_x7k2m4.png`. Nothing from the page or the call is in it. Only you can read the file. The engine never deletes saved files.
+A name is made of the time in UTC, the id of the profile and six random characters, for example `2026-12-24T09-30-00Z_p_k3v5x2m4q7ab_x7k2m4.png`. Nothing from the page or the call is in it. Only you can read the file. The engine never deletes saved files. While it writes one, the name starts with a dot and ends in `.part`. If the engine is killed at that moment, the `.part` file stays. A later save removes it once it is an hour old.
 
 ## Pages that need a login
 
@@ -250,9 +258,10 @@ A question can be answered once. It ends without an answer after 120 seconds, wh
 ## Limits
 
 - When there are 100 profiles, `POST /profiles` gets 429 `too_many_profiles`. A `profiles.create` line on stdin still works.
-- A profile holds 20 tabs opened through the API. One more gets 429 `too_many_tabs`. A tab opened by a page counts too. If it is one too many, it is closed. It is also closed if the tab that opened it is gone by then. A tab that is still being opened for a call that has ended counts until it is closed.
+- A profile holds 20 tabs opened through the API. One more gets 429 `too_many_tabs`. A tab opened by a page counts too. If it is one too many, it is closed. It is also closed if the engine has closed the tab that opened it by then, for example after a `DELETE`. A tab that is still being opened for a call that has ended counts until it is closed.
 - A tab closes after 30 minutes without a call on it. Listing the tabs is not a call on them.
 - Calls on one tab run one after another. The time in `timeoutMs` includes the wait for the calls before it and the start of the browser.
+- At most 2 captures take their picture or print at the same time, in all profiles together. The others wait and the wait counts towards their `timeoutMs`.
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`.
 - When the client disconnects, the page stops loading and a capture ends without a file. If the page does not stop within a second, its tab is closed. A tab that the call was about to open is closed.
 - Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
@@ -283,6 +292,7 @@ Every error has this shape:
 | 409 | `login_required` | the site asks for a login, see above |
 | 409 | `approval_stale` | the profile was renamed while the user was asked |
 | 409 | `approval_pending` | the user is already being asked the same about this profile |
+| 409 | `page_changed` | the tab went to another page during a capture |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
 | 429 | `too_many_tabs` | the profile has 20 tabs open |

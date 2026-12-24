@@ -199,6 +199,21 @@ test('a standalone engine creates no token in a folder with other files', async 
   assert.deepEqual(readdirSync(dataDir), ['notes.txt'])
 })
 
+test('a capture folder inside the data folder is refused at the start', async (t) => {
+  const dataDir = tempDir(t)
+  const captureDir = join(dataDir, 'captures')
+  const alone = new EngineProcess(t, { args: ['--standalone', '--data-dir', dataDir, '--capture-dir', captureDir] })
+  assert.deepEqual(await alone.exited, { code: 2, signal: null })
+  assert.match(alone.fatal?.message ?? '', /--capture-dir/)
+
+  // The app can send better settings.
+  const managed = new EngineProcess(t)
+  const folder = tempDir(t)
+  const reply = await managed.command({ ...configureMessage(folder), captureDir: join(folder, 'captures'), id: '1' })
+  assert.ok(!reply.ok && reply.error.code === 'bad_request')
+  await managed.configure(folder, { captureDir: join(tempDir(t), 'captures') })
+})
+
 test('a standalone engine starts again with its token file inside the data folder', async (t) => {
   const dataDir = tempDir(t)
   const args = ['--standalone', '--data-dir', dataDir, '--token-file', join(dataDir, 'my-token')]

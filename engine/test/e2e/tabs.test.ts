@@ -370,7 +370,7 @@ test('a tab opened by a page gets an id, counts and is answered for', async (t) 
 })
 
 for (const how of ['', '&noopener']) {
-  test(`a tab whose opener closes itself at once is never left without an owner: ${how || 'with an opener'}`, async (t) => {
+  test(`a tab whose opener closes itself at once belongs to the agent: ${how || 'with an opener'}`, async (t) => {
     const { engine, agent, site, profileId, page, shown, dataDir } = await setup(t)
     for (let n = 1; n <= 3; n++) {
       // The browser lets a page close only a tab that a page has opened, so the closing one is a popup.
@@ -383,8 +383,10 @@ for (const how of ['', '&noopener']) {
       await waitFor('the opener to close', () => opener.isClosed())
       await waitFor('the last tab', () => site.asked.filter((path) => path === '/surprise').length === n)
       await sleep(700)
-      // Whatever is still open is in the list, beside the tab the browser starts with.
-      assert.equal((await agent.tabs('work')).length, engine.context(profileId).pages().length - 1)
+      const tabs = await agent.tabs('work')
+      assert.deepEqual(tabs.map(({ url }) => url), [`${site.url}/popup`, `${site.url}/surprise`])
+      // Nothing else is open, beside the tab the browser starts with.
+      assert.equal(engine.context(profileId).pages().length, 3)
       for (const tab of await agent.tabs('work')) await agent.call('DELETE', `/tabs/${tab.id}`)
       await agent.fails(404, 'tab_not_found', 'DELETE', `/tabs/${id}`)
     }
@@ -393,22 +395,48 @@ for (const how of ['', '&noopener']) {
   })
 }
 
-test('a tab that opens while its opener is being closed is closed too', async (t) => {
-  const { engine, agent, site, profileId, page } = await setup(t)
-  const { id } = await agent.openTab('work', `${site.url}/opener?ms=300`)
-  const opener = page('/opener?ms=300')
-  // A close that takes a while, so that the page still opens its tab.
-  const close = opener.close.bind(opener)
-  opener.close = async () => {
-    await sleep(1_000)
-    await close()
-  }
-  await opener.click('button')
-  assert.equal((await agent.call('DELETE', `/tabs/${id}`)).status, 204)
-  assert.ok(site.asked.includes('/surprise'))
-  await waitFor('the tabs to close', () => engine.context(profileId).pages().length === 1, 2_000)
-  assert.deepEqual(await agent.tabs('work'), [])
+test('a sign-in that goes from one popup to the next stays in the hands of the agent', async (t) => {
+  const { engine, agent, site, profileId, page, shown, dataDir } = await setup(t, { limits: { tabsPerProfile: 3 } })
+  const { id } = await agent.openTab('work', `${site.url}/popup`)
+  await page('/popup').evaluate(`document.getElementById('open').href = '/opener?close'`)
+  await page('/popup').click('#open')
+  const first = await shown('/opener?close')
+  await waitFor('the first popup to get its id', async () => (await agent.tabs('work')).length === 2)
+  await first.click('button').catch(() => {})
+  const second = await waitFor('the second popup', async () => (await agent.tabs('work')).find(({ url }) => url === `${site.url}/surprise`))
+  assert.ok(first.isClosed())
+  assert.equal(second.profileId, profileId)
+  assert.deepEqual(ids(await agent.tabs('work')), [id, second.id])
+
+  // It works like every other tab and counts.
+  await sleep(500)
+  assert.equal(existsSync(join(dataDir, 'downloads')), false)
+  assert.equal((await agent.navigate(second.id, `${site.url}/`)).title, 'Home')
+  await agent.openTab('work', `${site.url}/`)
+  await agent.fails(429, 'too_many_tabs', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(engine.context(profileId).pages().length, 4)
 })
+
+for (const forgotten of [false, true]) {
+  test(`a tab that opens while the API closes its opener is closed too: ${forgotten ? 'opener forgotten' : 'opener known'}`, async (t) => {
+    const { engine, agent, site, profileId, page } = await setup(t)
+    const { id } = await agent.openTab('work', `${site.url}/opener?ms=300`)
+    // What the browser library says when the opener is gone before the new tab is reported.
+    if (forgotten) engine.context(profileId).prependListener('page', (popup) => (popup.opener = () => Promise.resolve(null)))
+    const opener = page('/opener?ms=300')
+    // A close that takes a while, so that the page still opens its tab.
+    const close = opener.close.bind(opener)
+    opener.close = async () => {
+      await sleep(1_000)
+      await close()
+    }
+    await opener.click('button')
+    assert.equal((await agent.call('DELETE', `/tabs/${id}`)).status, 204)
+    assert.ok(site.asked.includes('/surprise'))
+    await waitFor('the tabs to close', () => engine.context(profileId).pages().length === 1, 2_000)
+    assert.deepEqual(await agent.tabs('work'), [])
+  })
+}
 
 test('a tab opened by a page closes when no call touches it', async (t) => {
   const { engine, agent, site, profileId, page } = await setup(t, { limits: { idleTabMs: 1_500 } })

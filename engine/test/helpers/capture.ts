@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import type { EngineConfig } from '../../src/engine.ts'
 import type { Site } from '../site/server.ts'
-import { MARKS, SECTION, sectionColour, startSite } from '../site/server.ts'
+import { BLOCK, MARKS, SECTION, sectionColour, startSite } from '../site/server.ts'
 import { Agent } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import type { LiveEngine } from '../helpers/in-process.ts'
@@ -62,12 +62,39 @@ export async function assertNothingLeft(tmpDir: string): Promise<void> {
   await waitFor(`the end of ${left().join()}`, () => left().length === 0, 500)
 }
 
+export interface PictureRequest {
+  captureBeyondViewport?: boolean
+  clip?: { x: number; y: number; width: number; height: number; scale: number }
+}
+
+type Take = (request: PictureRequest) => Promise<unknown>
+
+/** Puts the hook between the engine and the browser for every picture of this page. */
+export function onPicture(page: Page, hook: (request: PictureRequest, take: Take) => Promise<unknown>): void {
+  const context = page.context()
+  const connect = context.newCDPSession.bind(context)
+  context.newCDPSession = async (target) => {
+    const session = await connect(target)
+    if (target !== page) return session
+    const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>
+    const hooked = (method: string, params?: object): Promise<unknown> =>
+      method === 'Page.captureScreenshot' ? hook(params ?? {}, (request) => send(method, request)) : send(method, params)
+    return Object.assign(session, { send: hooked })
+  }
+}
+
+/** Whether this is a part of a full page. The engine takes a picture of the window before the first one. */
+export const isSlice = ({ clip }: PictureRequest): boolean => clip !== undefined && clip.height > 1_500
+
 export type OnScreen = (css: string) => string
 
 /** What the screen makes of the colours of the test site. The browser applies the display's profile. */
 export async function measureColours({ agent, site, newest }: CaptureSetup): Promise<OnScreen> {
-  const { bytes } = await agent.capture('/capture', { url: `${site.url}/colours?n=100`, format: 'png', fullPage: false })
-  return coloursOf(decodePng(bytes), (await windowOf(newest())).scale)
+  const { id } = await agent.openTab('work', `${site.url}/colours?n=100`)
+  const { scale } = await windowOf(newest())
+  const { bytes } = await agent.capture(`/tabs/${id}/capture`, { format: 'png', fullPage: false })
+  await agent.call('DELETE', `/tabs/${id}`)
+  return coloursOf(decodePng(bytes), scale)
 }
 
 export function coloursOf(image: Pixels, scale: number): OnScreen {
@@ -75,7 +102,8 @@ export function coloursOf(image: Pixels, scale: number): OnScreen {
   return (css) => {
     const n = colours.indexOf(css)
     assert.ok(n >= 0, css)
-    return pixel(image, ((n % 10) * 20 + 10) * scale, (Math.floor(n / 10) * 20 + 10) * scale)
+    const at = (square: number): number => Math.floor((square * 20 + 10) * scale)
+    return pixel(image, at(n % 10), at(Math.floor(n / 10)))
   }
 }
 
@@ -98,6 +126,20 @@ export function checkLongPage(image: Pixels, onScreen: OnScreen, options: { coun
   for (const x of [0, image.width - 1]) {
     assert.deepEqual(runs(image, x, onScreen(MARKS.fixed)), [[(windowHeight - 30) * scale, 30 * scale]])
     assert.deepEqual(runs(image, x, onScreen(MARKS.sticky)), [[SECTION * scale, 20 * scale]])
+  }
+}
+
+/** Checks every row of a picture of /blocks in two columns, up to the last pixel. */
+export function checkBlocks(image: Pixels, onScreen: OnScreen, scale: number): void {
+  for (const x of [0, image.width - 1]) {
+    let wrong = 0
+    for (let y = 0; y < image.height; y++) {
+      const at = (y + 0.5) / scale / BLOCK
+      // Where two blocks meet inside of a pixel, it has a colour in between.
+      if (Math.abs(at - Math.round(at)) * BLOCK * scale < 1) continue
+      if (pixel(image, x, y) !== onScreen(sectionColour(Math.floor(at)))) wrong++
+    }
+    assert.equal(wrong, 0, `wrong rows in column ${x}`)
   }
 }
 

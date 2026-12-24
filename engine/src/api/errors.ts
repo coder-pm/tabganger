@@ -19,6 +19,7 @@ export const API_ERRORS = {
   challenge_required: 409,
   approval_stale: 409,
   approval_pending: 409,
+  page_changed: 409,
   too_large: 413,
   unsupported_media_type: 415,
   too_many_tabs: 429,

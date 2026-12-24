@@ -8,7 +8,7 @@ import type { ApproveMode } from './args.ts'
 import type { BrowserDriver, BrowserSession } from './browser/driver.ts'
 import { LaunchError } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
-import { captureFolder, saveCapture } from './capture.ts'
+import { captureFolder, isInside, saveCapture } from './capture.ts'
 import { checkDataFolder, dataDirUnusable, refuseManagedFolder } from './data-folder.ts'
 import { EngineError, errorFields, FatalError } from './errors.ts'
 import type { Limits } from './limits.ts'
@@ -308,6 +308,7 @@ export class Engine implements ApiHost {
       await this.#checkBrowser()
       signal.throwIfAborted()
       checkDefaultProfile(store, this.#config.defaultProfile)
+      await checkCaptureDir(this.#config.captureDir, paths, !this.#config.managed)
       this.#store = store
       await this.#api.listen(this.#config.port)
     } catch (error) {
@@ -373,6 +374,7 @@ export class Engine implements ApiHost {
         const { token, port, captureDir, defaultProfile } = command
         // Before any other field, so that a refused command changes nothing.
         checkDefaultProfile(this.#profiles, defaultProfile ?? null)
+        if (captureDir !== undefined) await checkCaptureDir(captureDir, this.#paths)
         if (token !== undefined && token !== this.#config.token) {
           this.#config.token = token
           this.#api.endCalls(
@@ -400,7 +402,7 @@ export class Engine implements ApiHost {
     take: () => Promise<{ profileId: string; capture: Capture }>,
   ): Promise<CapturedFile> {
     // A folder that can't be used is refused before the work.
-    const folder = save ? await captureFolder(this.#config.captureDir) : null
+    const folder = save ? await captureFolder(this.#config.captureDir, this.#paths.dataDir) : null
     const { profileId, capture } = await take()
     try {
       return { ...capture, savedAs: folder === null ? null : await saveCapture(capture, folder, profileId, caller) }
@@ -691,6 +693,17 @@ export class Engine implements ApiHost {
 function checkDefaultProfile(store: ProfileStore, profileId: string | null): void {
   if (profileId === null || store.all().some(({ id }) => id === profileId)) return
   throw new EngineError('bad_request', 'The default profile does not exist. Choose another one or send null for none.')
+}
+
+/** The logins are in the data folder and the engine deletes files there. */
+async function checkCaptureDir(folder: string, { dataDir }: DataPaths, fatal = false): Promise<void> {
+  if (!(await isInside(folder, dataDir))) return
+  if (!fatal) throw new EngineError('bad_request', 'The capture folder is inside the data folder of the engine. Choose another one.')
+  throw new FatalError(
+    'data_dir_unusable',
+    `The capture folder is inside the data folder ${dataDir}. Choose another one with --capture-dir.`,
+    2,
+  )
 }
 
 function shuttingDown(): EngineError {

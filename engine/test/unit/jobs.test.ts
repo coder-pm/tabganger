@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ApiError } from '../../src/api/errors.ts'
-import { Job, JobQueue } from '../../src/jobs.ts'
+import { Job, JobQueue, Line } from '../../src/jobs.ts'
 
 const NEVER = new Promise<never>(() => {})
 const caller = (): AbortSignal => new AbortController().signal
@@ -69,4 +69,30 @@ test('closing the queue ends the running job and the waiting ones', async () => 
   queue.close(new ApiError('tab_not_found', 'gone'))
   await ended
   for (const job of jobs) job.end()
+})
+
+test('a line lets two works run and the next one when a place is free', async () => {
+  const line = new Line(2)
+  const step = <T>(work: () => Promise<T>): Promise<T> => work()
+  const ends = new Map<string, { resolve: () => void; reject: (error: Error) => void }>()
+  const run = (name: string): Promise<void> =>
+    line.run(step, () => new Promise((resolve, reject) => ends.set(name, { resolve, reject })))
+  const [a, b] = ['a', 'b'].map(run)
+  // Its job ends before its turn comes, which would be the next one.
+  const gone = line.run(() => Promise.reject(new Error('gone')), () => Promise.reject(new Error('it ran')))
+  const [c, d] = ['c', 'd'].map(run)
+  await assert.rejects(gone, { message: 'gone' })
+  await sleep(1)
+  assert.deepEqual([...ends.keys()], ['a', 'b'])
+  ends.get('a')?.resolve()
+  await a
+  await sleep(1)
+  assert.deepEqual([...ends.keys()], ['a', 'b', 'c'])
+  // A work that fails gives its place back too.
+  ends.get('b')?.reject(new Error('failed'))
+  await assert.rejects(b ?? Promise.resolve(), { message: 'failed' })
+  await sleep(1)
+  ends.get('c')?.resolve()
+  ends.get('d')?.resolve()
+  await Promise.all([c, d])
 })
