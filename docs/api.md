@@ -2,7 +2,7 @@
 
 The engine has an HTTP API on your own computer. A local agent uses it to open, read and use pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
 
-These parts are not built yet: asking the user before a form is sent, filling in a form in one call and the Mac app.
+The Mac app is not built yet.
 
 ## Address and token
 
@@ -47,6 +47,7 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
 | `GET /tabs/{id}/content` | | 200 with the content of the page |
 | `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs` | 200 with `results`, `url` and `title` |
+| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs` | 200 with `submitted`, `url` and `title` |
 | `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
@@ -204,9 +205,9 @@ The engine leaves out the values of fields that hold a secret, so that a passwor
 
 - inputs of the type `password`
 - fields whose `autocomplete` is `current-password`, `new-password`, `one-time-code` or starts with `cc-`
-- fields whose name or id contains `pass`, `pwd`, `secret`, `token`, `otp`, `cvv` or `cvc`
+- fields and `select` elements whose name or id contains `pass`, `pwd`, `secret`, `token`, `otp`, `cvv` or `cvc`
 
-Such a value is also taken out of the names and texts of other elements in `snapshot` and `elements`. If the engine can't tell which element of the snapshot a secret field is, it leaves out the values of all fields. This happens when a page has a password field that is not visible, for example. A missing value does not mean that a field is empty.
+Such a value is also taken out of the names and texts of other elements in `snapshot` and `elements`. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
 
 The rule goes by these signs. A field for a secret without any of them shows its value. If the page writes a secret into its own text, it is in `text`. Captures are not masked.
 
@@ -228,7 +229,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 A call holds 50 actions at most. They run in their order and the first one that fails ends the call. `timeoutMs` is a whole number from 1 to 300000. Without it a list of actions has 60 seconds.
 
-Asking the user before a form is sent is not built yet. Until it is, a click or the key Enter can send a form without a question, also in a profile with `askBeforeSubmit`. `POST /tabs/{id}/form` does not exist yet.
+A click, a key or another action that sends a form waits until the user allows it. See [Forms that are sent](#forms-that-are-sent).
 
 | Action | Fields | What it does |
 |---|---|---|
@@ -246,6 +247,7 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 - If the page does not have the element, the call gets 404 `element_not_found` at once. Read the content again. For an element that comes later, put a `wait` before the action.
 - If a selector matches more than one element, the call gets 400 `bad_request` with their number.
+- A click on a file input or its label gets 400 `bad_request`, because it would open a window of the system. Use `upload`. If a script of the page opens that window, it gets no file.
 - An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element.
 
 ### Typing
@@ -281,8 +283,9 @@ Sites can still find out that a program controls the browser.
 - `dialogs` lists dialogs with their `type` and `message`. The engine has already answered them as described under [Tabs](#tabs). A message is cut after 500 characters.
 - `downloads` lists the suggested names of files. The downloads were cancelled. A name is cut after 200 characters.
 - `openedTabs` lists the tabs that the page opened, each with the fields of a tab. Use their `id` like that of any other tab.
+- `submitted` is `true` when the action sent a form after the user allowed it.
 
-After an action the engine waits up to 5 seconds for a page or a tab that it opened. What comes later is not in the result. A new tab is then still in the list of tabs.
+After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. What comes later is not in the result. A new tab is then still in the list of tabs.
 
 If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
 
@@ -290,9 +293,83 @@ If an action fails, `error.index` has its position in the list, starting with 0.
 
 `path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there.
 
-An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. The engine puts the file into the input only after the user allowed it. If the file or the address of the page changed in the meantime, the call gets 409 `approval_stale`. The time the user takes does not count towards `timeoutMs`.
+An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. For a file input in a frame it shows the address of the frame too. The engine puts the file into the input only after the user allowed it. If the file or the address of the page changed in the meantime, the call gets 409 `approval_stale`. The time the user takes does not count towards `timeoutMs`.
 
 The page can read the file as soon as it is in the input, also before a form is sent.
+
+## Forms
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"fields":[{"ref":"e3","value":"Ada"},{"selector":"#agree","value":true}],"submit":true}' \
+  $API/tabs/t_m4q7abk3v5x2/form
+```
+
+```json
+{
+  "submitted": true,
+  "url": "https://example.com/thanks",
+  "title": "Thank you"
+}
+```
+
+`fields` holds 1 to 100 entries. Each has an element (named as under [Elements](#elements)) and a `value`:
+
+- For a text field, a `textarea` or an editable element the value is a text. It replaces what is in the field. It is typed as described under [Typing](#typing), so a line break in a field with one line gets 400 `bad_request`.
+- For a check box or a radio button the value is `true` or `false`. A radio button can't be turned off. Send `true` for another one of its group.
+- For a `select` the value is the value or the label of an option.
+- File inputs, buttons, dates, times, colours and sliders can't be filled in this way and get 400 `bad_request`.
+
+The engine looks at all fields before it types into the first one. If one of them is wrong, nothing is typed.
+
+`submit` says what happens at the end:
+
+- `false` is the default. The form is filled in and not sent.
+- `true` presses the button that Enter would press, which is the first submit button of the form. If the form has none or it can't be seen, the engine presses Enter in the last of `fields` that has one line of text.
+- An element, for example `{"selector": "#save"}`, presses that button.
+
+If `submit` is not `false`, all fields and the button must be in the same form. Otherwise the call gets 400 `bad_request` and nothing is typed or sent. For fields that are in no form, use actions.
+
+`timeoutMs` works as it does for actions. The answer can also have `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so.
+
+`submitted` says that the form was sent. It does not say that the site accepted it. Read the page to find out. It is `false` when the browser refused to send the form because a field is missing or not valid. For a button that runs a script of the page, `true` means that the button was pressed. If a script sends the form while the fields are filled in and the user allows that, `submitted` is `true` as well.
+
+## Forms that are sent
+
+What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it. There is no call for it in this API. A change counts from the next call on.
+
+The user is asked before:
+
+- a click on a button that sends a form, or on a label of one
+- Enter in a text field, a `select`, a `textarea` or an editable element, also when there is no form, because many pages send a search or a message that way
+- Enter or Space on a button that sends a form
+- `POST /tabs/{id}/form` with `submit`
+- every other submit that the page starts while a call runs, for example when a `select` changes. The engine stops the form and asks. If the user allows it, the form goes out.
+
+A form that only closes a dialog of the page sends nothing and needs no answer. With the setting off, forms are sent without a question. Uploads always ask.
+
+The question shows the address of the page, the address the form goes to, the method, the button and every field with its label and its value, also hidden fields and boxes that are not checked. Of a password and the other [secret fields](#values-that-are-left-out) it shows only that they are there and how long they are. Of a file it shows the name and the size. It shows up to 500 fields and says how many more there are. A value is cut after 10,000 characters and its real length is shown. In a very large form values are cut earlier.
+
+The call waits for the answer. That time does not count towards `timeoutMs`.
+
+- If the user says no, the call gets 403 `approval_denied`.
+- If there is no answer in 120 seconds, the call gets 408 `approval_timeout`.
+- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. Read the content again before you repeat it.
+
+In all three cases that form was not sent. An answer is good for one submit. If the page changes a value while the button is pressed or sends the form again, the user is asked again.
+
+### What is not caught
+
+Some ways to send data can't be told from other things a page does all the time. The user is not asked when:
+
+- a button that is not a submit button runs a script that sends data without a form. Many single-page apps work like that.
+- a script of the page calls `form.submit()`, which the browser does not announce
+- the page handles the form in a listener of its own that comes before the one of the engine
+- a script sends a form more than half a second after the last action of the call
+- a script creates a frame or a part of the page with a form and sends it at once
+- a script in one tab sends a form in another tab
+
+So the question protects against an agent that sends a form by mistake. It does not protect against a page that wants to send something. An agent should still ask its user before it presses a button such as "Buy" or "Post".
 
 ## Captures
 
@@ -365,7 +442,7 @@ A site can also ask for a user name and password in a dialog of the browser (HTT
 
 ## What the user must allow
 
-Renaming a profile, deleting a profile and uploading a file always wait for the user. There is no app yet that asks, so the engine started alone has the option `--approve`:
+Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. There is no app yet that asks, so the engine started alone has the option `--approve`:
 
 - `ask` is the default. The engine writes a line of the type `approval.request` to stdout and waits for an answer on stdin.
 - `allow` allows everything without a question.
@@ -377,9 +454,9 @@ The answer to a question is one line with the `requestId` from the request:
 {"type":"approval.resolve","id":"1","requestId":"<requestId of the question>","allow":true}
 ```
 
-For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload can be open. Another call of the same kind gets 409 `approval_pending`. Wait for the answer to the first one.
+For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload or a form can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does a call for actions or a form on a tab with an open question. Wait for the answer to the first one.
 
-A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of an upload closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
+A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of an upload or a form closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
 ## Limits
 
@@ -402,7 +479,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -414,12 +491,12 @@ Every error has this shape:
 | 404 | `not_found` | there is no such call |
 | 404 | `profile_not_found` | there is no such profile |
 | 404 | `tab_not_found` | the tab does not exist or was closed |
-| 404 | `element_not_found` | the page does not have the element of an action |
+| 404 | `element_not_found` | the page does not have the element of an action or a field |
 | 408 | `approval_timeout` | the user did not answer in 120 seconds |
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
-| 409 | `approval_stale` | the profile, the file or the page changed while the user was asked |
-| 409 | `approval_pending` | the user is already being asked the same about this profile or tab |
+| 409 | `approval_stale` | the profile, the file, the form or the page changed while the user was asked |
+| 409 | `approval_pending` | the user is already being asked about this profile or tab |
 | 409 | `page_changed` | the tab went to another page during a capture |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
@@ -437,4 +514,4 @@ The message of `navigation_failed` has the name of the browser's error if there 
 
 ## Log
 
-The engine writes one line per call to stderr with the method, the pattern of the path, the status and the time in milliseconds. A call whose client went away has the status 499. URLs, titles, names, selectors, typed texts, file paths, tokens and headers are not logged.
+The engine writes one line per call to stderr with the method, the pattern of the path, the status and the time in milliseconds. A call whose client went away has the status 499. URLs, titles, names, selectors, typed texts, the fields and buttons of forms, file paths, tokens and headers are not logged.

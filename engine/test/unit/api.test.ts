@@ -149,6 +149,7 @@ test('the limits are the ones in the documentation', () => {
       captureMs: number(/from 1 to 300000\. The default is (\d+)\. It covers/g),
       actionMs: number(/a list of actions has (\d+) seconds/g) * 1_000,
       actionsPerCall: number(/holds (\d+) actions at most/g),
+      fieldsPerForm: number(/`fields` holds 1 to (\d+) entries/g),
       textLength: number(/main frame\. It is cut after ([\d,]+) characters/g),
       waitMs: number(/`ms` is a whole number from 0 to (\d+)/g),
       uploadBytes: number(/regular file of (\d+) MB at most/g) * 1024 * 1024,
@@ -164,6 +165,7 @@ test('the limits are the ones in the documentation', () => {
       maxCaptureHeight: number(/PNG ends at ([\d,]+) CSS pixels/g),
       // These are inner workings and not on the page.
       quietMs: DEFAULT_LIMITS.quietMs,
+      submitMs: DEFAULT_LIMITS.submitMs,
       sliceHeight: DEFAULT_LIMITS.sliceHeight,
       slicePixels: DEFAULT_LIMITS.slicePixels,
       reactMs: DEFAULT_LIMITS.reactMs,

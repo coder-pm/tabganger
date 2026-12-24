@@ -29,11 +29,16 @@ const FIELDS = `(() => {
   const visit = (tree) => {
     for (const element of tree.querySelectorAll('*')) {
       const { ref = null, role } = element._ariaRef ?? {}
+      const rendered = element.getClientRects().length > 0
       if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
         const { type, name, id, value } = element
-        found.push({ ref, type, autocomplete: element.getAttribute('autocomplete') ?? '', name, id, value })
+        found.push({ ref, type, autocomplete: element.getAttribute('autocomplete') ?? '', name, id, value, rendered })
+      } else if (element instanceof HTMLSelectElement) {
+        const { type, name, id, selectedOptions } = element
+        const value = [...selectedOptions].map((option) => option.label).join(' ')
+        found.push({ ref, type, autocomplete: element.getAttribute('autocomplete') ?? '', name, id, value, rendered })
       } else if (['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider'].includes(role)) {
-        found.push({ ref, type: '', autocomplete: '', name: '', id: '', value: '' })
+        found.push({ ref, type: '', autocomplete: '', name: '', id: '', value: '', rendered })
       }
       if (element.shadowRoot) visit(element.shadowRoot)
     }

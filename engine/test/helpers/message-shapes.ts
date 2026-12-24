@@ -50,15 +50,52 @@ const profile = object({
   pid: nullable(number),
 })
 
+const optional =
+  (fields: Record<string, Check>, extra: Record<string, Check>): Check =>
+  (value, path) => {
+    const there = Object.entries(extra).filter(([name]) => Object.hasOwn(value as object, name))
+    object({ ...fields, ...Object.fromEntries(there) })(value, path)
+  }
+const address: Check = (value, path) => assert.match(String(value), /^https?:\/\/[^?#]+$/, path)
+
+const field: Check = (value, path) => {
+  const { masked, type } = value as { masked: unknown; type: string }
+  optional(
+    {
+      name: text,
+      label: text,
+      type: text,
+      length: number,
+      masked: flag,
+      hidden: flag,
+      ...(type === 'checkbox' || type === 'radio' ? { checked: flag } : {}),
+      ...(type === 'file' ? { files: list(object({ name: text, size: number })) } : {}),
+    },
+    { disabled: oneOf(true), ...(masked === true ? {} : { value: text }) },
+  )(value, path)
+}
+
 /** What a question shows, by its kind. */
 const SUMMARIES: Record<string, Check> = {
   'profile.delete': object({ name: text, createdAt: time }),
   'profile.rename': object({ from: text, to: text }),
-  upload: object({
-    path: (value, path) => assert.ok(typeof value === 'string' && isAbsolute(value), path),
-    size: number,
-    target: (value, path) => assert.match(String(value), /^https?:\/\/[^?#]+$/, path),
-  }),
+  upload: optional(
+    {
+      path: (value, path) => assert.ok(typeof value === 'string' && isAbsolute(value), path),
+      size: number,
+      target: address,
+    },
+    { page: address },
+  ),
+  submit: optional(
+    {
+      target: text,
+      method: nullable(oneOf('GET', 'POST', 'DIALOG')),
+      submitter: nullable(object({ label: text, name: text, value: text })),
+      fields: list(field),
+    },
+    { moreFields: number, frame: text, cut: oneOf(true) },
+  ),
 }
 
 const approvalFields = {
@@ -72,11 +109,11 @@ const approvalFields = {
 }
 
 const approval =
-  (extra: Record<string, Check> = {}): Check =>
+  (extra: Record<string, Check> = {}, summaries = SUMMARIES): Check =>
   (value, path) => {
     object({ ...extra, ...approvalFields })(value, path)
     const { kind, summary } = value as { kind: string; summary: unknown }
-    SUMMARIES[kind]?.(summary, `${path}.summary`)
+    summaries[kind]?.(summary, `${path}.summary`)
   }
 
 const errorCode = oneOf(...ERROR_CODES)
@@ -110,7 +147,8 @@ const MESSAGES: Record<string, Check> = {
     attention: list(
       object({ kind: text, profileId: text, tabId: text, url: text, since: text }, ['challenge']),
     ),
-    approvals: list(approval()),
+    // What a form holds is in no other message than the question.
+    approvals: list(approval({}, { ...SUMMARIES, submit: object({}) })),
   }),
   fatal: object({
     type: text,

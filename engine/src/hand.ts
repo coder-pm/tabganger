@@ -9,6 +9,8 @@ import type { Job, Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import type { Pointer } from './pointer.ts'
+import type { Hit, Submits } from './submits.ts'
+import { stale } from './submits.ts'
 
 /** A tab that closes fails the browser calls a moment before the news arrives. */
 export const NEWS_MS = 250
@@ -65,6 +67,7 @@ interface HandOptions {
   job: Job
   limits: Limits
   random: Random
+  submits: Submits
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
 }
@@ -77,15 +80,17 @@ export class Hand {
   readonly #job: Job
   readonly #limits: Limits
   readonly #random: Random
+  readonly #submits: Submits
   readonly #isLeaving: () => boolean
 
-  constructor({ pointer, step, job, limits, random, isLeaving }: HandOptions) {
+  constructor({ pointer, step, job, limits, random, submits, isLeaving }: HandOptions) {
     this.#page = pointer.page
     this.#pointer = pointer
     this.#step = step
     this.#job = job
     this.#limits = limits
     this.#random = random
+    this.#submits = submits
     this.#isLeaving = isLeaving
   }
 
@@ -93,28 +98,62 @@ export class Hand {
     await this.ready(element, 'enabled')
     const frame = await this.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
+    let asked = false
     for (let n = 0; n < AIM_TRIES; n++) {
       await this.bring(element)
       const spot = await this.#aim(frame, element)
-      if (!spot || !(await this.#checkClick(spot))) continue
+      const first = spot && (await this.#checkClick(spot))
+      if (!spot || !first) continue
+      if (asked && !first.allowed) throw stale()
+      if (this.#mustAsk(first)) {
+        await this.#submits.approve(first)
+        asked = true
+      }
       await this.#moveTo(spot.point)
       // The page can have changed while the mouse was on its way.
-      if (await this.#checkClick(spot)) return this.#pressButton(spot)
+      await this.#submits.arm()
+      const last = await this.#checkClick(spot)
+      if (!last) continue
+      if (asked && !last.allowed) throw stale()
+      // A button can become one that sends the form when the mouse is over it. The next try asks.
+      if (!this.#mustAsk(last)) return this.#pressButton(spot)
     }
     throw notReady('stable')
   }
 
   /**
    * Every click comes through here twice: when its point is chosen and again right before the button
-   * goes down. Returns false when the element is not where it was.
+   * goes down. Returns what is at the point or null when the element is not where it was.
    */
-  async #checkClick({ element, box }: ClickSpot): Promise<boolean> {
+  async #checkClick({ frame, element, point, box }: ClickSpot): Promise<Hit | null> {
     const now = await this.with(element, () => element.boundingBox())
-    return now !== null && Math.abs(now.x - box.x) < 1 && Math.abs(now.y - box.y) < 1
+    if (!now || Math.abs(now.x - box.x) >= 1 || Math.abs(now.y - box.y) >= 1) return null
+    const inside = await this.with(element, () =>
+      element.evaluate((node: PageNode) => {
+        const { x, y } = node.getBoundingClientRect()
+        return { x, y }
+      }),
+    )
+    const hit = await this.#submits.at(frame, { x: inside.x + point.x - now.x, y: inside.y + point.y - now.y })
+    if (hit.kind === 'file') {
+      throw new ApiError('bad_request', 'A click on a file input opens a window of the system. Use the action "upload" for it.')
+    }
+    return hit
+  }
+
+  #mustAsk({ kind, allowed }: Hit): boolean {
+    return this.#submits.asks && kind === 'submit' && !allowed
   }
 
   /** Every key comes through here under its one name, as `parseKey` returns it. */
   async pressKey(key: string, holdMs = 0): Promise<void> {
+    if (this.#submits.asks && (key === 'Enter' || key === 'Space')) {
+      const hit = await this.#submits.focused(key)
+      if (this.#mustAsk(hit)) {
+        await this.#submits.approve(hit)
+        if (!(await this.#submits.focused(key)).allowed) throw stale()
+      }
+    }
     const { keyboard } = this.#page
     const options = { delay: holdMs }
     // A single character may be one that the keyboard has no key for. Only `type` takes those.

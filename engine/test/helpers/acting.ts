@@ -5,7 +5,7 @@ import type { PageContent } from '../../src/content.ts'
 import type { EngineConfig } from '../../src/engine.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
-import type { TabView } from '../../src/tabs.ts'
+import type { FormAnswer, TabView } from '../../src/tabs.ts'
 import type { Site } from '../site/server.ts'
 import { startSite } from '../site/server.ts'
 import type { Failure } from './api.ts'
@@ -35,7 +35,7 @@ export interface PageEvent {
 }
 
 /** Short pauses, so that a test does not wait for a person. */
-const QUICK: Partial<Limits> = { pace: 0.05 }
+const QUICK: Partial<Limits> = { pace: 0.05, submitMs: 50 }
 
 /** An agent with one tab. */
 export class Acting {
@@ -90,9 +90,23 @@ export class Acting {
     return this.agent.fails(status, code, 'POST', `/tabs/${this.tabId}/actions`, { body: { actions, ...fields } })
   }
 
+  async form(body: object): Promise<FormAnswer> {
+    const answer = await this.agent.call('POST', `/tabs/${this.tabId}/form`, { body })
+    assert.equal(answer.status, 200, JSON.stringify(answer.body))
+    return answer.body as FormAnswer
+  }
+
+  formFails(status: number, code: string, body: object): Promise<Failure> {
+    return this.agent.fails(status, code, 'POST', `/tabs/${this.tabId}/form`, { body })
+  }
+
+  get questions(): ApprovalRequest[] {
+    return this.engine.messages.filter((message) => message.type === 'approval.request')
+  }
+
   /** Waits for the question that comes after this many others. */
   question(before = 0): Promise<ApprovalRequest> {
-    return waitFor('a question', () => this.engine.messages.filter((message) => message.type === 'approval.request')[before])
+    return waitFor('a question', () => this.questions[before])
   }
 
   async answer({ requestId }: ApprovalRequest, allow: boolean): Promise<void> {

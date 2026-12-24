@@ -3,6 +3,8 @@ import type { Action } from '../actions.ts'
 import { checkActions } from '../actions.ts'
 import type { Capture, CaptureOptions } from '../capture.ts'
 import { unlessAborted } from '../jobs.ts'
+import type { FormCall } from '../form.ts'
+import { checkForm } from '../form.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
 import type { Tabs, Visit } from '../tabs.ts'
@@ -106,6 +108,21 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs },
     ['actions'],
   )
+  const text = { type: 'string' }
+  const element = { ref: text, selector: text }
+  const form = object(
+    {
+      fields: {
+        type: 'array',
+        minItems: 1,
+        maxItems: limits.fieldsPerForm,
+        items: object({ ...element, value: { type: ['string', 'boolean'] } }, ['value']),
+      },
+      submit: { ...object(element, []), type: ['boolean', 'object'] },
+      timeoutMs,
+    },
+    ['fields'],
+  )
   const captureUrl = object({ ...visitFields, ...captureFields, profile: { type: 'string' } }, ['url', 'format'])
   const toVisit = ({ url, timeoutMs, allowLogin }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
     url: parseWebUrl(url),
@@ -173,6 +190,16 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
       const { actions, timeoutMs = limits.actionMs } = request.body
       checkActions(actions)
       return answer(request, tabs.act(request.params.id, actions, timeoutMs, request.caller))
+    },
+  )
+
+  api.post<{ Params: ById; Body: Omit<FormCall, 'submit'> & Partial<FormCall> & { timeoutMs?: number } }>(
+    '/tabs/:id/form',
+    { schema: { body: form } },
+    (request) => {
+      const { fields, submit = false, timeoutMs = limits.actionMs } = request.body
+      checkForm({ fields, submit })
+      return answer(request, tabs.form(request.params.id, { fields, submit }, timeoutMs, request.caller))
     },
   )
 

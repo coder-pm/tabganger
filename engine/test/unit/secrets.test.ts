@@ -5,7 +5,7 @@ import { hideSecrets, isSecret } from '../../src/secrets.ts'
 import type { SnapshotNode } from '../../src/snapshot.ts'
 import { elementsOf, snapshotText } from '../../src/snapshot.ts'
 
-const field = (fields: Partial<Field>): Field => ({ ref: null, type: 'text', autocomplete: '', name: '', id: '', value: '', ...fields })
+const field = (fields: Partial<Field>): Field => ({ rendered: true, ref: null, type: 'text', autocomplete: '', name: '', id: '', value: '', ...fields })
 
 test('a secret field is known by its type, its autocomplete, its name or its id', () => {
   const secret: Array<Partial<Field>> = [
@@ -63,6 +63,12 @@ test('a secret field without a ref in the snapshot hides every value', () => {
     const text = snapshotText(hideSecrets(PAGE, [user, password, field({ type: 'password', ref })]))
     assert.ok(!text.includes('ada') && text.includes('"User"'))
   }
+})
+
+test('a secret field that is not drawn takes only its own value away', () => {
+  const closed = field({ type: 'password', value: 'Show', rendered: false })
+  const text = snapshotText(hideSecrets(PAGE, [user, password, closed]))
+  assert.ok(text.includes('ada') && !text.includes('Show'), text)
 })
 
 test('a value is not shown when nobody saw its field', () => {

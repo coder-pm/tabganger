@@ -77,6 +77,27 @@ test('no value is shown when a secret field can not be matched', async (t) => {
   assert.match(content.snapshot, /textbox "Plain"/)
 })
 
+test('a password field in a closed dialog leaves the other values', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open('/')
+  await page.evaluate(`document.body.innerHTML = '<input id="plain" aria-label="Plain" value="plain-value"><p>Hint pw-marker</p><button>Use pw-marker</button><dialog><input type="password" value="pw-marker"></dialog>'`)
+  const { snapshot, elements } = await acting.content()
+  assert.match(snapshot, /textbox "Plain" \[ref=e\d+\]: plain-value/)
+  assert.ok(!snapshot.includes('pw-marker') && !JSON.stringify(elements).includes('pw-marker'), snapshot)
+})
+
+test('a list with a card in it is treated as a secret field', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open('/')
+  await page.evaluate(`document.body.innerHTML = '<select aria-label="Month" autocomplete="cc-exp-month"><option>01</option><option selected>month-marker</option></select><select aria-label="Size"><option>S</option><option selected>M</option></select>'`)
+  const { snapshot, elements } = await acting.content()
+  assert.match(snapshot, /option "M" \[selected\]/)
+  assert.equal(elements.find(({ name }) => name === 'Month')?.value, undefined)
+  // Which one is chosen is the secret. The choices are not.
+  assert.match(snapshot, /combobox "Month"/)
+  assert.equal(snapshot.match(/\[selected\]/g)?.length, 1, snapshot)
+})
+
 test('a long text is cut', async (t) => {
   const acting = await startActing(t, { textLength: 1_000 })
   await acting.open('/text?n=1000')

@@ -50,3 +50,9 @@ function isSignInWord(segment = ''): boolean {
 function hasSignInHost(url: URL): boolean {
   return SIGN_IN_HOST.test(url.hostname)
 }
+
+/** An address as the user is shown it. A query can hold private data and hide the rest. */
+export function withoutQuery(address: string): string {
+  const url = URL.parse(address)
+  return url && url.origin !== 'null' ? url.origin + url.pathname : address.replace(/[?#].*$/s, '')
+}

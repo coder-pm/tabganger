@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { FORM_PAGES } from './form-pages.ts'
+import { SUBMIT_PAGES } from './submit-pages.ts'
 
 export interface Site {
   url: string
@@ -81,7 +82,7 @@ const TALL_EXTRAS: Record<string, string> = {
 
 const ROUTES: Record<string, Handler> = {
   ...Object.fromEntries(
-    Object.entries(FORM_PAGES).map(([path, { title, body }]): [string, Handler] => [
+    Object.entries({ ...FORM_PAGES, ...SUBMIT_PAGES }).map(([path, { title, body }]): [string, Handler] => [
       `GET ${path}`,
       (_request, response) => page(response, title, body),
     ]),

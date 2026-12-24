@@ -11,6 +11,7 @@ import { startActing } from '../helpers/acting.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 interface Setup {
   acting: Acting
@@ -28,6 +29,16 @@ async function setup(t: TestContext, limits: Partial<Limits> = {}, config: Parti
   const path = join(folder, 'path-marker.txt')
   writeFileSync(path, 'hello world')
   return { acting, page, folder, path, upload: { type: 'upload', selector: '#file', path } }
+}
+
+/** The ref of the file input once its frame is there. */
+async function waitForInput(acting: Acting): Promise<string> {
+  let ref: string | undefined
+  await waitFor('the file input', async () => {
+    ref = /button "Choose File" \[ref=(\w+)\]/.exec((await acting.content()).snapshot)?.[1]
+    return ref !== undefined
+  })
+  return ref ?? ''
 }
 
 const attached = (page: Page): Promise<number> => page.evaluate<number>(`document.getElementById('file').files.length`)
@@ -64,6 +75,19 @@ test('an upload is asked about with the setting off and the site gets the file a
   assert.equal(await page.innerText('#file'), 'path-marker.txt 11')
   assert.deepEqual(acting.site.posts.map(({ path }) => path), ['/uploaded'])
   assert.ok(!log().includes('marker') && !log().includes(folder), log())
+})
+
+test('the question about a file input in a frame names the frame and the page', async (t) => {
+  const { acting, page, path } = await setup(t)
+  await page.evaluate(`document.body.innerHTML = '<iframe src="/upload?secret-query"></iframe>'; history.pushState(null, '', '/around?secret-query')`)
+  const input = await waitForInput(acting)
+  const call = acting.fails(409, 'approval_stale', [{ type: 'upload', ref: input, path }])
+  const question = await acting.question()
+  assert.equal(question.url, `${acting.site.url}/around`)
+  assert.deepEqual(question.summary, { path, size: 11, target: `${acting.site.url}/upload`, page: `${acting.site.url}/around` })
+  await page.frames()[1]?.evaluate(`history.pushState(null, '', '/other')`)
+  await acting.answer(question, true)
+  await call
 })
 
 test('nothing is attached after Deny and after no answer', async (t) => {

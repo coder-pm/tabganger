@@ -20,6 +20,8 @@ import { within } from './time.ts'
 const NEWS_MS = 250
 /** How long a picture may take to end that nobody waits for any more. */
 const LEFTOVER_LIMIT_MS = 5_000
+/** How long the page that comes next may take to show up. */
+const LEAVING_LIMIT_MS = 5_000
 const COPY_BYTES = 1024 * 1024
 const LEFTOVER_FILE_AGE_MS = 60 * 60_000
 const PART_NAME = /^\..+Z_p_[a-z2-7]{12}_[a-z2-7]{6}\.(png|pdf)\.part$/
@@ -68,6 +70,7 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
       if (frame.parentId === undefined) change.abort(pageChanged())
     })
     await samePage(() => session.send('Page.enable'))
+    const document = await documentOf(session, samePage)
     const { left, top } = await samePage(() => pageSize(page))
     const back = format === 'png' && !options.fullPage ? { left, top } : { left: 0, top: 0 }
     await loadLazyContent(pointer, samePage, limits, back)
@@ -76,12 +79,18 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
     file = target
     return await line.run(samePage, async () => {
       try {
+        let written = { size: 0, truncated: false }
         if (format === 'png' && options.fullPage) {
-          return { format, file: target, ...(await writeFullPage(page, session, samePage, limits, target)) }
+          written = await writeFullPage(page, session, samePage, limits, target)
+        } else {
+          const bytes = format === 'png' ? await takePicture(session, samePage) : await printPdf(page, samePage, options)
+          await target.writeFile(bytes)
+          written.size = bytes.length
         }
-        const bytes = format === 'png' ? await takePicture(session, samePage) : await printPdf(page, samePage, options)
-        await target.writeFile(bytes)
-        return { format, file: target, size: bytes.length, truncated: false }
+        // The page can have left just before the end, and the news of that comes later. The first answer
+        // makes sure that the browser knows. It then holds back the second one until the next page is there.
+        for (let n = 0; n < 2; n++) if ((await documentOf(session, samePage)) !== document) throw pageChanged()
+        return { format, file: target, ...written }
       } catch (error) {
         // The next work on the tab must not start beside what is left of this one. After these errors
         // there is no next work on the page, and what is left may never end.
@@ -98,6 +107,16 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
     // This also brings the scrollbars back.
     if (protocol) await restore(page, protocol.detach())
   }
+}
+
+/** The browser's own id of what the main frame shows. A page that is on its way to another one has none. */
+async function documentOf(protocol: CDPSession, step: Step): Promise<string | null> {
+  let id: string | null = null
+  const asking = protocol.send('Page.getFrameTree').then(({ frameTree }) => {
+    id = frameTree.frame.loaderId
+  })
+  await step(() => within(asking, LEAVING_LIMIT_MS))
+  return id
 }
 
 function pageChanged(): ApiError {

@@ -109,18 +109,11 @@ export class Engine implements ApiHost {
       dataDir: this.#paths.dataDir,
       tmpDir: this.#paths.tmpDir,
       openPage: (profileId, signal) => this.#openPage(profileId, signal),
-      askUpload: ({ tabId, profileId, summary }, signal) =>
-        this.#approvals.ask(
-          {
-            kind: 'upload',
-            tabId,
-            profileId,
-            profileName: this.#profiles.get(profileId).name,
-            url: summary.target,
-            summary: { ...summary },
-          },
-          signal,
-        ),
+      asksBeforeSubmit: (profileId) => this.#profiles.get(profileId).askBeforeSubmit,
+      askUser: ({ summary, ...question }, signal) => {
+        const profileName = this.#profiles.get(question.profileId).name
+        return this.#approvals.ask({ ...question, profileName, summary: { ...summary } }, signal)
+      },
     })
     this.#approvals = new Approvals({
       mode: options.config.approve,

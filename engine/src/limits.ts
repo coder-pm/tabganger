@@ -20,6 +20,8 @@ export interface Limits {
   maxChallengeMs: number
   /** Actions in one call. */
   actionsPerCall: number
+  /** Fields in one call that fills a form. */
+  fieldsPerForm: number
   /** The text of a page is cut after this many characters. */
   textLength: number
   /** The longest wait that an action may ask for. */
@@ -32,6 +34,8 @@ export interface Limits {
   arriveMs: number
   /** Time for the page to react to an action. */
   reactMs: number
+  /** How long the page is watched after the last action, for a form that a script sends a moment later. */
+  submitMs: number
   /** All pauses of the mouse and the keyboard are multiplied by this. */
   pace: number
   /** How many times and how long a page is scrolled before a capture to make it load its rest. */
@@ -63,12 +67,14 @@ export const DEFAULT_LIMITS: Limits = {
   maxJobMs: 300_000,
   maxChallengeMs: 600_000,
   actionsPerCall: 50,
+  fieldsPerForm: 100,
   textLength: 200_000,
   waitMs: 30_000,
   uploadBytes: 100 * 1024 * 1024,
   readyMs: 5_000,
   arriveMs: 5_000,
   reactMs: 100,
+  submitMs: 500,
   pace: 1,
   lazySteps: 60,
   lazyMs: 30_000,

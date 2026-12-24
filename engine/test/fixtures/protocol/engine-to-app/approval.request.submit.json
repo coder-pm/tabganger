@@ -1,0 +1,24 @@
+{
+  "type": "approval.request",
+  "requestId": "r_example",
+  "kind": "submit",
+  "profileId": "p_k3v5x2m4q7ab",
+  "profileName": "work",
+  "url": "https://example.com/account",
+  "expiresAt": "2026-12-23T21:01:00.000Z",
+  "summary": {
+    "target": "https://example.com/post?id=7",
+    "method": "POST",
+    "submitter": { "label": "Delete account", "name": "action", "value": "delete" },
+    "fields": [
+      { "name": "title", "label": "Title", "type": "text", "value": "Hello", "length": 5, "masked": false, "hidden": false },
+      { "name": "ticket", "label": "", "type": "hidden", "value": "h1", "length": 2, "masked": false, "hidden": true },
+      { "name": "pw", "label": "Password", "type": "password", "length": 9, "masked": true, "hidden": false },
+      { "name": "agree", "label": "Agree", "type": "checkbox", "value": "yes", "length": 3, "masked": false, "hidden": false, "checked": false },
+      { "name": "photo", "label": "Photo", "type": "file", "value": "photo.png", "length": 9, "masked": false, "hidden": false, "disabled": true, "files": [{ "name": "photo.png", "size": 1234 }] }
+    ],
+    "moreFields": 3,
+    "frame": "https://example.com/form",
+    "cut": true
+  }
+}

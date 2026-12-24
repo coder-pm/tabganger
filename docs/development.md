@@ -33,6 +33,18 @@ The answer has the id of the new profile. Use it to open the browser window:
 {"type":"profile.open","id":"2","profileId":"<id of the profile>"}
 ```
 
+Some calls of the API wait for the user, for example before a form is sent. The engine then writes a line of the type `approval.request` to stdout. Its `summary` shows what the user has to know. Answer within 120 seconds with the `requestId` of that line and with `true` or `false`:
+
+```json
+{"type":"approval.resolve","id":"3","requestId":"<requestId of the question>","allow":true}
+```
+
+With `npm start -- --approve=allow` or `--approve=deny` the engine answers by itself. To let forms go out of one profile without a question, turn its setting off:
+
+```json
+{"type":"profiles.update","id":"4","profileId":"<id of the profile>","askBeforeSubmit":false}
+```
+
 There is an example of every message in `engine/test/fixtures/protocol/`. Some of them belong to features that are not built yet. Press Ctrl+C to stop the engine. It closes its browsers first.
 
 At its start the engine removes debug switches such as `DEBUG`, `NODE_OPTIONS`, `SSLKEYLOGFILE` and every variable that begins with `PLAYWRIGHT_` or `PW_` from its environment. With `DEBUG=pw:*` the browser library would write passwords and cookies to the log. The full list is in `engine/src/environment.ts`.

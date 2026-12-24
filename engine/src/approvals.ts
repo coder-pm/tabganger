@@ -5,7 +5,7 @@ import { EngineError } from './errors.ts'
 import type { ApprovalRequest, EngineMessage } from './protocol.ts'
 
 export interface Question extends Pick<ApprovalRequest, 'kind' | 'profileId' | 'profileName' | 'url' | 'summary'> {
-  /** For a question about a tab. Each tab can have one open question of a kind. */
+  /** For a question about a tab. Each tab can have one open question. */
   tabId?: string
 }
 
@@ -33,8 +33,9 @@ export class Approvals {
     this.#options = options
   }
 
+  /** The open questions. What a form holds is only in the message that asks about it. */
   get requests(): ApprovalRequest[] {
-    return [...this.#open.values()].map(({ request }) => request)
+    return [...this.#open.values()].map(({ request }) => (request.kind === 'submit' ? { ...request, summary: {} } : request))
   }
 
   /** Resolves when the user allows it. Rejects in every other case. */
@@ -45,10 +46,12 @@ export class Approvals {
     if (mode === 'deny') throw denied()
     const { kind, profileId, tabId } = question
     for (const open of this.#open.values()) {
-      if (open.request.kind !== kind || open.request.profileId !== profileId || open.tabId !== tabId) continue
+      if (open.tabId !== tabId) continue
+      if (tabId !== undefined) throw tabPending()
+      if (open.request.kind !== kind || open.request.profileId !== profileId) continue
       throw new ApiError(
         'approval_pending',
-        `The user is already being asked the same about this ${tabId === undefined ? 'profile' : 'tab'}. Wait for the answer, then try again if you still need to.`,
+        'The user is already being asked the same about this profile. Wait for the answer, then try again if you still need to.',
       )
     }
     const request: ApprovalRequest = {
@@ -110,4 +113,11 @@ export class Approvals {
 
 function denied(): ApiError {
   return new ApiError('approval_denied', 'The user did not allow this. Ask the user before you try again.')
+}
+
+export function tabPending(): ApiError {
+  return new ApiError(
+    'approval_pending',
+    'The user is being asked about another call on this tab. Wait for the answer, then try again if you still need to.',
+  )
 }
