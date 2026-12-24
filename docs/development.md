@@ -1,6 +1,8 @@
 # Development
 
-The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. The Mac app in `app/` starts the engine and shows it in the menu bar.
+The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. The source of the Mac app is in `app/`. It is meant to start the engine and show it in the menu bar. It has not been compiled or run on a Mac yet.
+
+The engine and its tests have only been run on Linux so far, with the sandbox of the browser off. They have not been run on macOS yet.
 
 ## Install
 
@@ -45,7 +47,7 @@ With `npm start -- --approve=allow` or `--approve=deny` the engine answers by it
 {"type":"profiles.update","id":"4","profileId":"<id of the profile>","askBeforeSubmit":false}
 ```
 
-There is an example of every message in `engine/test/fixtures/protocol/`. Some of them belong to features that are not built yet. Press Ctrl+C to stop the engine. It closes its browsers first.
+There is an example of every message in `engine/test/fixtures/protocol/`. Press Ctrl+C to stop the engine. It closes its browsers first.
 
 At its start the engine removes debug switches such as `DEBUG`, `NODE_OPTIONS`, `SSLKEYLOGFILE` and every variable that begins with `PLAYWRIGHT_` or `PW_` from its environment. With `DEBUG=pw:*` the browser library would write passwords and cookies to the log. The full list is in `engine/src/environment.ts`.
 

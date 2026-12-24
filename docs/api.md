@@ -2,7 +2,7 @@
 
 The engine has an HTTP API on your own computer. A local agent uses it to open, read and use pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
 
-The Mac app is not built yet.
+The Mac app has not been compiled or run on a Mac yet.
 
 ## Address and token
 
@@ -292,11 +292,7 @@ A frame that does not tell the engine within 2 seconds which fields it has is le
 
 The rule goes by these signs. A field for a secret without any of them shows its value. If the page writes a secret in another form, for example with spaces between the digits, it stays. The address of the page in `url` stays as it is. So do the titles, addresses and dialog messages in other answers. Captures are not masked.
 
-[Selectors](#actions) have limits of their own:
-
-- On a page with a secret field a selector can still tell which option of a secret list is chosen, through `:checked`.
-- If the page itself copies a secret into another attribute than `value`, a selector can find it there.
-- On a page without a secret field a selector can test the value of any field, also of a hidden one.
+[Selectors](#actions) have limits of their own. A selector can still tell something about a value that is left out here. On a page without a secret field it can test the value of any field. Do not count on the masking on a page that you do not trust.
 
 ## Actions
 
@@ -523,7 +519,6 @@ The call waits for the answer. That time does not count towards `timeoutMs`.
 - If the user says no, the call gets 403 `approval_denied`.
 - If there is no answer in 120 seconds, the call gets 408 `approval_timeout`.
 - If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. Only letters and digits are compared then. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
-
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
 In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) comes after the user allowed the form, the user gets the page and can send the form by hand. The engine does not see that. If the page or the form is another one after the challenge, the call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent. Read the content first.
@@ -590,7 +585,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a page sends its own form while it loads. This is also true for a page or a tab that a click has opened and for a new frame.
-- a script makes a form in a new shadow root or writes the page anew and sends the form within a tenth of a second. The engine looks for new places with forms about every 75 milliseconds. On a page with tens of thousands of elements the gap can be longer.
+- a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open
 - a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds for an answer of the user, plus 8 seconds and what was left of `challengeTimeoutMs` for a challenge, plus half a second. A call can last longer than that when the user answers several questions about its other tabs one after another.
@@ -638,7 +633,6 @@ The fields of both calls:
 - `media` is only for PDF. The default is `screen`, so the PDF has the colours and the layout of the page on the screen. With `print` the page uses its print styles, if it has any.
 - `save` also writes the file into the capture folder when it is `true`. The default is `false`.
 - `timeoutMs` is a whole number from 1 to 300000. The default is 60000. It covers the whole call: the wait for other calls on the tab, the load of the page, the wait for other captures and the capture. Only the copy for `save` is not in it.
-
 - `challengeTimeoutMs` is described under [Challenges](#challenges).
 
 A field that does not fit the format gets 400 `bad_request`.
@@ -756,7 +750,7 @@ Many ordinary pages have the check box of reCAPTCHA, hCaptcha or Cloudflare or a
 
 ## What the user must allow
 
-Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. There is no app yet that asks, so the engine started alone has the option `--approve`:
+Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. The Mac app that asks has not run on a Mac yet, so the engine started alone has the option `--approve`:
 
 - `ask` is the default. The engine writes a line of the type `approval.request` to stdout and waits for an answer on stdin.
 - `allow` allows everything without a question.
