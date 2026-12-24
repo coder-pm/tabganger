@@ -28,6 +28,14 @@ export interface SummaryField {
   /** Only there when it is true. The browser does not send such a field. */
   disabled?: true
   files?: Array<{ name: string; size: number }>
+  /** The engine wrote into it. */
+  byAgent?: true
+  /** It is not on the page any more. `value` is what it held. */
+  gone?: true
+  /** The page took the text while the engine typed it, so there is no value. */
+  taken?: true
+  /** The address of its frame, when that is another one than the frame of the question. */
+  frame?: string
 }
 
 /** What the question about a submit shows. */
@@ -42,6 +50,12 @@ export interface SubmitSummary {
   frame?: string
   /** Values are shorter than usual, because the message would be too long, or not there, because there are too many secrets. */
   cut?: true
+  /** It is a press that sends no form by itself. A script of the page can send the fields. */
+  post?: true
+  /** What is pressed then. The role is empty when the element has none. */
+  pressed?: { role: string; label: string }
+  /** The name of the dialog around it or the heading before the first field with a text. */
+  near?: string
 }
 
 /**
@@ -66,7 +80,7 @@ type CleanFacts = Omit<SubmitFacts, 'fields' | 'target' | 'secrets'> & {
 }
 
 /** With too many secret values to look for, every field counts as secret and no text is left. The host stays. */
-async function withoutSecrets({ target, button, fields, secrets, ...rest }: SubmitFacts, page: string, frame: string, slices: Slices): Promise<CleanFacts> {
+async function withoutSecrets({ target, button, fields, secrets, pressed, near, ...rest }: SubmitFacts, page: string, frame: string, slices: Slices): Promise<CleanFacts> {
   const masked = fields.map((field) => isSecretInForm({ ...field, name: field.names }))
   const values = new Set([...secrets, ...fields.flatMap(({ value, values = [] }, n) => (masked[n] ? [value ?? '', ...values] : []))].filter((value) => value !== ''))
   const hiding = new Hiding(values, slices, MAX_SECRETS)
@@ -81,9 +95,11 @@ async function withoutSecrets({ target, button, fields, secrets, ...rest }: Subm
     target: await hiding.hideInUrl(target ?? frame),
     url: await hiding.hideInUrl(page),
     frame: await hiding.hideInUrl(frame),
+    ...(pressed ? { pressed: { role: await hiding.hide(pressed.role), label: await hiding.hide(pressed.label) } } : {}),
+    ...(near === undefined ? {} : { near: await hiding.hide(near) }),
     button: button && { label: await hiding.hide(button.label), name: await hiding.hide(button.name), value: await hiding.hideInLines(button.value) },
     fields: await all(fields, async (field, n) => {
-      const { name, label, value, values: list, files } = field
+      const { name, label, value, values: list, files, frame: place } = field
       return {
         ...field,
         name: await hiding.hide(name),
@@ -91,6 +107,7 @@ async function withoutSecrets({ target, button, fields, secrets, ...rest }: Subm
         value: value === null ? null : await hiding.hideInLines(value),
         ...(list ? { values: await all(list, (one) => hiding.hideInLines(one)) } : {}),
         ...(files ? { files: await all(files, async ({ name, size }) => ({ name: await hiding.hide(name), size })) } : {}),
+        ...(place === undefined ? {} : { frame: await hiding.hideInUrl(shownAddress(place)) }),
         // A copy of a secret is one too.
         masked: hiding.isTooMuch || masked[n] === true || (value !== null && values.has(value)),
       }
@@ -98,7 +115,7 @@ async function withoutSecrets({ target, button, fields, secrets, ...rest }: Subm
   }
 }
 
-function shortened({ target, frame, method, button, fields, more, isCut }: Omit<CleanFacts, 'url'>, isInFrame: boolean, limit: number): SubmitSummary {
+function shortened({ target, frame, method, button, fields, more, isCut, post, pressed, near }: Omit<CleanFacts, 'url'>, isInFrame: boolean, limit: number): SubmitSummary {
   const value = (text: string): string => cut(text, limit)
   const label = (text: string): string => cut(text, Math.min(limit, MAX_LABEL))
   return {
@@ -106,12 +123,12 @@ function shortened({ target, frame, method, button, fields, more, isCut }: Omit<
     method,
     submitter: button && { label: label(button.label), name: label(button.name), value: value(button.value) },
     fields: fields.map((field) => {
-      const { type, length, values, masked, hidden, disabled, checked, files } = field
+      const { type, length, values, masked, hidden, disabled, checked, files, byAgent, gone, taken } = field
       return {
         name: label(field.name),
         label: label(field.label),
         type: cut(type, MAX_LABEL),
-        ...(masked || field.value === null ? {} : { value: value(field.value) }),
+        ...(masked || taken || field.value === null ? {} : { value: value(field.value) }),
         ...(masked || !values ? {} : { values: values.slice(0, limit).map(value) }),
         length,
         masked,
@@ -119,10 +136,17 @@ function shortened({ target, frame, method, button, fields, more, isCut }: Omit<
         ...(checked === undefined ? {} : { checked }),
         ...(disabled ? { disabled } : {}),
         ...(files === undefined ? {} : { files: files.slice(0, limit).map(({ name, size }) => ({ name: label(name), size })) }),
+        ...(byAgent ? { byAgent } : {}),
+        ...(gone ? { gone } : {}),
+        ...(taken ? { taken } : {}),
+        ...(field.frame === undefined ? {} : { frame: value(field.frame) }),
       }
     }),
     ...(more > 0 ? { moreFields: more } : {}),
     ...(isInFrame ? { frame } : {}),
     ...(isCut || limit < MAX_VALUE ? { cut: true as const } : {}),
+    ...(post ? { post } : {}),
+    ...(pressed ? { pressed: { role: label(pressed.role), label: label(pressed.label) } } : {}),
+    ...(near ? { near: label(near) } : {}),
   }
 }

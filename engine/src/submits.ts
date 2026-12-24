@@ -8,7 +8,10 @@ import { Happenings } from './happenings.ts'
 import type { Box, Point } from './human.ts'
 import type { Job, Step } from './jobs.ts'
 import { callPage, findInPage } from './page-call.ts'
-import type { Found, PageTools } from './page-tools.ts'
+import type { CountOptions } from './page-presses.ts'
+import type { CountedFields, Found, PageTools, SubmitFacts } from './page-tools.ts'
+import type { Presses } from './presses.ts'
+import { pressKeyOf } from './presses.ts'
 import { Slices } from './slices.ts'
 import type { SubmitSummary } from './submit-summary.ts'
 import { submitSummary } from './submit-summary.ts'
@@ -18,6 +21,8 @@ import { innerFrame, wheelField } from './wheel-field.ts'
 const END_LIMIT_MS = 1_000
 /** How long a page may take at the end of a call to say whether it got the form. */
 const SENT_LIMIT_MS = 500
+/** The most fields of other frames in a question. */
+const MAX_ADDED = 500
 
 /** What an action is about to hit and in which frame. */
 export type Hit = Found & { frame: Frame }
@@ -27,9 +32,20 @@ interface Allowed {
   frame: Frame
   /** The number of the question in the page. */
   id: number
+  /** Of the page and the frame when the user was asked. */
+  addresses: string
   passed: Promise<boolean | null>
   /** The engine has done something in the page since then, so the form can be on its way. */
   isPressed: boolean
+  /** What the question showed of other frames. Null for a form that was held. */
+  beside: Beside | null
+}
+
+/** The fields that count in the frames beside the one of a press. */
+interface Beside {
+  count: CountOptions
+  /** Only the frames that have some. */
+  fields: Map<Frame, CountedFields>
 }
 
 /** The question that is open now. */
@@ -44,6 +60,8 @@ interface Options {
   asks: boolean
   step: Step
   job: Job
+  /** What the user has answered about presses in this tab. */
+  presses: Presses
   /** How long after an input a submit still counts as its effect. */
   submitMs: number
   /** Resolves when the user allows the submit in this page. The signal withdraws the question. */
@@ -68,6 +86,7 @@ export class Submits {
   readonly #step: Step
   readonly #job: Job
   readonly #submitMs: number
+  readonly #presses: Presses
   readonly #ask: Options['ask']
   readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
@@ -99,13 +118,14 @@ export class Submits {
   #hasLost = false
   #over = false
 
-  constructor({ page, asks, step, job, submitMs, ask, waitMs, isLeaving, passChallenge }: Options) {
+  constructor({ page, asks, step, job, submitMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
     this.asks = asks
     this.waits = new FrameWaits(page.mainFrame())
     this.#page = page
     this.#step = step
     this.#job = job
     this.#submitMs = submitMs
+    this.#presses = presses
     this.#ask = ask
     this.#waitMs = waitMs
     this.#isLeaving = isLeaving
@@ -220,13 +240,75 @@ export class Submits {
   }
 
   /** What a click at this point of the frame hits. */
-  at(frame: Frame, point: Point): Promise<Hit> {
-    return this.#search(frame, point, (frame, { x, y }) => callPage(frame, 'at', x, y))
+  async at(frame: Frame, point: Point): Promise<Hit> {
+    return this.#judge(await this.#search(frame, point, (frame, { x, y }) => callPage(frame, 'at', x, y)))
   }
 
   /** What this key hits. */
-  focused(key: string): Promise<Hit> {
-    return this.#search(this.#page.mainFrame(), { x: 0, y: 0 }, (frame) => callPage(frame, 'focused', key))
+  async focused(key: string): Promise<Hit> {
+    return this.#judge(await this.#search(this.#page.mainFrame(), { x: 0, y: 0 }, (frame) => callPage(frame, 'focused', key)))
+  }
+
+  /** A press sends nothing while no field of the tab has a text that counts. */
+  async #judge(hit: Hit): Promise<Hit> {
+    if (!this.asks || hit.kind !== 'press' || hit.allowed) return hit
+    const { frame, inBar } = hit
+    const nothing: Hit = { ...hit, kind: 'other' }
+    const count = this.#presses.countOptions(this.#page.url())
+    const [own, others] = await Promise.all([this.#read(frame, 'counted', count, true), this.#countBeside(frame, count)])
+    // Without the answer nobody knows whether there is a text, so the press must not go on.
+    if (!own && !this.#leaves(frame.page())) throw noAnswer()
+    if (!own?.fields.length && others.size === 0) return nothing
+    if (!inBar) return hit
+    return (await this.#withElements(frame, others, (elements) => this.#read(frame, 'barIsFirst', count, elements))) ? nothing : hit
+  }
+
+  /**
+   * The fields that count in all frames of the page except this one. A frame inside of the page that does
+   * not answer has none.
+   */
+  async #countBeside(frame: Frame, count: CountOptions): Promise<Map<Frame, CountedFields>> {
+    const found = new Map<Frame, CountedFields>()
+    const frames = frame.page().frames().filter((one) => one !== frame && !isServiceFrame(one))
+    const answers = await Promise.all(frames.map((one) => this.#read(one, 'counted', count, false)))
+    for (const [n, one] of frames.entries()) {
+      const answer = answers[n]
+      if (answer && answer.fields.length > 0) found.set(one, answer)
+      if (!answer && one === frame.page().mainFrame() && !this.#leaves(frame.page())) throw noAnswer()
+    }
+    return found
+  }
+
+  /** Does something with the elements of this frame that have fields inside of them. */
+  async #withElements<T>(frame: Frame, fields: Map<Frame, CountedFields>, work: (elements: ElementHandle[]) => Promise<T>): Promise<T> {
+    const inner = new Set<Frame>()
+    for (let one of fields.keys()) {
+      for (let around = one.parentFrame(); around && around !== frame; around = one.parentFrame()) one = around
+      if (one.parentFrame() === frame) inner.add(one)
+    }
+    const elements: ElementHandle[] = []
+    try {
+      for (const one of inner) {
+        // One that is gone by now has no place in the page.
+        const finding = one.frameElement().then((element) => void elements.push(element))
+        await this.#step(() => this.waits.answers(one, finding).catch(() => false))
+      }
+      return await work([...elements])
+    } finally {
+      for (const element of elements) element.dispose().catch(() => {})
+    }
+  }
+
+  /** Marks the field with the focus as written by the engine, after a key. */
+  async markFocus(): Promise<void> {
+    let frame: Frame | null = this.#page.mainFrame()
+    while (frame && !isServiceFrame(frame)) {
+      if ((await this.#read(frame, 'markFocus')) !== 'frame') return
+      frame = await innerFrame(frame, this.#step).catch((error: unknown) => {
+        if (error instanceof ApiError) throw error
+        return null
+      })
+    }
   }
 
   /** Where the field with the focus is, when turning the wheel over it would change its value. */
@@ -235,38 +317,68 @@ export class Submits {
   }
 
   /**
-   * Asks the user about the submit that was found last in the frame. When this resolves, the guard lets
-   * that one pass once.
+   * Asks the user about the submit or the press that was found last in the frame. When this resolves, the
+   * guard lets that one pass once.
    */
   async approve({ frame }: Hit): Promise<void> {
-    this.#allowed = await this.#askAbout(frame)
+    const count = this.#presses.countOptions(this.#page.url())
+    this.#allowed = await this.#askAbout(frame, undefined, { count, fields: await this.#countBeside(frame, count) })
+  }
+
+  /**
+   * The last look before the button or the key goes down. Fails when anything differs from what the user
+   * was asked about.
+   */
+  async confirm({ frame }: Hit): Promise<void> {
+    if (!this.#allowed?.beside) throw this.stale()
+    const { id, addresses, beside } = this.#allowed
+    const press = this.#presses.next()
+    const others = [...new Set([...beside.fields.keys(), ...frame.page().frames()])].filter((one) => one !== frame && !isServiceFrame(one))
+    const [now, isSame, ...areSame] = await Promise.all([
+      this.#addresses(frame),
+      this.#read(frame, 'confirm', id, press),
+      ...others.map(async (one) => {
+        const fields = beside.fields.get(one)
+        // One that does not answer had nothing in the question either.
+        return (await this.#read(one, 'confirmCounted', beside.count, fields?.hash ?? null, press)) ?? !fields
+      }),
+    ])
+    if (now?.join('\n') !== addresses || !isSame || !areSame.every(Boolean)) throw this.stale()
+    this.#presses.began(press, this.#page.url())
   }
 
   /** `gone`: the error when there is nothing to ask about any more. */
-  async #askAbout(frame: Frame, gone = (): ApiError => this.stale()): Promise<Allowed> {
-    const question = await this.#read(frame, 'question')
+  async #askAbout(frame: Frame, gone = (): ApiError => this.stale(), beside: Beside | null = null): Promise<Allowed> {
+    const others = beside?.fields ?? new Map<Frame, CountedFields>()
+    const question = await this.#withElements(frame, others, (elements) => this.#read(frame, 'question', beside?.count ?? null, elements))
     const before = await this.#addresses(frame)
-    if (!question || !before) throw gone()
+    const secrets = await this.#secrets(frame.page())
+    if (!question || !before || !secrets) throw gone()
     const [page, inside] = before
-    const { id, facts } = question
-    const { summary, url } = await submitSummary(facts, page, inside, new Slices(this.#step))
+    const { id, facts, hash } = question
+    const { summary, url } = await submitSummary(withFields(facts, others, secrets), page, inside, new Slices(this.#step))
+    const key = facts.post ? pressKeyOf([...before, hash, ...[...others.values()].map((one) => one.hash)]) : null
+    if (key !== null && this.#presses.isDenied(key)) throw deniedBefore()
     // Another call can have begun on this page.
     if (!this.guards(frame.page())) throw this.stale()
     const asking = { page: frame.page(), end: new AbortController() }
     this.#asking = asking
     try {
       await this.#job.offTheClock(() => this.#ask(summary, url, asking.page, asking.end.signal))
+    } catch (error) {
+      if (key !== null && error instanceof ApiError && error.code === 'approval_denied') this.#presses.deny(key)
+      throw error
     } finally {
       this.#asking = null
     }
     // The user has allowed what the question showed and nothing else.
     const after = await this.#addresses(frame)
     if (!after || after.join('\n') !== before.join('\n')) throw this.stale()
-    if (!(await this.#read(frame, 'allow', id))) throw this.stale()
+    if (!(await this.#read(frame, 'allow', id, [...others.values()].flatMap(({ letters }) => letters)))) throw this.stale()
     // Asked for now, because a page that has left can't tell any more what it got.
     const passed = callPage(frame, 'passed', id).catch(() => null)
     void passed.then((has) => this.#noteSent(has))
-    return { frame, id, passed, isPressed: false }
+    return { frame, id, passed, isPressed: false, addresses: before.join('\n'), beside }
   }
 
   #noteSent(has: boolean | null): void {
@@ -469,6 +581,14 @@ export class Submits {
     return this.#watched.get(page)?.leaving ?? this.#isLeaving()
   }
 
+  /** The values of the secret fields in all frames of the page. Null when the page itself does not answer. */
+  async #secrets(page: Page): Promise<string[] | null> {
+    const frames = page.frames().filter((frame) => !isServiceFrame(frame))
+    const answers = await Promise.all(frames.map((frame) => this.#read(frame, 'secrets')))
+    if (!answers[frames.indexOf(page.mainFrame())]) return null
+    return answers.flatMap((secrets) => secrets ?? [])
+  }
+
   /** The addresses of the page and of the frame as they are right now. */
   async #addresses(frame: Frame): Promise<[string, string] | null> {
     const main = frame.page().mainFrame()
@@ -512,6 +632,24 @@ export class Submits {
       await protocol.detach()
     }
   }
+}
+
+/** What the question shows of all frames. */
+function withFields(facts: SubmitFacts, others: Map<Frame, CountedFields>, secrets: string[]): SubmitFacts {
+  const added = [...others].flatMap(([frame, { fields }]) => fields.map((field) => ({ ...field, frame: frame.url() })))
+  const more = [...others.values()].reduce((sum, one) => sum + one.more, facts.more) + Math.max(0, added.length - MAX_ADDED)
+  return { ...facts, fields: [...facts.fields, ...added.slice(0, MAX_ADDED)], more, secrets: [...facts.secrets, ...secrets] }
+}
+
+function deniedBefore(): ApiError {
+  return new ApiError(
+    'approval_denied',
+    'The user did not allow this press a moment ago, so nothing was pressed and the user was not asked again. Ask the user before you try again.',
+  )
+}
+
+function noAnswer(): ApiError {
+  return new ApiError('frame_unreachable', 'The page did not answer, so nothing was pressed. Read the content and try again.')
 }
 
 async function frameOf(element: ElementHandle): Promise<Frame> {

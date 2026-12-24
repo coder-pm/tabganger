@@ -1,3 +1,5 @@
+import type { CountOptions } from './page-presses.ts'
+import { PAGE_PRESSES } from './page-presses.ts'
 import type { Field } from './secrets.ts'
 import { MAX_SECRETS } from './hide.ts'
 import { SECRET_RULE, VALUE_ROLES } from './secrets.ts'
@@ -27,6 +29,14 @@ export interface FieldFacts {
   checked?: boolean
   /** For file inputs. */
   files?: Array<{ name: string; size: number }>
+  /** The engine wrote into it. */
+  byAgent?: true
+  /** It is not on the page any more. The value is what it held. */
+  gone?: true
+  /** The page took the text out of it while the engine typed. */
+  taken?: true
+  /** The address of its frame, when that is another one than the frame of the question. */
+  frame?: string
 }
 
 /** What a submit would send. */
@@ -40,12 +50,30 @@ export interface SubmitFacts {
   more: number
   /** The different values of all secret fields, also of those that are not in the list. Ends a little after the most that are looked for. */
   secrets: string[]
+  /** It is a press that sends no form by itself. */
+  post?: true
+  /** What is pressed then. */
+  pressed?: { role: string; label: string }
+  /** The name of the dialog around it or the heading before the first field that counts. */
+  near?: string
 }
 
 /** What the user is asked. The number goes to every function that is about the answer. */
 export interface PageQuestion {
   id: number
   facts: SubmitFacts
+  /** For all that the question is about. */
+  hash: number
+}
+
+/** The fields of a frame with a text that a press could send. */
+export interface CountedFields {
+  fields: FieldFacts[]
+  /** Fields that are not in the list, because it is too long. */
+  more: number
+  hash: number
+  /** One number for the letters and digits of each text. For a text without any, for all of it except its spaces. */
+  letters: number[]
 }
 
 /** What a file input held when the browser told the page about a new file in it. */
@@ -57,12 +85,17 @@ export interface WatchedFile {
 
 /** What a click or a key is about to hit. */
 export interface Found {
-  /** `frame`: the search goes on in the frame that `inner` returns. */
-  kind: 'submit' | 'file' | 'frame' | 'other'
+  /**
+   * `frame`: the search goes on in the frame that `inner` returns. `press`: it can send a text without a
+   * form, if there is one.
+   */
+  kind: 'submit' | 'press' | 'file' | 'frame' | 'other'
   /** The user has allowed this submit and it has not been used. */
   allowed: boolean
   /** The browser itself sends the form. For the others a script of the page decides. */
   sends: boolean
+  /** For a press: it is in a bar of controls. Those before the text only change how it looks. */
+  inBar?: true
   /** The point inside the frame. */
   point?: { x: number; y: number }
 }
@@ -86,6 +119,8 @@ export interface PageTools {
   documentId(): number
   /** Every element that can show a value, also in open shadow roots. Remembers the password fields. */
   fields(): Field[]
+  /** The values of the secret fields, up to one more than the limit. */
+  secrets(): string[]
   /** The same with what the snapshot does not say about the elements that it has under these refs, and about editable ones that it left out. */
   read(refs: string[]): { fields: Field[]; details: PageDetail[] }
   /** What the browser draws, in one line and also in open shadow roots, without what is in fields and editable elements. */
@@ -122,10 +157,26 @@ export interface PageTools {
   /** Resolves to true when it came and to false when `unexpect` was called before. */
   expected(): Promise<boolean>
   unexpect(): void
-  /** What the submit that was found last would send. The question before it is over then. */
-  question(): PageQuestion | null
-  /** Lets the submit of this question through once. Returns false when anything differs from what the question showed. */
-  allow(id: number): boolean
+  /** Marks the field with the focus as written by the engine when it holds a text. Returns whether to look in the frame of `inner`. */
+  markFocus(): 'frame' | null
+  /** The fields that count. With `isPressed` for the press that was found last, which is in this frame. */
+  counted(count: CountOptions, isPressed: boolean): CountedFields
+  /** Whether the bar around the press that was found last comes before a field that counts or before one of these frames. */
+  barIsFirst(count: CountOptions, frames: unknown[]): boolean
+  /**
+   * What the submit or the press that was found last would send. The question before it is over then. With
+   * `count` it also has the fields that count. The frames are those in this page that have others.
+   */
+  question(count?: CountOptions | null, frames?: unknown[]): PageQuestion | null
+  /**
+   * Lets the submit of this question through once. Returns false when anything differs from what the question
+   * showed. `letters` are those of the fields in other frames.
+   */
+  allow(id: number, letters?: number[]): boolean
+  /** The last look before the press with this number. Returns false when anything differs from what the question showed. */
+  confirm(id: number, press: number): boolean
+  /** The same for a frame that only has some of the fields. */
+  confirmCounted(count: CountOptions, hash: number | null, press: number): boolean
   /** Resolves to true when the page got what this question allowed and to false when that is over before. */
   passed(id: number): Promise<boolean>
   /** Whether that has happened by now. */
@@ -219,6 +270,7 @@ export const PAGE_TOOLS = String.raw`(() => {
   const boxesOf = caller(Element, 'getClientRects')
   const isVisible = caller(Element, 'checkVisibility')
   const contains = caller(Node, 'contains')
+  const comesBefore = caller(Node, 'compareDocumentPosition')
   /** A property that only fields and buttons have. A form gives its own field with that name. */
   const own = (node, name) => (isForm(node) ? undefined : node[name])
   const TREES = { 1: Element, 9: Document, 11: DocumentFragment }
@@ -685,8 +737,8 @@ export const PAGE_TOOLS = String.raw`(() => {
     return field && !fields.includes(field) ? [field, ...fields] : fields
   }
   const isShown = (node) => boxesOf(node).length > 0 && isVisible(node, { visibilityProperty: true })
-  const describe = (field) => ({
-    ...dataOf(field),
+  const describe = (field, data = dataOf(field)) => ({
+    ...data,
     names: namesOf(field),
     id: attribute(field, 'id'),
     autocomplete: attribute(field, 'autocomplete'),
@@ -696,35 +748,49 @@ export const PAGE_TOOLS = String.raw`(() => {
     hidden: own(field, 'type') === 'hidden' || !isShown(field),
   })
   const describeButton = (button) => button && { label: buttonLabel(button), name: attribute(button, 'name'), value: String(own(button, 'value') ?? '') }
-  const describeAll = (one) => ({
+  const describeAll = (one, list = listOf(one)) => ({
     target: one.form && targetOf(one.form, one.button),
     method: one.form && methodOf(one.form, one.button),
     button: describeButton(one.button),
-    fields: fieldsOf(one).map(describe),
+    fields: list.map(describeListed),
+    ...(one.post ? { post: true, pressed: describePressed(one.pressed) } : {}),
   })
   /** The browser leaves a disabled button out and does not send with one of another type. */
   const stateOf = (button) => button && [matches(button, ':disabled'), own(button, 'type')]
-  const everything = (one, facts = describeAll(one)) => JSON.stringify([location.href, facts, wayOf(one.form, one.button), stateOf(one.button)])
+  const everything = (one, facts = describeAll(one)) => JSON.stringify([location.href, facts, wayOf(one.form, one.button), stateOf(one.button), one.post ? numberOf(one.pressed) : null])
   /** Only what reaches the site. A page may change the label of a button while it is pressed. */
-  const sentBy = ({ form, submitter, field }) => {
+  const sentBy = ({ form, submitter, field, post }) => {
     const name = submitter && attribute(submitter, 'name')
-    return JSON.stringify([
-      form && targetOf(form, submitter),
-      form && methodOf(form, submitter),
-      wayOf(form, submitter),
-      name && !submitter.matches(':disabled') ? [name, submitter.value] : null,
-      fieldsOf({ form, field: form ? null : field }).map(dataOf),
-    ])
+    return {
+      way: JSON.stringify([
+        form && targetOf(form, submitter),
+        form && methodOf(form, submitter),
+        wayOf(form, submitter),
+        // A script chooses the button after a press, so the question did not show it.
+        name && !post && !submitter.matches(':disabled') ? [name, submitter.value] : null,
+      ]),
+      fields: fieldsOf({ form, field: form ? null : field }).map(dataOf),
+    }
   }
-
+  /** Editors in classic pages write their text into a field of the form while it is sent. That is no other text. */
+  const isSame = (before, now, letters) =>
+    before.way === now.way &&
+    before.fields.length === now.fields.length &&
+    before.fields.every((field, n) => JSON.stringify(field) === JSON.stringify(now.fields[n]) || isCopy(field, now.fields[n], letters))
+${PAGE_PRESSES}
   // The guard
 
   /**
    * A submit is { form, button, submitter, field, sends }. The button is the one that is shown and the
    * submitter the one that the event of the browser will name. The field has the focus. One that was
-   * held also has the state of its button at that moment.
+   * held also has the state of its button at that moment. A press that is no submit has post: true and what
+   * is pressed. Its form is only known once the question is built, which adds count and frames.
    */
-  const same = (a, b) => a.form === b.form && a.button === b.button && a.submitter === b.submitter && a.field === b.field
+  const same = (a, b) => {
+    // The button of a form that a script sends is found as a press when the mouse comes to it.
+    if (a.post) return Boolean(b.pressed) && (b.post ? a.pressed === b.pressed : isInside(b.pressed, a.pressed))
+    return !b.post && a.form === b.form && a.button === b.button && a.submitter === b.submitter && a.field === b.field
+  }
   /** The number of the last call that is over and of the one that the guard is there for. */
   let ended = 0
   let owner = 0
@@ -788,10 +854,12 @@ export const PAGE_TOOLS = String.raw`(() => {
     const submitter = event.submitter ?? null
     const closes = () => methodOf(form, submitter) === 'DIALOG'
     const isDialog = closes()
-    const { sent } = allowed ?? {}
+    const { sent, letters, post } = allowed ?? {}
     const question = current
+    const isAsAllowed = () => isSame(sent, sentBy({ form, submitter, post }), letters)
     if (!isDialog) {
-      if (!allowed || allowed.form !== form || allowed.submitter !== submitter || sent !== sentBy({ form, submitter })) {
+      const isItsButton = post ? submitter === null || (isSubmit(submitter) && submitter.form === form) : allowed?.submitter === submitter
+      if (!allowed || allowed.form !== form || !isItsButton || !isAsAllowed() || allowed.beside !== besideForm(allowed)) {
         stop(event)
         hold(form, submitter)
         return
@@ -813,7 +881,7 @@ export const PAGE_TOOLS = String.raw`(() => {
         each(listen)
         return
       }
-      if (isDialog ? closes() : sent === sentBy({ form, submitter })) return
+      if (isDialog ? closes() : isAsAllowed()) return
       stop(event)
       if (isDialog) hold(form, submitter)
       else question.changed = true
@@ -888,7 +956,8 @@ export const PAGE_TOOLS = String.raw`(() => {
 
   /** In the page itself: a script can take a node out or put it into another frame. */
   const isHere = (node) => node === null || (isConnected(node) && documentOf(node) === document)
-  const isThere = ({ form, button, field }) => [form, button, field].every(isHere)
+  const isThere = ({ form, button, field, pressed = null }) => [form, button, field, pressed].every(isHere)
+  const isAsShown = ({ one, shown }) => isThere(one) && shown === everything(one)
   const isAsHeld = ({ state, submitter }) => state === undefined || state === JSON.stringify(stateOf(submitter))
   const answer = (one) => {
     // A form with the method "dialog" closes its dialog and sends nothing.
@@ -909,6 +978,23 @@ export const PAGE_TOOLS = String.raw`(() => {
     return { left: left + node.clientLeft + parseFloat(paddingLeft), top: top + node.clientTop + parseFloat(paddingTop) }
   }
 
+  /** Of the texts of the page only as much as is needed. */
+  const cutField = ({ name, names, value, values, label, files, ...field }) => ({
+    ...field,
+    name: start(name, ${SENT_TEXT}),
+    names: start(names, ${SENT_TEXT}),
+    label: start(label, ${SENT_TEXT}),
+    value: value === null ? null : start(value, ${SENT_TEXT}),
+    length: value === null ? 0 : value.length,
+    ...(values ? { values: values.slice(0, ${SENT_VALUES}).map((one) => start(one, ${SENT_TEXT})) } : {}),
+    ...(files ? { files: files.map(({ name, size }) => ({ name, size })) } : {}),
+  })
+  /** The places in a list of those that are shown. A field that counts is never left out for another one. */
+  const shownOf = (list) => {
+    const [first, others] = [true, false].map((counts) => [...list.keys()].filter((n) => Boolean(list[n].entry) === counts))
+    return [...first, ...others].slice(0, ${SHOWN_FIELDS}).sort((a, b) => a - b)
+  }
+
   const documentId = Math.random()
 
   globalThis[key] = {
@@ -917,6 +1003,21 @@ export const PAGE_TOOLS = String.raw`(() => {
     fields() {
       remember()
       return allTrees().flatMap((tree) => [...all(tree, '*')].map((node) => fieldOf(node)).filter(Boolean))
+    },
+    secrets() {
+      remember()
+      const secrets = new Set()
+      for (const tree of allTrees()) {
+        for (const node of all(tree, '*')) {
+          if (secrets.size > ${MAX_SECRETS}) return [...secrets]
+          const field = fieldOf(node)
+          // The name of a hidden field counts only in its own form.
+          if (!field || (field.type === 'hidden' && !field.wasPassword) || !isSecretInForm(field)) continue
+          const parts = field.type === '' ? (field.parts ?? []) : []
+          for (const text of [field.value, ...parts]) if (text.trim() !== '' && secrets.size <= ${MAX_SECRETS}) secrets.add(start(text, ${SENT_TEXT}))
+        }
+      }
+      return [...secrets]
     },
     read,
     drawn,
@@ -942,12 +1043,18 @@ export const PAGE_TOOLS = String.raw`(() => {
     beforeTyping(node, clear) {
       const field = isA(node, 'input', 'textarea') ? node : outermostEditable(node)
       typed = { field, before: clear ? '' : typedIn(field) }
+      markField(field)
     },
     afterTyping(text) {
       if (!typed) return null
       const { field, before } = typed
       typed = null
       const now = typedIn(field)
+      const focus = focusedField()
+      if (focus) markField(focus)
+      if (isHere(field)) markField(field, now === '' && (before + text).trim() !== '')
+      // The page has put the one with the focus in its place, which has the text now.
+      else if (focus && !isEmptyField(focus)) marks.delete(field)
       if (isA(field, 'input', 'textarea')) return now === before + text ? null : 'text'
       const wanted = before + plainText(text)
       if (now === wanted) return null
@@ -967,7 +1074,11 @@ export const PAGE_TOOLS = String.raw`(() => {
       }
       const control = controlOf(node)
       if (control?.type === 'file' && !control.matches(':disabled')) return { kind: 'file', allowed: false, sends: false }
-      return answer(isSubmit(control) && !control.matches(':disabled') ? pressing(control) : null)
+      if (isSubmit(control) && !control.matches(':disabled')) {
+        const submit = answer(pressing(control))
+        if (found) return submit
+      }
+      return node ? pressOn(node) : answer(null)
     },
     focused(name) {
       const node = focusedNode()
@@ -976,15 +1087,41 @@ export const PAGE_TOOLS = String.raw`(() => {
         frame = node
         return { kind: 'frame', allowed: false, sends: false }
       }
-      if (isSubmit(node)) return answer(node.matches(':disabled') ? null : pressing(node))
-      if (name !== 'Enter') return answer(null)
+      if (name !== 'Enter' && name !== 'Space') return answer(null)
+      if (isSubmit(node)) {
+        const submit = answer(node.matches(':disabled') ? null : pressing(node))
+        return found ? submit : pressOn(node)
+      }
+      if (name !== 'Enter') return pressOn(node)
       if (isTyped(node)) return answer({ form: formOf(node), button: null, submitter: null, field: node, sends: false })
       const isInput = isA(node, 'input') && !['button', 'reset', 'submit', 'image', 'file'].includes(node.type)
-      if (!isInput && !isA(node, 'select')) return answer(null)
+      if (!isInput && !isA(node, 'select')) return pressOn(node)
       const { form } = node
       const first = form && firstSubmit(form)
       const button = first && !first.matches(':disabled') ? first : null
-      return answer({ form, button, submitter: button, field: node, sends: isInput && form !== null && button === first })
+      const submit = answer({ form, button, submitter: button, field: node, sends: isInput && form !== null && button === first })
+      // The form only closes its dialog. What the page does with the text then is not known.
+      return found ? submit : pressOn(node, true)
+    },
+    markFocus() {
+      const node = focusedNode()
+      if (node && isFrame(node)) {
+        frame = node
+        return 'frame'
+      }
+      const field = focusedField()
+      if (field && !isEmptyField(field)) markField(field)
+      return null
+    },
+    counted(count, isPressed) {
+      remember()
+      const entries = countedFields(count, isPressed && found ? pressedIn(found) : null)
+      const facts = entries.map(describeCounted)
+      return { fields: facts.slice(0, ${SHOWN_FIELDS}).map(cutField), more: Math.max(0, facts.length - ${SHOWN_FIELDS}), hash: hashOf(JSON.stringify(facts)), letters: lettersIn(entries) }
+    },
+    barIsFirst(count, frames) {
+      const bar = found?.post ? barAround(found.pressed) : null
+      return bar !== null && placesOfFields({ frames }, countedFields(count, found.pressed)).some((place) => isBefore(bar, place))
     },
     inner: () => frame,
     wheelField() {
@@ -1011,7 +1148,7 @@ export const PAGE_TOOLS = String.raw`(() => {
       const control = controlOf(pressed)
       const foreign = formOf(control ?? pressed) !== form
       if (isSubmit(control)) return { ...answer(pressing(control)), foreign }
-      return { ...answer({ form, button: control ?? pressed, submitter: null, field: null, sends: false }), foreign }
+      return { ...answer({ form, button: control ?? pressed, submitter: null, field: null, sends: false, pressed }), foreign }
     },
     expect(node, isGuarded) {
       expecting = { form: formOf(node), ...Promise.withResolvers() }
@@ -1020,40 +1157,59 @@ export const PAGE_TOOLS = String.raw`(() => {
     },
     expected: () => expecting.promise,
     unexpect,
-    question() {
+    question(count = null, frames = []) {
       closeQuestion()
       if (!found || !isThere(found)) return null
       remember()
-      const nodes = fieldsOf(found)
+      const one = { ...found, count, frames }
+      const counted = countedFor(one)
+      if (one.post) one.form = formBehind(one.pressed, counted)
       // The form can be in a closed shadow root.
-      nodes.forEach(wasPassword)
-      const facts = describeAll(found)
-      current = { id: ++questions, one: found, shown: everything(found, facts), ...Promise.withResolvers(), went: false, changed: false }
+      fieldsOf(one).forEach(wasPassword)
+      const list = listOf(one)
+      const facts = describeAll(one, list)
+      const shown = everything(one, facts)
+      current = { id: ++questions, one, shown, ...Promise.withResolvers(), went: false, changed: false }
       const secrets = new Set()
       for (const [n, field] of facts.fields.entries()) {
         if (secrets.size > ${MAX_SECRETS}) break
         if (field.value === null || !isSecretInForm({ ...field, name: field.names })) continue
-        const parts = field.type === 'editable' ? textsIn(nodes[n]) : (field.values ?? [])
+        const parts = field.type === 'editable' ? textsIn(list[n].node) : (field.values ?? [])
         for (const text of [field.value, ...parts]) if (text.trim() !== '' && secrets.size <= ${MAX_SECRETS}) secrets.add(start(text, ${SENT_TEXT}))
       }
-      const cut = ({ name, names, value, values, label, files, ...field }) => ({
-        ...field,
-        name: start(name, ${SENT_TEXT}),
-        names: start(names, ${SENT_TEXT}),
-        label: start(label, ${SENT_TEXT}),
-        value: value === null ? null : start(value, ${SENT_TEXT}),
-        length: value === null ? 0 : value.length,
-        ...(values ? { values: values.slice(0, ${SENT_VALUES}).map((one) => start(one, ${SENT_TEXT})) } : {}),
-        ...(files ? { files: files.map(({ name, size }) => ({ name, size })) } : {}),
-      })
-      const { fields, ...rest } = facts
-      const more = Math.max(0, fields.length - ${SHOWN_FIELDS})
-      return { id: current.id, facts: { ...rest, fields: fields.slice(0, ${SHOWN_FIELDS}).map(cut), more, secrets: [...secrets] } }
+      const { fields, pressed, ...rest } = facts
+      const places = shownOf(list)
+      const near = one.post ? nearOf(one, counted) : ''
+      return {
+        id: current.id,
+        hash: hashOf(shown),
+        facts: {
+          ...rest,
+          ...(pressed ? { pressed: { role: start(pressed.role, ${SENT_TEXT}), label: start(pressed.label, ${SENT_TEXT}) } } : {}),
+          ...(near ? { near: start(near, ${SENT_TEXT}) } : {}),
+          fields: places.map((n) => cutField(fields[n])),
+          more: fields.length - places.length,
+          secrets: [...secrets],
+        },
+      }
     },
-    allow(id) {
-      const { one, shown } = questionOf(id) ?? {}
-      if (!one || !isThere(one) || shown !== everything(one) || !isAsHeld(one)) return false
-      allowed = { ...one, sent: sentBy(one) }
+    allow(id, letters = []) {
+      const question = questionOf(id)
+      if (!question || !isAsShown(question) || !isAsHeld(question.one)) return false
+      const { one } = question
+      allowed = { ...one, sent: sentBy(one), letters: new Set([...letters, ...lettersIn(countedFor(one))]), beside: besideForm(one) }
+      return true
+    },
+    confirm(id, press) {
+      const question = questionOf(id)
+      if (!question || !isAsShown(question)) return false
+      noteListed(countedFor(question.one), press)
+      return true
+    },
+    confirmCounted(count, hash, press) {
+      const entries = countedFields(count, null)
+      if (hash === null || hash !== hashOf(JSON.stringify(entries.map(describeCounted)))) return entries.length === 0 && hash === null
+      noteListed(entries, press)
       return true
     },
     passed: (id) => questionOf(id)?.promise ?? false,

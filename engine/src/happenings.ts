@@ -21,6 +21,7 @@ export interface Happened<T> {
 export class Happenings<T> {
   readonly #page: Page
   readonly #isOpening: () => boolean
+  readonly #sent: (request: Request) => void
   #dialogs: Array<{ type: string; message: string }> = []
   #downloads: string[] = []
   #tabs: T[] = []
@@ -29,8 +30,10 @@ export class Happenings<T> {
   #arrived = false
   #navigations = 0
 
-  constructor(page: Page, isOpening: () => boolean) {
+  /** `sent` gets every request. */
+  constructor(page: Page, isOpening: () => boolean, sent: (request: Request) => void = () => {}) {
     this.#page = page
+    this.#sent = sent
     this.#isOpening = isOpening
     page.on('dialog', this.#asked)
     page.on('download', this.#offered)
@@ -98,6 +101,7 @@ export class Happenings<T> {
   }
 
   readonly #requested = (request: Request): void => {
+    this.#sent(request)
     if (request.isNavigationRequest() && isIn(this.#page.mainFrame(), request)) this.#next = request
   }
 

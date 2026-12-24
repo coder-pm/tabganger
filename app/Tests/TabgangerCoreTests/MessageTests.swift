@@ -208,6 +208,19 @@ final class MessageTests: XCTestCase {
                 else { return XCTFail("not the one field") }
                 XCTAssertEqual(list["values"], .array([.string("red"), .string("blue")]))
             },
+            "approval.request.submit-post": {
+                guard case .approvalRequest(let request) = $0 else { return XCTFail("not a request") }
+                XCTAssertEqual(request.kind, .submit)
+                XCTAssertEqual(request.summary["post"], .bool(true))
+                XCTAssertEqual(
+                    request.summary["pressed"], .object(["role": .string("button"), "label": .string("Post")]))
+                XCTAssertEqual(request.summary["near"], .string("Reply to this thread"))
+                guard case .array(let fields) = request.summary["fields"], fields.count == 4,
+                    case .object(let reply) = fields[0], case .object(let draft) = fields[1]
+                else { return XCTFail("not the four fields") }
+                XCTAssertEqual(reply["byAgent"], .bool(true))
+                XCTAssertEqual(draft["gone"], .bool(true))
+            },
             "approval.closed": {
                 guard case .approvalClosed(let closed) = $0 else { return XCTFail("not a closed request") }
                 XCTAssertEqual(closed.requestId, "r_example")

@@ -71,7 +71,7 @@ const field: Check = (value, path) => {
       ...(type === 'checkbox' || type === 'radio' ? { checked: flag } : {}),
       ...(type === 'file' ? { files: list(object({ name: text, size: number })) } : {}),
     },
-    { disabled: oneOf(true), ...(masked === true ? {} : { value: text, ...(type === 'select-multiple' ? { values: list(text) } : {}) }) },
+    { disabled: oneOf(true), byAgent: oneOf(true), gone: oneOf(true), taken: oneOf(true), frame: text, ...(masked === true ? {} : { value: text, ...(type === 'select-multiple' ? { values: list(text) } : {}) }) },
   )(value, path)
 }
 
@@ -94,7 +94,7 @@ const SUMMARIES: Record<string, Check> = {
       submitter: nullable(object({ label: text, name: text, value: text })),
       fields: list(field),
     },
-    { moreFields: number, frame: text, cut: oneOf(true) },
+    { moreFields: number, frame: text, cut: oneOf(true), post: oneOf(true), pressed: object({ role: text, label: text }), near: text },
   ),
 }
 

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { CHALLENGE_PAGES, challengePage } from './challenge-pages.ts'
+import { COMPOSER_PAGES } from './composer-pages.ts'
 import { FORM_PAGES } from './form-pages.ts'
 import { SUBMIT_PAGES } from './submit-pages.ts'
 
@@ -83,7 +84,7 @@ const TALL_EXTRAS: Record<string, string> = {
 
 const ROUTES: Record<string, Handler> = {
   ...Object.fromEntries(
-    Object.entries({ ...FORM_PAGES, ...SUBMIT_PAGES, ...CHALLENGE_PAGES }).map(([path, { title, body }]): [string, Handler] => [
+    Object.entries({ ...FORM_PAGES, ...SUBMIT_PAGES, ...COMPOSER_PAGES, ...CHALLENGE_PAGES }).map(([path, { title, body }]): [string, Handler] => [
       `GET ${path}`,
       (_request, response) => page(response, title, body),
     ]),
@@ -95,6 +96,8 @@ const ROUTES: Record<string, Handler> = {
   },
   // Where a challenge page sends its form.
   'POST /challenge': (_request, response) => page(response, 'Cleared', '<p>Welcome</p>'),
+  // For a script. The page stays.
+  'POST /sent': (_request, response) => response.end(),
   // Shows what arrived.
   'POST /posted': (_request, response) => page(response, 'Posted', '<p>Posted</p>'),
   'POST /uploaded': ({ body }, response) => {

@@ -280,7 +280,8 @@ export class Runner<T> {
         return this.hand.bring(element)
       }
       case 'press':
-        return this.hand.pressKey(parseKey(action.key) ?? '')
+        await this.hand.pressKey(parseKey(action.key) ?? '')
+        return this.#tools.submits.markFocus()
       case 'wait':
         return this.#wait(action)
     }

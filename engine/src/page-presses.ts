@@ -1,0 +1,288 @@
+/** What decides whether a field still counts. The same for a question and for the check after it. */
+export interface CountOptions {
+  /** The number of the last press that the user allowed. Null when there was none. */
+  press: number | null
+  /** The path or the query of the page changed after that press. */
+  hasMoved: boolean
+  /** The page made a request after it that can have sent a text, see `countsAsSent`. */
+  hasSent: boolean
+}
+
+/** The controls that a press is judged by. Every other role says what a part of the page is and not what it does. */
+const CONTROL_ROLES = [
+  'button',
+  'link',
+  'menuitem',
+  'option',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'checkbox',
+  'radio',
+  'switch',
+  'gridcell',
+  'treeitem',
+  'tab',
+  'combobox',
+  'listbox',
+  'textbox',
+  'searchbox',
+  'slider',
+  'spinbutton',
+]
+/** Those that choose or write something and send nothing. */
+const HARMLESS_ROLES = CONTROL_ROLES.slice(3)
+
+/** The inputs that hold no text. */
+const NO_TEXT_INPUTS = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']
+
+/**
+ * A part of `PAGE_TOOLS`, which has the functions that it uses. Finds the fields with a text that a press
+ * could send and tells the presses that can send one from the others. It looks at the structure of the
+ * page and never at the words on a control.
+ */
+export const PAGE_PRESSES = String.raw`
+  const roleOf = (node) => attribute(node, 'role').trim().toLowerCase().split(/\s+/)[0]
+  const isButton = (node) => isA(node, 'button') || (isA(node, 'input') && ['submit', 'image', 'button', 'reset'].includes(node.type))
+  const isWritten = (node) => isA(node, 'textarea') || (isA(node, 'input') && !${JSON.stringify(NO_TEXT_INPUTS)}.includes(node.type)) || isEditableHtml(node)
+  /** The node and what is around it, from the inside out, as the browser draws it. */
+  const chainOf = (node) => {
+    const chain = []
+    for (let one = node; one; one = above(one)) chain.push(one)
+    return chain
+  }
+  const isInside = (part, node) => chainOf(node).includes(part)
+  /** Whether a comes before b in the order in which the browser draws them. No when one is in the other. */
+  const isBefore = (a, b) => {
+    const [one, other] = [chainOf(a).reverse(), chainOf(b).reverse()]
+    const at = one.findIndex((node, n) => node !== other[n])
+    if (at < 1 || at >= other.length) return false
+    const children = drawnIn(one[at - 1])
+    return children.indexOf(one[at]) < children.indexOf(other[at])
+  }
+
+  // Fields with a text. A mark says that the engine wrote into the field. No text is kept.
+
+  /** By field: { taken, press, isEmptied }. The press is the last one whose question listed the field. */
+  const marks = new Map()
+  const markField = (node, taken = false) => void marks.set(node, { taken, press: null, isEmptied: false })
+  /** The field with the focus in this document. Null when that is something else. */
+  const focusedField = () => {
+    const node = focusedNode()
+    if (!node || !isWritten(node)) return null
+    return isA(node, 'input', 'textarea') ? node : outermostEditable(node)
+  }
+  const BLOCKS = ['p', 'div', 'li', 'blockquote', 'pre', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']
+  /** The browser draws nothing of what is hidden or out of the page, so its lines are told by the kinds of its elements. */
+  const undrawnText = (editor) => {
+    const texts = []
+    const visit = (node) => {
+      for (const child of childrenOf(node)) {
+        if (nodeTypeOf(child) === 3) texts.push(child.data)
+        else if (isA(child, 'br')) texts.push('\n')
+        else if (isElement(child)) {
+          visit(child)
+          if (isA(child, ...BLOCKS)) texts.push('\n')
+        }
+      }
+    }
+    visit(editor)
+    return plainText(texts.join('')).trim()
+  }
+  const heldIn = (field) => {
+    if (isA(field, 'input', 'textarea')) return field.value
+    return isHere(field) && isShown(field) ? readEditor(field).text : undrawnText(field)
+  }
+  const isEmptyField = (field) => {
+    if (heldIn(field).trim() !== '') return false
+    if (isA(field, 'input', 'textarea')) return true
+    const isDrawn = isHere(field) && isShown(field)
+    const placeholders = isDrawn ? readEditor(field).placeholders : []
+    return ![...all(field, 'img, picture, video, audio, canvas, svg, object, embed, iframe, [contenteditable="false" i]')].some(
+      (part) => (!isDrawn || isShown(part)) && !placeholders.some((one) => contains(one, part)),
+    )
+  }
+  const searchAround = (node) => chainOf(node).find((one) => isA(one, 'search') || roleOf(one) === 'search') ?? null
+  const isSearch = (field) => (isA(field, 'input') && field.type === 'search') || roleOf(field) === 'searchbox' || searchAround(field) !== null
+  /** A search is only sent from its field and by the buttons of its form or its part. */
+  const searchesWith = (field, pressed) => {
+    if (!pressed) return false
+    if (field === pressed) return true
+    const [form, part] = [formOf(field), searchAround(field)]
+    return (form !== null && formOf(pressed) === form) || (part !== null && isInside(part, pressed))
+  }
+  /** The fields that count, in the order of the page. Those that are gone come last. */
+  const countedFields = ({ press, hasMoved, hasSent }, pressed) => {
+    const trees = allTrees()
+    const isListed = (mark) => press !== null && mark.press === press
+    for (const [node, mark] of marks) if (isListed(mark) && (hasMoved || (hasSent && !isHere(node)))) marks.delete(node)
+    const nodes = new Set([...all(document, 'html, body'), ...trees.flatMap((tree) => [...all(tree, 'input, textarea, [contenteditable]')]), ...marks.keys()])
+    const counted = []
+    for (const node of nodes) {
+      const mark = marks.get(node)
+      if (!mark && !(isA(node, 'textarea') || (!isA(node, 'input') && isEditableRoot(node)))) continue
+      if (!mark && !isShown(node)) continue
+      const isEmpty = isEmptyField(node)
+      const isGone = !isHere(node)
+      const isTaken = Boolean(mark?.taken && isEmpty && !isListed(mark))
+      if (mark && !isGone) mark.isEmptied = isEmpty && !isTaken
+      // One that was empty on the page before it went away held nothing.
+      if (isGone ? mark.isEmptied : isEmpty && !isTaken) continue
+      if (isSearch(node) && !searchesWith(node, pressed)) continue
+      counted.push({ node, byAgent: Boolean(mark), isGone, isTaken })
+    }
+    return [...counted.filter(({ isGone }) => !isGone), ...counted.filter(({ isGone }) => isGone)]
+  }
+  const pressedIn = (one) => one.pressed ?? one.button ?? one.field
+  /** Those that a question lists. None without its count: a form that was held shows only its own. */
+  const countedFor = (one) => (one.count ? countedFields(one.count, pressedIn(one)) : [])
+  const noteListed = (counted, press) => counted.forEach(({ node }) => marks.has(node) && (marks.get(node).press = press))
+  const describeCounted = ({ node, byAgent, isGone, isTaken }) => {
+    const facts = isA(node, 'input', 'textarea')
+      ? describe(node)
+      : describe(node, { name: attribute(node, 'name'), type: 'editable', value: heldIn(node), disabled: matches(node, ':disabled') })
+    return { ...facts, ...(byAgent ? { byAgent } : {}), ...(isGone ? { gone: true } : {}), ...(isTaken ? { taken: true } : {}) }
+  }
+
+  // Presses
+
+  /** The nearest control around the node. A label counts as the one that it is for. */
+  const controlAround = (node) => {
+    for (let one = node; one; one = above(one)) {
+      if (isA(one, 'label') && one.control) return one.control
+      if (isButton(one) || ${JSON.stringify(CONTROL_ROLES)}.includes(roleOf(one))) return one
+      // Also a link in an editable element: a click only puts the cursor there.
+      if (isTyped(one)) return isEditableHtml(one) ? outermostEditable(one) : one
+      if (isA(one, 'a', 'area', 'input', 'textarea', 'select', 'summary')) return one
+    }
+    return null
+  }
+  const has = (node, name, ...values) => values.includes(attribute(node, name).trim().toLowerCase())
+  const opensSomething = (node) =>
+    has(node, 'aria-haspopup', 'true', 'menu', 'listbox', 'tree', 'grid', 'dialog') || has(node, 'aria-expanded', 'true', 'false') || attributeOf(node, 'popovertarget') !== null
+  const leadsAway = (node) => {
+    if (!isA(node, 'a', 'area') || attributeOf(node, 'href') === null || roleOf(node) === 'button') return false
+    const url = URL.parse(node.href)
+    return url !== null && /^https?:$/.test(url.protocol) && [url.origin, url.pathname, url.search].join() !== [location.origin, location.pathname, location.search].join()
+  }
+  /** Whether a press of this control sends nothing, whatever is on the page. */
+  const isHarmless = (control) =>
+    (isA(control, 'input', 'textarea', 'select') && !isButton(control)) ||
+    (isTyped(control) && !isButton(control) && roleOf(control) !== 'button') ||
+    ${JSON.stringify(HARMLESS_ROLES)}.includes(roleOf(control)) ||
+    isA(control, 'summary') ||
+    opensSomething(control) ||
+    leadsAway(control)
+  const barAround = (node) => chainOf(node).find((one) => ['toolbar', 'menubar', 'tablist'].includes(roleOf(one))) ?? null
+  /** With isSent the key goes into a field, where it can always send. */
+  const pressOn = (node, isSent = false) => {
+    const control = controlAround(node)
+    found = { form: null, button: null, submitter: null, field: null, sends: false, post: true, pressed: control ?? node }
+    const isAllowed = Boolean(allowed && same(found, allowed))
+    const bar = barAround(node)
+    const isToggle = control !== null && has(control, 'aria-pressed', 'true', 'false', 'mixed')
+    if (!isAllowed && !isSent && control && (isHarmless(control) || (bar && isToggle))) found = null
+    return { kind: found ? 'press' : 'other', allowed: isAllowed, sends: false, ...(found && bar && !isSent ? { inBar: true } : {}) }
+  }
+
+  // The question about a press
+
+  /** So that two buttons with the same name are not taken for one. */
+  const numbers = new WeakMap()
+  let lastNumber = 0
+  const numberOf = (node) => {
+    if (!numbers.has(node)) numbers.set(node, ++lastNumber)
+    return numbers.get(node)
+  }
+  const labelledBy = (node) =>
+    oneLine(
+      attribute(node, 'aria-labelledby')
+        .split(/\s+/)
+        .flatMap((id) => (id ? [...all(rootOf(node), '#' + CSS.escape(id))].slice(0, 1) : []))
+        .map(textOf)
+        .join(' '),
+    )
+  const describePressed = (node) => {
+    const isField = isWritten(node) || isA(node, 'select')
+    const isControl = controlAround(node) === node
+    const name = isA(node, 'html', 'body') ? '' : isField ? labelOf(node) : isControl ? buttonLabel(node) : textOf(node)
+    const role = roleOf(node) || (isButton(node) ? 'button' : isField ? 'textbox' : isA(node, 'a', 'area') ? 'link' : '')
+    return { role, label: name || labelledBy(node) || hintOf(node)?.text || '' }
+  }
+  const dialogAround = (node) => chainOf(node).find((one) => isA(one, 'dialog') || ['dialog', 'alertdialog'].includes(roleOf(one))) ?? null
+  /** The places where the fields that count are: themselves or the frames that they are in. */
+  const placesOfFields = ({ frames }, counted) => [...counted.filter(({ isGone }) => !isGone).map(({ node }) => node), ...frames.filter(isHere)]
+  const nearOf = (one, counted) => {
+    const dialog = dialogAround(one.pressed)
+    const name = dialog && (labelledBy(dialog) || oneLine(attribute(dialog, 'aria-label')))
+    if (name) return name
+    const [place = one.pressed] = placesOfFields(one, counted)
+    for (let node = place; node; node = hostOf(rootOf(node))) {
+      const headings = [...all(rootOf(node), 'h1, h2, h3, h4, h5, h6, [role="heading" i]')]
+      const nearest = headings.findLast((heading) => (comesBefore(heading, node) & 4) !== 0 && isShown(heading) && textOf(heading) !== '')
+      if (nearest) return textOf(nearest)
+    }
+    return ''
+  }
+  const isFilled = (node) => {
+    if (isA(node, 'input') && ['checkbox', 'radio'].includes(node.type)) return node.checked
+    if (isA(node, 'input', 'select')) return node.value !== ''
+    return !isEmptyField(node)
+  }
+  /** The other fields with something in them in the same dialog, form or nearest part as the pressed control. */
+  const fieldsBeside = (one, counted) => {
+    const around = new Set(placesOfFields(one, counted).flatMap(chainOf))
+    const part = dialogAround(one.pressed) ?? formOf(one.pressed) ?? chainOf(one.pressed).find((node) => around.has(node))
+    if (!part) return []
+    const nodes = allTrees().flatMap((tree) => [...all(tree, 'input, textarea, select, [contenteditable]')])
+    return nodes.filter((node) => (isA(node, 'input', 'textarea', 'select') ? isField(node) : isEditableRoot(node)) && isInside(part, node) && isFilled(node))
+  }
+  /** The form of the pressed control or of a field that counts. One that only closes its dialog sends nothing. */
+  const formBehind = (pressed, counted) => {
+    const forms = [pressed, ...counted.filter(({ isGone }) => !isGone).map(({ node }) => node)].map(formOf)
+    return forms.find((form) => form && isHere(form) && formMethodOf(form).toUpperCase() !== 'DIALOG') ?? null
+  }
+  /** What a question lists: { node, entry }. The entry is there for a field that counts. */
+  const listOf = (one) => {
+    const counted = countedFor(one)
+    const entries = new Map(counted.map((entry) => [entry.node, entry]))
+    const own = fieldsOf(one)
+    const beside = one.post ? fieldsBeside(one, counted) : []
+    return [...new Set([...own, ...entries.keys(), ...beside])].map((node) => ({ node, entry: entries.get(node) }))
+  }
+  const describeListed = ({ node, entry }) => (entry ? describeCounted(entry) : describe(node))
+  /** The fields that count and are not sent with the form. */
+  const besideForm = (one) => {
+    const own = new Set(fieldsOf(one))
+    return JSON.stringify(countedFor(one).filter(({ node }) => !own.has(node)).map((entry) => [entry.isGone, entry.isTaken, heldIn(entry.node)]))
+  }
+
+  /** A number for a text, so that nothing has to keep the text. */
+  const hashOf = (text) => {
+    let [a, b] = [0xdeadbeef, 0x41c6ce57]
+    for (let n = 0; n < text.length; n++) {
+      const code = text.charCodeAt(n)
+      a = Math.imul(a ^ code, 2654435761)
+      b = Math.imul(b ^ code, 1597334677)
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+    return 4294967296 * (2097151 & b) + (a >>> 0)
+  }
+  /** What two texts are compared by. One without letters and digits, such as an emoji, counts whole except for its spaces. */
+  const lettersOf = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '') || text.replace(/[\s\u200b\u2060]+/g, '')
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+  /** The character of a number or of a name that editors write. Another one gives nothing. */
+  const entityOf = (name) => {
+    if (!name.startsWith('#')) return ENTITIES[name.toLowerCase()] ?? ''
+    const code = Number(name.slice(1).replace(/^x/i, '0x'))
+    return code <= 0x10ffff ? String.fromCodePoint(code) : ''
+  }
+  const lettersIn = (counted) =>
+    counted.map(({ node }) => lettersOf(heldIn(node))).filter((letters) => letters !== '').map(hashOf)
+  /** Whether a field of the form has only taken the text of a field that the question showed, with tags or without. */
+  const isCopy = (before, now, letters) => {
+    if (typeof now.value !== 'string' || JSON.stringify({ ...before, value: '' }) !== JSON.stringify({ ...now, value: '' })) return false
+    const bare = now.value.replace(/<[^<>]*>/g, '').replace(/&(#\d+|#x[\da-f]+|\w+);/gi, (_entity, name) => entityOf(name))
+    return [now.value, bare, bare.replace(/\[[^[\]]*\]/g, '')].some((text) => letters.has(hashOf(lettersOf(text))))
+  }
+`

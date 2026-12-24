@@ -31,6 +31,7 @@ test('the question shows what is sent and the site gets it once after Allow', as
         { name: 'title', label: 'Title', type: 'text', value: 'Hello', length: 5, masked: false, hidden: false },
         { name: 'ticket', label: '', type: 'hidden', value: 'h1', length: 2, masked: false, hidden: true },
         { name: 'agree', label: 'Agree', type: 'checkbox', value: 'yes', length: 3, masked: false, hidden: false, checked: false },
+        { name: 'chat', label: 'Chat', type: 'textarea', value: 'hi', length: 2, masked: false, hidden: false },
       ],
     },
   })

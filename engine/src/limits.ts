@@ -8,6 +8,8 @@ export interface Limits {
   idleTabMs: number
   /** How long a question to the user stays open. */
   approvalMs: number
+  /** How long the engine does not ask again about a press that the user did not allow. */
+  denialMs: number
   /** The deadline of a navigation when the call names none. */
   navigationMs: number
   /** The deadline of a capture when the call names none. */
@@ -75,6 +77,7 @@ export const DEFAULT_LIMITS: Limits = {
   tabsPerProfile: 20,
   idleTabMs: 30 * 60_000,
   approvalMs: 120_000,
+  denialMs: 60_000,
   navigationMs: 30_000,
   captureMs: 60_000,
   actionMs: 60_000,

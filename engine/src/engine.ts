@@ -128,8 +128,10 @@ export class Engine implements ApiHost {
       timeoutMs: this.limits.approvalMs,
       send: options.send,
       changed: () => this.sendState(),
-      note: (action, { kind, profileId }, { tabId, pageUrl }) =>
-        this.#note({ profileId, action, url: pageUrl === undefined ? undefined : loggedAddress(pageUrl), tabId, outcome: 'ok', kind }),
+      note: (action, { kind, profileId, summary }, { tabId, pageUrl }) => {
+        const shown = kind === 'submit' && summary.post === true ? 'post' : kind
+        this.#note({ profileId, action, url: pageUrl === undefined ? undefined : loggedAddress(pageUrl), tabId, outcome: 'ok', kind: shown })
+      },
     })
     this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port })
   }

@@ -500,6 +500,7 @@ The user is asked before:
 - Enter in a text field, a `select`, a `textarea` or an editable element, also when there is no form, because many pages send a search or a message that way
 - Enter or Space on a button that sends a form
 - `POST /tabs/{id}/form` with `submit`
+- a click, Enter or Space on something else while a text is on the page that a script could send, see [A press that sends no form](#a-press-that-sends-no-form)
 - other submits that a script of the page starts while a call runs or in the half second after its last input, for example when a `select` changes. The engine stops the form and asks. If the user allows it, the form goes out. This also covers tabs that the call has opened. [What is not caught](#what-is-not-caught) has the exceptions.
 
 A form that only closes a dialog of the page sends nothing and needs no answer. With the setting off, forms are sent without a question. Uploads always ask.
@@ -513,13 +514,15 @@ Of a file it shows the name and the size. It shows up to 500 fields and says how
 - If the secret fields of the form have more than 500 different values, all fields are shown as masked and the names and labels are left out. Of the address the form goes to only the start up to the host stays.
 - The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown. The value of a secret field is taken out of every address.
 
+If other fields of the page hold a [text that counts](#a-press-that-sends-no-form), such as an editor beside the form, they are in the question too.
+
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
 
 The call waits for the answer. That time does not count towards `timeoutMs`.
 
 - If the user says no, the call gets 403 `approval_denied`.
 - If there is no answer in 120 seconds, the call gets 408 `approval_timeout`.
-- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends.
+- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. Only letters and digits are compared then. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
 
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
@@ -529,15 +532,61 @@ Another form of the same call can have been sent before an error. Then the error
 
 A page can send the form by itself after the user has allowed it, for example when the mouse comes over the button. Then the engine does not press the button and `submitted` is `true`.
 
+The engine looks at the page once more right before the button or the key goes down, after the mouse has arrived. If anything that the question showed is another one by then, for example because the page reacts to the mouse, the call gets `approval_stale` too.
+
 An answer is good for one submit. If the page changes a value while the button is pressed or sends the form again, the user is asked again.
 
 If a call ends with an error or its client disconnects, the engine still stops the forms that the page sends in the next half second after the last input. They are dropped and nobody is asked. The next call on the tab waits until that time is over.
+
+### A press that sends no form
+
+Many sites send a post, a comment or a message with a script and without a form. The engine can't see what a button does. So it asks before a press while a text is on the page that the press could send. No word on a button plays a part, only how the page is built.
+
+These fields count, in all frames of the tab and in open shadow roots:
+
+- a `textarea` or an editable element that can be seen and is not empty, whoever wrote the text. An editable element with only a picture in it is not empty.
+- a field that the engine typed into, also an `input` with one line, as long as it is not empty. If the page takes the field away, it still counts with the text that it held. If the page takes the text while the engine types, the field counts too.
+- a search field counts only for Enter in it and for the buttons in the same form or in the same part with the role `search`.
+
+A field that the engine typed into stops counting when it is empty or when its page is gone. It also stops after a press that the user allowed, once the path or the query of the address changed or once the page removed the field and made a request that counts as sent. Such a request is not GET, is no beacon (`navigator.sendBeacon` or the `ping` attribute of a link) and goes to the host of the page or to a host below it. A `www.` at the start of the page's host plays no part.
+
+While a field counts, the user is asked before every click and before Enter or Space on something that is not a field. These never ask:
+
+- a field, a check box, a radio button, a `select` and a label of one of them
+- an element with one of the roles `option`, `menuitemcheckbox`, `menuitemradio`, `checkbox`, `radio`, `switch`, `gridcell`, `treeitem`, `tab`, `combobox`, `listbox`, `textbox`, `searchbox`, `slider` and `spinbutton`
+- a `summary`
+- everything in a `toolbar`, a `menubar` or a `tablist` that comes before a field that counts. In one that comes after all of them only a control with `aria-pressed`, `aria-haspopup` or `aria-expanded` does not ask.
+- a control with `aria-haspopup`, `aria-expanded` or `popovertarget`
+- a link to another path or query on the web, unless it has the role `button`
+
+So a button such as "Cancel", "Close" or "Bold" asks as well when the page does not say what it is.
+
+The question has the kind `submit` and `post` is `true` in its summary. Besides the fields it shows
+
+- `pressed`: the role and the name of what is pressed. Without a name it is a hint such as a test id. The role is empty when the element has none.
+- `near`: the name of the dialog around it, else the nearest heading before the first field that counts
+- `target`: the address of the page. If the pressed control or a field that counts belongs to a form, it is the address of the form. The question then also has the `method` and the hidden fields of the form. When a script then sends that form with the same data, there is no second question.
+
+The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text and `frame` when it is in another frame. The values of the secret fields of all frames are taken out of every question.
+
+After the user says no, the same press with the same fields in that tab gets 403 `approval_denied` for 60 seconds without a new question.
 
 ### What is not caught
 
 Some ways to send data can't be told from other things a page does all the time. Others are over before the engine can act. The user is not asked when
 
-- a script of the page sends data without a form. Many single-page apps work like that.
+- a script of the page sends data without a form and the press is not one that asks. A click on a button of a page without a text is an example.
+- a script sends a text when its field loses the focus or at a click into another field
+- a page saves a draft by itself while the engine types
+- a page publishes in two steps, removes the field after the first one and already sends a request to its own site there, for example to save a draft. The text counts as sent then and the second step is not asked about.
+- a page takes a single key as a shortcut that sends
+- a text is written in one tab and sent from another
+- a control sends although the page marks it as one that opens something
+- a script takes over a link to another path or query and sends
+- a script changes the text between the press and its own handler
+- the text is in a closed shadow root
+- the button that sends is in a `toolbar`, a `menubar` or a `tablist` and another text comes after it on the page
+- an editable element sends at every Enter, also with Shift. The first line of a text with a line break goes out then.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a page sends its own form while it loads. This is also true for a page or a tab that a click has opened and for a new frame.
@@ -719,7 +768,7 @@ The answer to a question is one line with the `requestId` from the request:
 {"type":"approval.resolve","id":"1","requestId":"<requestId of the question>","allow":true}
 ```
 
-For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload or a form can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does every call on a tab with an open question, except the one that closes it. This also covers a tab that a call has opened when the question is about its page. Wait for the answer to the first one.
+For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload, a form or a press can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does every call on a tab with an open question, except the one that closes it. This also covers a tab that a call has opened when the question is about its page. Wait for the answer to the first one.
 
 A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
@@ -764,7 +813,7 @@ Every error has this shape:
 | 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked, or a form was gone before that |
 | 409 | `approval_pending` | the user is already being asked about this profile, this tab or its page |
 | 409 | `page_changed` | the tab went to another page during a capture or while text was typed |
-| 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate` |
+| 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate`. Also when the page did not say before a press which texts it has. Nothing was pressed then. Read the content and try again |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
 | 429 | `too_many_tabs` | the profile has 20 tabs open |
@@ -802,7 +851,7 @@ These are the actions:
 | `tab.open`, `navigate`, `content`, `capture`, `tab.close` | the calls on a tab. A `tab.close` that no call asked for has a `reason`, see below. |
 | `action.click` and so on, one for each type | each action of a list, up to the one that failed |
 | `form.fill`, `form.submit` | the fields were filled in, the form was sent |
-| `approval.asked`, `approval.allowed`, `approval.denied` | a question to the user and the answer. `kind` is `submit`, `upload`, `profile.rename` or `profile.delete`. |
+| `approval.asked`, `approval.allowed`, `approval.denied` | a question to the user and the answer. `kind` is `submit`, `post`, `upload`, `profile.rename` or `profile.delete`. `post` is a [press that sends no form](#a-press-that-sends-no-form). |
 | `challenge.seen`, `challenge.cleared` | a challenge came and went. `challenge` has its kind. |
 | `profile.create`, `profile.rename`, `profile.delete` | the calls for profiles. A profile that could not be created has no line, because it has no id. |
 | `browser.open` | the user opened the browser of a profile |

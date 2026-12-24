@@ -6,6 +6,7 @@ import { Job } from '../../src/jobs.ts'
 import type { Limits } from '../../src/limits.ts'
 import { callPage, install } from '../../src/page-call.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
+import { Presses } from '../../src/presses.ts'
 import { Submits } from '../../src/submits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -97,6 +98,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
     step: (work) => work(),
     job,
     submitMs: 50,
+    presses: new Presses(0),
     ask: (_summary, _url, _page, signal) => {
       asked++
       return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)))

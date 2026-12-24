@@ -12,7 +12,7 @@ test('every type of action does its work', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/form')
   const [name, agree] = [await acting.ref('textbox', 'Name'), await acting.ref('checkbox', 'Agree')]
-  const { results, url, title } = await acting.act([
+  const call = acting.act([
     { type: 'type', ref: name, text: 'Ada Lövelace \u{1f600}' },
     { type: 'click', ref: agree },
     { type: 'click', selector: '#blue' },
@@ -25,6 +25,10 @@ test('every type of action does its work', async (t) => {
     { type: 'wait', selector: '#soon', state: 'hidden' },
     { type: 'click', selector: '#wrapped' },
   ])
+  // Only about the link to a place of the page, because the name is there by then.
+  await acting.answer(await acting.question(), true)
+  const { results, url, title } = await call
+  assert.equal(acting.questions.length, 1)
   assert.deepEqual(results.map((result) => Object.keys(result)), results.map(() => ['type']))
   assert.equal(results.map(({ type }) => type).join(), 'type,click,click,select,click,press,wait,wait,wait,wait,click')
   assert.deepEqual([url, title], [`${acting.site.url}/form#wrapped-link`, 'Form'])
@@ -357,7 +361,10 @@ test('nothing a call carries and nothing of the page is in the log', async (t) =
     [400, 'bad_request', { type: 'click', selector: '#covered', 'secret-marker': 1 }],
     [400, 'bad_request', { type: 'click', selector: '#covered' }],
   ] as const) {
-    const { message } = await acting.fails(status, code, [action])
+    const failure = acting.fails(status, code, [action])
+    // The last one finds the button, so the user is asked about the text first.
+    if (action.type === 'click' && action.selector === '#covered' && !('secret-marker' in action)) await acting.answer(await acting.question(), true)
+    const { message } = await failure
     assert.ok(!message.includes('secret-marker'), message)
   }
   assert.match(log(), /route=\/v1\/tabs\/:id\/actions status=200/)

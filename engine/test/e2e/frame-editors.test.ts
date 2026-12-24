@@ -160,17 +160,18 @@ test('the body of a frame is masked as every editable element', async (t) => {
   }
 })
 
-test('a form that takes the text of a frame when it is submitted is not sent with a text that the question did not show', async (t) => {
+test('a form that takes the text of a frame when it is submitted is asked about once with that text', async (t) => {
   const acting = await startActing(t)
   await acting.open('/frame-editors/form')
   const [editor] = (await read(acting, 1)).editors
   await acting.act([{ type: 'type', ref: editor?.ref, text: 'Hello\nthere' }])
   const press = { type: 'click', ref: await acting.ref('button', 'Post reply') }
-  const refused = acting.fails(409, 'approval_stale', [press])
+  const call = acting.act([press])
   const question = await acting.question()
   const fields = question.summary.fields as SummaryField[]
-  assert.deepEqual(fields.map(({ name, value }) => [name, value]), [['message', '']])
+  assert.deepEqual(fields.map(({ name, value, byAgent }) => [name, value, byAgent]), [['message', '', undefined], ['', 'Hello\nthere', true]])
   await acting.answer(question, true)
-  await refused
-  assert.deepEqual(acting.site.posts, [])
+  assert.equal((await call).results[0]?.submitted, true)
+  assert.deepEqual(acting.site.posts.map(({ body }) => new URLSearchParams(body).get('message')?.replaceAll('\r', '')), ['Hello\nthere'])
+  assert.equal(acting.questions.length, 1)
 })

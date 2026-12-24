@@ -1,6 +1,6 @@
 import type { Frame, Page } from 'patchright'
 import { askPage } from './ask-page.ts'
-import { serviceAround } from './challenge.ts'
+import { isServiceFrame, serviceAround } from './challenge.ts'
 import { cut } from './cut.ts'
 import { settled } from './frame-moves.ts'
 import { FrameWaits } from './frame-waits.ts'
@@ -44,7 +44,7 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     // Before the snapshot: if another page comes in between, the refs belong to none.
     const documentId = await step(() => documentOf(page))
     // The browser library asks every frame by itself for the snapshot.
-    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame)))))
+    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame, isServiceFrame)))))
     const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
     // Longer than what is shown, so that a secret at the end is there as a whole.
     const spare = secretTexts([...before.values()].flat()).reduce((most, { length }) => Math.max(most, length), 0)

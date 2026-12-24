@@ -60,7 +60,9 @@ test('a selector that tests a value is refused on a page with a secret field', a
   }
   assert.match((await acting.formFails(400, 'bad_request', { fields: [{ selector, value: 'x' }] })).message, /secret field/)
   assert.match((await acting.formFails(400, 'bad_request', { fields: [{ selector: '[name=q]', value: 'x' }], submit: { selector } })).message, /secret field/)
-  await acting.act([{ type: 'type', selector: 'input[name=q]', text: 'words' }, { type: 'click', selector: '#b' }])
+  const call = acting.act([{ type: 'type', selector: 'input[name=q]', text: 'words' }, { type: 'click', selector: '#b' }])
+  await acting.answer(await acting.question(), true)
+  await call
   assert.equal(await page.inputValue('[name=q]'), 'words')
 })
 

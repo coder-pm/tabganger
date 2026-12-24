@@ -1,0 +1,23 @@
+{
+  "type": "approval.request",
+  "requestId": "r_example",
+  "kind": "submit",
+  "profileId": "p_k3v5x2m4q7ab",
+  "profileName": "work",
+  "url": "https://example.com/threads/7",
+  "expiresAt": "2026-12-23T21:01:00.000Z",
+  "summary": {
+    "target": "https://example.com/threads/7",
+    "method": null,
+    "submitter": null,
+    "fields": [
+      { "name": "", "label": "Reply", "type": "editable", "value": "Hello", "length": 5, "masked": false, "hidden": false, "byAgent": true },
+      { "name": "draft", "label": "Draft", "type": "textarea", "value": "First part", "length": 10, "masked": false, "hidden": true, "byAgent": true, "gone": true },
+      { "name": "keys", "label": "", "type": "textarea", "length": 0, "masked": false, "hidden": false, "byAgent": true, "taken": true },
+      { "name": "", "label": "Signature", "type": "editable", "value": "Bye", "length": 3, "masked": false, "hidden": false, "frame": "https://example.com/editor" }
+    ],
+    "post": true,
+    "pressed": { "role": "button", "label": "Post" },
+    "near": "Reply to this thread"
+  }
+}

@@ -150,7 +150,9 @@ export class Hand {
       if (!last) continue
       if (asked && !last.allowed) throw this.#submits.stale()
       // A button can become one that sends the form when the mouse is over it. The next try asks.
-      if (!this.#mustAsk(last)) return this.#pressButton(spot)
+      if (this.#mustAsk(last)) continue
+      if (last.allowed) await this.#submits.confirm(last)
+      return this.#pressButton(spot)
     }
     throw notReady('stable')
   }
@@ -184,7 +186,7 @@ export class Hand {
   }
 
   #mustAsk({ kind, allowed }: Hit): boolean {
-    return this.#submits.asks && kind === 'submit' && !allowed
+    return this.#submits.asks && (kind === 'submit' || kind === 'press') && !allowed
   }
 
   /** Every key comes through here under its one name, as `parseKey` returns it. */
@@ -196,7 +198,9 @@ export class Hand {
       if (canSend && this.#mustAsk(hit)) {
         if (await this.#approveKey(hit)) return (await this.#submits.hasPassed()) ? undefined : this.pressKey(key, holdMs)
         try {
-          if (!(await this.#submits.focused(key)).allowed) throw this.#submits.stale()
+          const last = await this.#submits.focused(key)
+          if (!last.allowed) throw this.#submits.stale()
+          await this.#submits.confirm(last)
         } catch (error) {
           // As for a click.
           if (await this.#submits.hasPassed()) return

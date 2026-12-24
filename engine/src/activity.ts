@@ -50,8 +50,8 @@ export interface ActivityEntry {
   tabId?: string | undefined
   /** `ok` or the error code of the API. */
   outcome: string
-  /** For approvals. */
-  kind?: ApprovalRequest['kind']
+  /** For approvals. `post` is a question of the kind `submit` about a press that sends no form by itself. */
+  kind?: ApprovalRequest['kind'] | 'post'
   challenge?: ChallengeKind
   reason?: CloseReason
 }

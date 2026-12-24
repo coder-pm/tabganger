@@ -66,6 +66,14 @@ export class Acting {
     return this.page
   }
 
+  /** Opens a page and closes the one before. For tests with so many pages that they would slow the browser down. */
+  async openNext(path: string): Promise<Page> {
+    const before = this.tabId
+    const page = await this.open(path)
+    if (before) assert.equal((await this.agent.call('DELETE', `/tabs/${before}`)).status, 204)
+    return page
+  }
+
   async content(): Promise<PageContent> {
     const answer = await this.agent.call('GET', `/tabs/${this.tabId}/content`)
     assert.equal(answer.status, 200, JSON.stringify(answer.body))

@@ -29,6 +29,7 @@ import { Job, JobQueue, Line, unlessAborted } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { Pointer } from './pointer.ts'
+import { countsAsSent, Presses } from './presses.ts'
 import type { AttentionEntry } from './protocol.ts'
 import { restore } from './restore.ts'
 import type { SubmitSummary } from './submit-summary.ts'
@@ -142,6 +143,8 @@ interface Tab {
   errorPages: number
   /** The refs of the last content that was read. */
   given: GivenRefs
+  /** What the user has answered about presses here. */
+  readonly presses: Presses
 }
 
 interface Options {
@@ -390,7 +393,9 @@ export class Tabs {
       const patience = { leftMs: challengeMs }
       // Two guards would each stop what the other lets through.
       await tab.submits?.letGo(page)
-      const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page))
+      const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page), (request) => {
+        if (countsAsSent(page.url(), request.url(), request.method(), request.resourceType())) tab.presses.noteSent()
+      })
       tab.happenings = happenings
       // With a listener no window of the system opens. The page gets no file.
       page.on('filechooser', leaveEmpty)
@@ -412,6 +417,7 @@ export class Tabs {
             step,
             job,
             submitMs: this.#limits.submitMs,
+            presses: tab.presses,
             ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
             waitMs: () => this.#limits.approvalMs + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
@@ -698,6 +704,7 @@ export class Tabs {
       errorPages: 0,
       uploads: [],
       given: { refs: new Set(), documentId: null },
+      presses: new Presses(this.#limits.denialMs),
     }
     this.#tabs.set(tab.id, tab)
     watchMoves(page)

@@ -205,7 +205,7 @@ async function frameFacts(frame: Frame): Promise<FrameFacts | null> {
 /** A frame that does not answer counts as one that is not in use. */
 async function isInUse(holder: Frame): Promise<boolean> {
   let isIt = false
-  const asking = settled(holder)
+  const asking = settled(holder, isServiceFrame)
     .then(() => holder.evaluate<boolean>(IS_IN_USE))
     .then((answer) => {
       isIt = answer

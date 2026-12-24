@@ -145,6 +145,7 @@ test('the limits are the ones in the documentation', () => {
       tabsPerProfile: number(/(?:holds|has) (\d+) tabs/g),
       idleTabMs: number(/closes after (\d+) minutes without a call/g) * 60_000,
       approvalMs: number(/(?:answer after|answer in) (\d+) seconds/g) * 1_000,
+      denialMs: number(/`approval_denied` for (\d+) seconds/g) * 1_000,
       navigationMs: number(/from 1 to 300000\. The default is (\d+)\.\n/g),
       captureMs: number(/from 1 to 300000\. The default is (\d+)\. It covers/g),
       actionMs: number(/a list of actions has (\d+) seconds/g) * 1_000,

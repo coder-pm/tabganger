@@ -89,3 +89,26 @@ test('every text has a limit', async () => {
   assert.deepEqual([target.length, frame.length], [10_000, 2_000])
   assert.deepEqual([fields[0]?.name.length, fields[0]?.label.length, fields[0]?.type.length, fields[0]?.value?.length], [200, 200, 200, 10_000])
 })
+
+test('what a press shows is masked and cut like the rest', async () => {
+  const secret = 'Zq9-marker'
+  const long = 'x'.repeat(300)
+  const { summary } = await submitSummary(
+    facts(
+      [
+        field({ value: `It is ${secret}`, byAgent: true, gone: true }),
+        field({ value: 'left', taken: true }),
+        field({ value: 'framed', frame: `https://example.com/${secret}/editor?q=1` }),
+      ],
+      { target: null, method: null, post: true, pressed: { role: `button ${secret}`, label: `Send ${secret} ${long}` }, near: `For ${secret} ${long}`, secrets: [secret] },
+    ),
+    PAGE,
+    PAGE,
+  )
+  assert.ok(!JSON.stringify(summary).includes('Zq9'), JSON.stringify(summary))
+  assert.deepEqual([summary.post, summary.target, summary.pressed?.role, summary.pressed?.label.length, summary.near?.length], [true, PAGE, 'button', 200, 200])
+  const [first, second, third] = summary.fields
+  assert.deepEqual([first?.value, first?.byAgent, first?.gone], ['It is ', true, true])
+  assert.deepEqual([second?.taken, second && 'value' in second], [true, false])
+  assert.equal(third?.frame, 'https://example.com//editor')
+})

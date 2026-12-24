@@ -101,6 +101,10 @@ test('the user is asked before a click or a key that sends', async (t) => {
 test('nobody is asked about what sends nothing', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/submit')
+  // With a text on the page a script could send it, so these presses would ask.
+  await page.fill('#chat', '')
+  await page.focus('#plain')
+  await acting.act([press('Enter'), press('Space')])
   await acting.act([
     click('#link'),
     click('#plain'),
@@ -111,8 +115,6 @@ test('nobody is asked about what sends nothing', async (t) => {
     { type: 'type', selector: '#chat', text: 'one\ntwo' },
     press('a'),
   ])
-  await page.focus('#plain')
-  await acting.act([press('Enter'), press('Space')])
   assert.equal(await page.inputValue('#title'), 'two words')
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
 })
@@ -120,6 +122,8 @@ test('nobody is asked about what sends nothing', async (t) => {
 test('a form that closes its dialog passes without a question and without a post', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/submit')
+  // With a text on the page the user is asked, because a script could send it when the dialog closes.
+  await page.fill('#chat', '')
   const isOpen = (): Promise<boolean> => page.evaluate<boolean>(`document.getElementById('dialog').open`)
   for (const [selector, action] of [['#answer', press('Enter')], ['#answer', click('#close')]] as const) {
     await page.evaluate(`document.getElementById('dialog').showModal()`)
