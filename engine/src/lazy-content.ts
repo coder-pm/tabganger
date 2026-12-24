@@ -2,10 +2,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Page, Request } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
+import type { Box } from './human.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import type { Pointer } from './pointer.ts'
 import { restore } from './restore.ts'
+import { wheelField } from './wheel-field.ts'
 
 const POLL_MS = 50
 /** How long a turn of the wheel may take to move the page. */
@@ -44,8 +46,8 @@ const IMAGES_DONE = `[...document.images].every((image) => image.complete || ima
 
 /** Lives in the page while it is scrolled, apart from the scripts of the page. */
 interface Scroller {
-  /** A point in the window where the wheel turns the page and not a box in it. */
-  point(): { x: number; y: number } | null
+  /** A point in the window where the wheel turns the page and not a box in it. Never over the field. */
+  point(field: Box | null): { x: number; y: number } | null
   scrollBy(distance: number): void
   /** Scrolls the page to the place and every box that got the wheel to where it was. */
   putBack(place: Place): void
@@ -87,10 +89,11 @@ const SCROLLER = `(() => {
   // Not passive, so that it runs before the box moves.
   addEventListener('wheel', note, { capture: true, passive: false })
   return {
-    point: () => {
+    point: (field) => {
+      const isOver = (x, y) => field && x > field.left - 1 && x < field.right + 1 && y > field.top - 1 && y < field.bottom + 1
       for (const down of parts) for (const right of parts) {
         const [x, y] = [Math.floor(root.clientWidth * right), Math.floor(innerHeight * down)]
-        if (turnsPage(x, y)) return { x, y }
+        if (!isOver(x, y) && turnsPage(x, y)) return { x, y }
       }
       return null
     },
@@ -140,7 +143,9 @@ export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limi
         const distance = Math.ceil(Math.max(size.windowHeight, wanted / steps))
         steps--
         const before = size.top
-        const point = wheel ? await step(() => page.evaluate((scroller) => scroller.point(), scroller)) : null
+        // The wheel would change a number or a date with the focus that is under the mouse.
+        const field = wheel ? await wheelField(page, step) : null
+        const point = wheel ? await step(() => page.evaluate(([scroller, field]) => scroller.point(field), [scroller, field] as const)) : null
         if (point) {
           pointed = true
           await step(() => pointer.move(point))

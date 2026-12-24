@@ -1,0 +1,17 @@
+{
+  "type": "approval.request",
+  "requestId": "r_example",
+  "kind": "submit",
+  "profileId": "p_k3v5x2m4q7ab",
+  "profileName": "work",
+  "url": "https://example.com/search",
+  "expiresAt": "2026-12-23T21:01:00.000Z",
+  "summary": {
+    "target": "https://example.com/results",
+    "method": "GET",
+    "submitter": null,
+    "fields": [
+      { "name": "colours", "label": "Colours", "type": "select-multiple", "value": "red, blue", "values": ["red", "blue"], "length": 9, "masked": false, "hidden": false }
+    ]
+  }
+}

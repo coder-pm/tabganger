@@ -7,6 +7,7 @@ import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 const click = (selector: string): object => ({ type: 'click', selector })
 const fieldsOf = ({ summary }: ApprovalRequest): SummaryField[] => summary.fields as SummaryField[]
@@ -205,4 +206,32 @@ test('nothing about a form is in the log', async (t) => {
   await acting.formFails(404, 'element_not_found', { fields: [{ selector: '#log-marker', value: 'log-marker' }] })
   assert.match(log(), /route=\/v1\/tabs\/:id\/actions status=200/)
   assert.ok(!log().includes('log-marker'), log())
+})
+
+test('the question has the value of a secret field nowhere', async (t) => {
+  const acting = await startActing(t)
+  const secret = 'Zq9-mark+er(1)'
+  const page = await acting.open(
+    given(`<form method="post" action="/posted?again=${encodeURIComponent(secret)}">
+      <label for="login">Password ${secret}</label><input id="login" type="password" name="login" value="${secret}">
+      <input type="hidden" name="password" value="hidden-marker"><input name="copy" value="${secret}"><input name="note" aria-label="Not ${secret}" value="note">
+      <button id="show" type="button" onclick="document.getElementById('login').type = 'text'">Show</button>
+      <button id="send" name="b" value="v ${secret}">Send ${secret}</button></form>`),
+  )
+  await acting.act([{ type: 'click', selector: '#show' }])
+  assert.equal(await page.getAttribute('#login', 'type'), 'text')
+  const call = acting.act([click('#send')])
+  const question = await acting.question()
+  await acting.answer(question, true)
+  await call
+  const summary = JSON.stringify(question.summary)
+  for (const trace of ['Zq9', 'mark', 'hidden-marker']) assert.ok(!summary.includes(trace), summary)
+  assert.deepEqual(fieldsOf(question).map(({ name, label, masked, length }) => [name, label, masked, length]), [
+    ['login', 'Password', true, 14],
+    ['password', '', true, 13],
+    ['copy', '', true, 14],
+    ['note', 'Not', false, 4],
+  ])
+  // The site gets everything.
+  assert.equal(new URLSearchParams(acting.site.posts[0]?.body).get('login'), secret)
 })

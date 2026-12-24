@@ -1,3 +1,6 @@
+import type { Field } from './secrets.ts'
+import { VALUE_ROLES } from './secrets.ts'
+
 /** One field as the page has it. Texts are cut a little after what is shown of them. */
 export interface FieldFacts {
   name: string
@@ -5,6 +8,8 @@ export interface FieldFacts {
   label: string
   type: string
   autocomplete: string
+  wasPassword: boolean
+  isDotted: boolean
   /** Null when the page keeps the value of its own kind of field to itself. */
   value: string | null
   /** The length before the cut. */
@@ -54,6 +59,12 @@ export interface WheelField {
 /** The functions that `PAGE_TOOLS` puts into a frame. */
 export interface PageTools {
   address(): string
+  /** Every element that can show a value, also in open shadow roots. Remembers the password fields. */
+  fields(): Field[]
+  /** Remembers the password fields that are there now. */
+  remember(): void
+  /** Whether an upload can go into this element, which must still be in this document. */
+  takesFile(node: unknown): boolean
   at(x: number, y: number): Found
   focused(key: string): Found
   inner(): unknown
@@ -96,8 +107,12 @@ export interface PageTools {
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
 export const TOOLS_KEY = 'tabganger'
 
-const SHOWN_VALUE = 10_000
-const SHOWN_LABEL = 200
+/**
+ * Texts go out longer than they are shown. The values of secret fields are taken out of them before the
+ * final cut, so that no half of one is left at the end.
+ */
+const SENT_TEXT = 20_000
+const SENT_VALUES = 10_000
 const SHOWN_FIELDS = 500
 /** How long the guard still holds after the page began to leave and nobody could reach it any more. */
 const LEAVING_MS = 10_000
@@ -187,6 +202,53 @@ export const PAGE_TOOLS = String.raw`(() => {
   /** The first in the order of the page, also when it is disabled. Enter then does nothing. */
   const firstSubmit = (form) => [...rootOf(form).querySelectorAll('button, input')].find((one) => isSubmit(one) && one.form === form) ?? null
 
+  // Secret fields
+
+  /** What was a password field once stays one, also after a button of the page has made its text visible. */
+  const passwords = new WeakSet()
+  const wasPassword = (node) => {
+    if (isA(node, 'input') && node.type === 'password') passwords.add(node)
+    return passwords.has(node)
+  }
+  /** The page draws dots in place of the text. */
+  const isDotted = (node) => (getComputedStyle(node).webkitTextSecurity || 'none') !== 'none'
+  /** The document and every open shadow root in it. */
+  const allTrees = () => {
+    const trees = [document]
+    for (const tree of trees) for (const element of all(tree, '*')) if (shadowOf(element)) trees.push(shadowOf(element))
+    return trees
+  }
+  const isEditableRoot = (node) => isHtml(node) && isEditable(node) && !(isHtml(parentOf(node)) && isEditable(parentOf(node)))
+  const textsIn = (node) => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    const texts = []
+    while (walker.nextNode()) texts.push(walker.currentNode.data)
+    return texts
+  }
+  /** Null for an element that shows no value. */
+  const fieldOf = (node) => {
+    // The browser library keeps the ref of an element on the element, in this world. If that ever
+    // changes, no field has a ref and no value is shown.
+    const { ref = null, role } = node._ariaRef ?? {}
+    const about = () => ({
+      ref,
+      autocomplete: attribute(node, 'autocomplete'),
+      name: attribute(node, 'name'),
+      id: attribute(node, 'id'),
+      rendered: node.getClientRects().length > 0,
+      wasPassword: wasPassword(node),
+      isDotted: isDotted(node),
+    })
+    if (isA(node, 'input', 'textarea')) return { ...about(), type: node.type, value: node.value }
+    if (isA(node, 'select')) {
+      const value = [...node.selectedOptions].map((option) => option.label).join(' ')
+      return { ...about(), type: node.type, value, parts: [...node.options].map((option) => option.label) }
+    }
+    if (!isEditableRoot(node) && !${JSON.stringify(VALUE_ROLES)}.includes(role)) return null
+    const names = attribute(node, 'name') + ' ' + attribute(node, 'aria-label')
+    return { ...about(), type: '', name: names, value: node.innerText ?? '', parts: textsIn(node) }
+  }
+
   // What is sent
 
   const sets = (button, name) => isSubmit(button) && button.hasAttribute(name)
@@ -252,6 +314,8 @@ export const PAGE_TOOLS = String.raw`(() => {
     ...dataOf(field),
     id: field.id,
     autocomplete: attribute(field, 'autocomplete'),
+    wasPassword: wasPassword(field),
+    isDotted: isDotted(field),
     label: labelOf(field),
     hidden: field.type === 'hidden' || field.getClientRects().length === 0 || !field.checkVisibility({ visibilityProperty: true }),
   })
@@ -436,6 +500,11 @@ export const PAGE_TOOLS = String.raw`(() => {
 
   globalThis[key] = {
     address: () => location.href,
+    fields: () => allTrees().flatMap((tree) => [...all(tree, '*')].map(fieldOf).filter(Boolean)),
+    remember() {
+      for (const tree of allTrees()) for (const input of all(tree, 'input')) wasPassword(input)
+    },
+    takesFile: (node) => isHere(node) && isA(node, 'input') && node.type === 'file' && !node.matches(':disabled') && !node.webkitdirectory,
     at(x, y) {
       let node = Document.prototype.elementFromPoint.call(document, x, y)
       for (let root = node && shadowOf(node); root; root = shadowOf(node)) {
@@ -507,14 +576,14 @@ export const PAGE_TOOLS = String.raw`(() => {
       if (!found) return null
       shown = everything(found)
       const { fields, ...rest } = describeAll(found)
-      const start = (text, limit) => text.slice(0, limit + 1)
+      const start = (text, limit) => text.slice(0, limit)
       const cut = ({ name, value, values, label, files, ...field }) => ({
         ...field,
-        name: start(name, ${SHOWN_LABEL}),
-        label: start(label, ${SHOWN_LABEL}),
-        value: value === null ? null : start(value, ${SHOWN_VALUE}),
+        name: start(name, ${SENT_TEXT}),
+        label: start(label, ${SENT_TEXT}),
+        value: value === null ? null : start(value, ${SENT_TEXT}),
         length: value === null ? 0 : value.length,
-        ...(values ? { values: values.slice(0, ${SHOWN_VALUE}).map((one) => start(one, ${SHOWN_VALUE})) } : {}),
+        ...(values ? { values: values.slice(0, ${SENT_VALUES}).map((one) => start(one, ${SENT_TEXT})) } : {}),
         ...(files ? { files: files.map(({ name, size }) => ({ name, size })) } : {}),
       })
       return { ...rest, fields: fields.slice(0, ${SHOWN_FIELDS}).map(cut), more: Math.max(0, fields.length - ${SHOWN_FIELDS}) }

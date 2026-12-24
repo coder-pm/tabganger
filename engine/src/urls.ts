@@ -1,6 +1,10 @@
 import { ApiError } from './api/errors.ts'
+import { cut } from './cut.ts'
 
 const MAX_URL_LENGTH = 8_000
+/** An address in a question is cut after this many characters. */
+const MAX_SHOWN_ADDRESS = 2_000
+const MAX_SHOWN_SCHEME = 50
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
@@ -12,7 +16,7 @@ export function parseWebUrl(input: string): string {
   }
   const url = URL.parse(input)
   if (!url) throw new ApiError('bad_request', 'The URL is not valid. Send a full address that starts with http or https.')
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+  if (!isWeb(url)) {
     throw new ApiError('bad_request', 'Only http and https addresses can be opened. Send one of those.')
   }
   if (url.username !== '' || url.password !== '') {
@@ -51,8 +55,16 @@ function hasSignInHost(url: URL): boolean {
   return SIGN_IN_HOST.test(url.hostname)
 }
 
-/** An address as the user is shown it. A query can hold private data and hide the rest. */
-export function withoutQuery(address: string): string {
+/**
+ * An address as the user is shown it. A query can hold private data and hide the rest. An address that is
+ * not on the web, such as "data:", can be a whole document. Only its scheme is shown.
+ */
+export function shownAddress(address: string): string {
   const url = URL.parse(address)
-  return url && url.origin !== 'null' ? url.origin + url.pathname : address.replace(/[?#].*$/s, '')
+  if (url && isWeb(url)) return cut(url.origin + url.pathname, MAX_SHOWN_ADDRESS)
+  return `${cut(url?.protocol ?? '', MAX_SHOWN_SCHEME)} (not a web address)`.trim()
+}
+
+function isWeb({ protocol }: URL): boolean {
+  return protocol === 'http:' || protocol === 'https:'
 }

@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import type { Field } from '../../src/secrets.ts'
 import { hideSecrets, isSecret } from '../../src/secrets.ts'
 import type { SnapshotNode } from '../../src/snapshot.ts'
-import { elementsOf, snapshotText } from '../../src/snapshot.ts'
+import { elementsOf, leaveOutFrames, snapshotText } from '../../src/snapshot.ts'
 
-const field = (fields: Partial<Field>): Field => ({ rendered: true, ref: null, type: 'text', autocomplete: '', name: '', id: '', value: '', ...fields })
+const field = (fields: Partial<Field>): Field => ({ rendered: true, wasPassword: false, isDotted: false, ref: null, type: 'text', autocomplete: '', name: '', id: '', value: '', ...fields })
 
 test('a secret field is known by its type, its autocomplete, its name or its id', () => {
   const secret: Array<Partial<Field>> = [
@@ -16,6 +16,12 @@ test('a secret field is known by its type, its autocomplete, its name or its id'
     ...['pass', 'userPassword', 'login_pwd', 'client-secret', 'apiToken', 'OTP', 'card_cvv', 'CVC2'].flatMap((word) => [{ name: word }, { id: word }]),
     { type: 'tel', name: 'otp' },
     { type: 'textarea', name: 'secret' },
+    ...['cardnumber', 'card-num', 'cc-num', 'ccNumber', 'csc', 'security-code', 'securityCode', '2fa', 'mfa_code', 'IBAN', 'ssn', 'apikey', 'api-key', 'Kennwort', 'contraseña', 'senha', 'haslo', 'HASŁO'].map((name) => ({ name })),
+    ...['pin', 'PIN', 'pin_code', 'card-pin', 'userPin', 'userPIN', 'pinCode', 'PINCode', 'pin1', 'new pin'].map((id) => ({ id })),
+    { isDotted: true },
+    // It was a password field and the page has made something else of it.
+    ...['text', 'button', 'hidden'].map((type) => ({ type, wasPassword: true })),
+    { type: '', name: ' Password' },
   ]
   for (const one of secret) assert.equal(isSecret(field(one)), true, JSON.stringify(one))
   const open: Array<Partial<Field>> = [
@@ -24,6 +30,8 @@ test('a secret field is known by its type, its autocomplete, its name or its id'
     { autocomplete: 'on' },
     { autocomplete: 'account' },
     { name: 'email', id: 'q' },
+    ...['shipping', 'SHIPPING', 'spin', 'opinion', 'pinned', 'PINNED', 'Pinterest', 'account', 'postcode'].map((name) => ({ name })),
+    { type: 'checkbox', isDotted: true },
     // What these have is not typed by anyone.
     ...['hidden', 'submit', 'button', 'checkbox', 'radio', 'file'].map((type) => ({ type, name: 'token' })),
   ]
@@ -100,4 +108,61 @@ test('a text that means something else in YAML is quoted', () => {
     ),
   )
   assert.equal(snapshotText([{ role: 'button', name: "Tom's: x", ref: 'e1' }]), `- 'button "Tom''s: x" [ref=e1]'`)
+})
+
+test('a value is taken out of placeholders and addresses, however it is encoded', () => {
+  const secret = 'Zq9 ü+(1)'
+  const nodes: SnapshotNode[] = [
+    { role: 'textbox', ref: 'e1', placeholder: `Not ${secret}` },
+    { role: 'link', name: 'A', url: `/y#${secret}`, ref: 'e2' },
+    { role: 'link', name: 'B', url: `https://example.com/${encodeURIComponent(secret)}/z?q=${new URLSearchParams([['', secret]]).toString().slice(1)}&r=%5aq9%20%c3%bc%2B%281%29`, ref: 'e3' },
+    { role: 'iframe', baseURI: `https://example.com/?${encodeURI(secret)}` },
+  ]
+  const shown = hideSecrets(nodes, [field({ ref: 'e9', type: 'password', value: secret, rendered: false })])
+  assert.deepEqual(shown, [
+    { role: 'textbox', ref: 'e1', placeholder: 'Not' },
+    { role: 'link', name: 'A', url: '/y#', ref: 'e2' },
+    { role: 'link', name: 'B', url: 'https://example.com//z?q=&r=', ref: 'e3' },
+    { role: 'iframe', baseURI: 'https://example.com/?' },
+  ])
+})
+
+test('the host of an address stays and a name in front of it does not', () => {
+  const nodes: SnapshotNode[] = [{ role: 'link', url: 'https://ada:example@example.com/example' }]
+  assert.deepEqual(hideSecrets(nodes, [field({ type: 'password', value: 'example', rendered: false })]), [{ role: 'link', url: 'https://ada:@example.com/' }])
+})
+
+test('a short value is taken out next to a punctuation mark and not out of a longer word', () => {
+  const texts = ['Use code (731)', 'PIN:731', '731.', '731', 'Room 7312', 'a731', '731é']
+  const nodes = texts.map((name): SnapshotNode => ({ role: 'button', name }))
+  assert.deepEqual(
+    hideSecrets(nodes, [field({ type: 'password', value: '731', rendered: false })]).map(({ name }) => name),
+    ['Use code ()', 'PIN:', '.', '', 'Room 7312', 'a731', '731é'],
+  )
+})
+
+test('a field that was secret before the snapshot or that repeats a secret has no value', () => {
+  const [before, after] = [field({ ref: 'e2', type: 'password', value: 'old' }), field({ ref: 'e2', value: 'pw: "x" 1' })]
+  const text = snapshotText(hideSecrets(PAGE.slice(0, 2), [user, after], [user, before]))
+  assert.ok(text.includes('ada') && !text.includes('pw:'), text)
+  const copy: SnapshotNode[] = [{ role: 'textbox', ref: 'e1', text: 'my pw-value' }]
+  assert.equal(snapshotText(hideSecrets(copy, [field({ ref: 'e1', value: 'my pw-value' }), field({ type: 'password', value: 'pw-value', rendered: false })])), '- textbox [ref=e1]')
+})
+
+test('nothing in a secret editable element is shown', () => {
+  const nodes: SnapshotNode[] = [
+    { role: 'generic', ref: 'e1', children: ['one', { role: 'strong', text: 'two' }] },
+    { role: 'paragraph', text: 'only two' },
+  ]
+  const editable = field({ ref: 'e1', type: '', id: 'password', value: 'onetwo', parts: ['one', 'two'] })
+  assert.equal(snapshotText(hideSecrets(nodes, [editable])), '- generic [ref=e1]\n- paragraph: only')
+})
+
+test('a frame that was not seen is replaced by a note', () => {
+  const frame = (ref: string, text: string): SnapshotNode => ({ role: 'iframe', ref, children: [{ role: 'paragraph', text }] })
+  const nodes: SnapshotNode[] = [{ role: 'generic', children: ['text', frame('e1', 'seen'), frame('e2', 'secret')] }]
+  assert.equal(
+    snapshotText(leaveOutFrames(nodes, new Set(['e1']))),
+    '- generic:\n  - text: text\n  - iframe [ref=e1]:\n    - paragraph: seen\n  - note: A frame did not answer in time and was left out.',
+  )
 })

@@ -27,6 +27,7 @@ import { restore } from './restore.ts'
 import type { SubmitSummary } from './submit-summary.ts'
 import { Submits } from './submits.ts'
 import { within } from './time.ts'
+import { UploadCopies } from './upload.ts'
 import { sentToSignIn } from './urls.ts'
 
 const READ_LIMIT_MS = 1_000
@@ -100,6 +101,8 @@ interface Tab {
   idle: NodeJS.Timeout | undefined
   title: string
   status: number | null
+  /** The ids of the copies of the files that were uploaded here. */
+  uploads: string[]
   /** How often the browser has shown its own error page in this tab. */
   errorPages: number
 }
@@ -110,6 +113,8 @@ interface Options {
   dataDir: string
   /** For captures on their way to the client. */
   tmpDir: string
+  /** For the copies of uploaded files. */
+  uploadsDir: string
   /**
    * Opens an empty tab. Starts the profile's browser first if it does not run. Starts nothing more
    * once the signal has fired.
@@ -130,13 +135,14 @@ export class Tabs {
   readonly #asksBeforeSubmit: Options['asksBeforeSubmit']
   readonly #askUser: Options['askUser']
   readonly #captures: Line
+  readonly #copies: UploadCopies
   readonly #tabs = new Map<string, Tab>()
   /** Pages of tabs that the engine has closed. */
   readonly #closedPages = new WeakSet<Page>()
   /** Profile ids, one entry for each tab that is on its way. */
   #opening: string[] = []
 
-  constructor({ limits, dataDir, tmpDir, openPage, asksBeforeSubmit, askUser }: Options) {
+  constructor({ limits, dataDir, tmpDir, uploadsDir, openPage, asksBeforeSubmit, askUser }: Options) {
     this.#limits = limits
     this.#dataDir = dataDir
     this.#tmpDir = tmpDir
@@ -144,6 +150,7 @@ export class Tabs {
     this.#asksBeforeSubmit = asksBeforeSubmit
     this.#askUser = askUser
     this.#captures = new Line(limits.capturesAtOnce)
+    this.#copies = new UploadCopies(uploadsDir)
   }
 
   get count(): number {
@@ -332,6 +339,17 @@ export class Tabs {
               happenings,
               submits,
               dataDir: this.#dataDir,
+              copies: {
+                add: async (file) => {
+                  const id = await this.#copies.add()
+                  tab.uploads.push(id)
+                  return this.#copies.path(id, file)
+                },
+                drop: async () => {
+                  const id = tab.uploads.pop()
+                  if (id !== undefined) await this.#copies.remove(id)
+                },
+              },
               keep: (handle) => {
                 handles.push(handle)
                 return handle
@@ -521,6 +539,7 @@ export class Tabs {
       title: '',
       status: null,
       errorPages: 0,
+      uploads: [],
     }
     this.#tabs.set(tab.id, tab)
     page.once('close', () => this.#forget(tab))
@@ -539,6 +558,7 @@ export class Tabs {
     if (!this.#tabs.delete(tab.id)) return false
     clearTimeout(tab.idle)
     tab.jobs.close(tabGone())
+    for (const id of tab.uploads.splice(0)) void this.#copies.remove(id)
     return true
   }
 

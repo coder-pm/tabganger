@@ -200,6 +200,14 @@ final class MessageTests: XCTestCase {
                 XCTAssertNil(password["value"])
                 XCTAssertEqual(box["checked"], .bool(false))
             },
+            "approval.request.submit-multiple": {
+                guard case .approvalRequest(let request) = $0 else { return XCTFail("not a request") }
+                XCTAssertEqual(request.kind, .submit)
+                guard case .array(let fields) = request.summary["fields"], fields.count == 1,
+                    case .object(let list) = fields[0]
+                else { return XCTFail("not the one field") }
+                XCTAssertEqual(list["values"], .array([.string("red"), .string("blue")]))
+            },
             "approval.closed": {
                 guard case .approvalClosed(let closed) = $0 else { return XCTFail("not a closed request") }
                 XCTAssertEqual(closed.requestId, "r_example")

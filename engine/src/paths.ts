@@ -12,6 +12,8 @@ export interface DataPaths {
   profilesDir: string
   browsersDir: string
   tmpDir: string
+  /** Copies of uploaded files, each in a folder of its own. */
+  uploadsDir: string
   tokenFile: string
 }
 
@@ -26,6 +28,7 @@ export function dataPaths(dataDir: string): DataPaths {
     profilesDir: join(dataDir, 'profiles'),
     browsersDir: join(dataDir, 'browsers'),
     tmpDir: join(dataDir, 'tmp'),
+    uploadsDir: join(dataDir, 'tmp', 'uploads'),
     tokenFile: join(dataDir, 'api-token'),
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseWebUrl, sentToSignIn } from '../../src/urls.ts'
+import { parseWebUrl, sentToSignIn, shownAddress } from '../../src/urls.ts'
 
 test('web addresses pass in the form the browser gets', () => {
   assert.equal(parseWebUrl('https://example.com'), 'https://example.com/')
@@ -72,3 +72,16 @@ for (const [requested, final] of [
 ] as const) {
   test(`not a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), false))
 }
+
+test('an address is shown without its query, and only its scheme when it is not on the web', () => {
+  assert.equal(shownAddress('https://ada:pw@example.com/a/b?q=1#x'), 'https://example.com/a/b')
+  assert.equal(shownAddress(`https://example.com/${'x'.repeat(10_000)}`).length, 2_000)
+  for (const [address, scheme] of [
+    [`data:text/html,${'x'.repeat(1_500_000)}`, 'data:'],
+    ['blob:http://127.0.0.1:80/id', 'blob:'],
+    ['about:srcdoc', 'about:'],
+  ] as const) {
+    assert.equal(shownAddress(address), `${scheme} (not a web address)`)
+  }
+  assert.equal(shownAddress(''), '(not a web address)')
+})

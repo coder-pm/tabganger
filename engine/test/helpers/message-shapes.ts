@@ -56,7 +56,7 @@ const optional =
     const there = Object.entries(extra).filter(([name]) => Object.hasOwn(value as object, name))
     object({ ...fields, ...Object.fromEntries(there) })(value, path)
   }
-const address: Check = (value, path) => assert.match(String(value), /^https?:\/\/[^?#]+$/, path)
+const address: Check = (value, path) => assert.match(String(value), /^(https?:\/\/[^?#]+|([a-z][a-z0-9+.-]*: )?\(not a web address\))$/, path)
 
 const field: Check = (value, path) => {
   const { masked, type } = value as { masked: unknown; type: string }

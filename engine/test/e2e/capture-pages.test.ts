@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { BLOCK, MARKS, SECTION, sectionColour } from '../site/server.ts'
+import { BLOCK, given, MARKS, SECTION, sectionColour } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
 import { assertNothingLeft, checkBlocks, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
 import type { Pixels } from '../helpers/png.ts'
@@ -47,6 +47,30 @@ test('a box, a menu or a frame that takes the wheel does not stop the scrolling 
   assert.ok(height > 500)
 
   seen(await captureTall(all, 'frame'))
+})
+
+test('a capture does not change the field with the focus', async (t) => {
+  const { agent, site, newest } = await setupCaptures(t)
+  const across = 'position:fixed;left:0;width:100%'
+  const cases: Array<[string, boolean]> = [
+    // Where the wheel would be turned first.
+    [`<input id="n" type="number" value="5" style="${across};top:40%;height:20%">`, true],
+    [`<input id="n" type="date" value="2026-01-05" style="${across};top:40%;height:20%">`, true],
+    // There is no other place, so the page is scrolled without the wheel.
+    [`<input id="n" type="number" value="5" style="${across};top:0;height:100%">`, false],
+  ]
+  for (const [field, isTurned] of cases) {
+    const body = `${field}<div style="height:9000px"></div><script>let wheels = 0; addEventListener('wheel', () => { document.body.title = ++wheels }, { passive: false }); addEventListener('scroll', () => { document.body.lang = Math.max(document.body.lang, scrollY) })</script>`
+    const { id } = await agent.openTab('work', site.url + given(body))
+    const page = newest()
+    await page.focus('#n')
+    const before = await page.inputValue('#n')
+    await agent.capture(`/tabs/${id}/capture`, { format: 'png' })
+    assert.equal(await page.inputValue('#n'), before, field)
+    assert.equal(await page.evaluate(`document.activeElement.id`), 'n')
+    assert.equal(Number(await page.getAttribute('body', 'title')) > 0, isTurned, field)
+    assert.ok(Number(await page.getAttribute('body', 'lang')) > 7_000, 'the page was scrolled')
+  }
 })
 
 test('a page that holds its place for two steps is still scrolled to its end', async (t) => {

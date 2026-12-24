@@ -1,9 +1,11 @@
 import { cut } from './cut.ts'
+import { hiding } from './hide.ts'
 import type { SubmitFacts } from './page-tools.ts'
-import { isSecret } from './secrets.ts'
-import { withoutQuery } from './urls.ts'
+import { hasSecretName, isSecret } from './secrets.ts'
+import { shownAddress } from './urls.ts'
 
 const MAX_VALUE = 10_000
+/** Also for names and types. */
 const MAX_LABEL = 200
 /** The app takes lines of 1 MB. The rest is for the names and addresses around the summary. */
 const MAX_BYTES = 900_000
@@ -41,28 +43,63 @@ export interface SubmitSummary {
   cut?: true
 }
 
-/** `page` and `frame` are the addresses of the page and of the frame with the form. */
+/**
+ * `page` and `frame` are the addresses of the page and of the frame with the form. The value of a secret
+ * field is in no part of the summary.
+ */
 export function submitSummary(facts: SubmitFacts, page: string, frame: string): SubmitSummary {
+  const clean = withoutSecrets(facts, shownAddress(frame))
   for (let limit = MAX_VALUE; ; limit = Math.floor(limit / 2)) {
-    const summary = shortened(facts, page, frame, limit)
+    const summary = shortened(clean, frame !== page, limit)
     if (limit === 0 || Buffer.byteLength(JSON.stringify(summary)) <= MAX_BYTES) return summary
   }
 }
 
-function shortened({ target, method, button, fields, more }: SubmitFacts, page: string, frame: string, limit: number): SubmitSummary {
+type CleanFacts = Omit<SubmitFacts, 'fields' | 'target'> & {
+  target: string
+  frame: string
+  fields: Array<SubmitFacts['fields'][number] & { masked: boolean }>
+}
+
+function withoutSecrets({ target, button, fields, ...rest }: SubmitFacts, frame: string): CleanFacts {
+  // Nobody sees what is in a hidden field, so there the name alone decides.
+  const masked = fields.map((field) => isSecret(field) || (field.type === 'hidden' && hasSecretName(field)))
+  const values = new Set(fields.flatMap(({ value, values = [] }, n) => (masked[n] ? [value ?? '', ...values] : [])).filter((value) => value !== ''))
+  const { hide, hideInLines, hideInUrl } = hiding([...values])
+  return {
+    ...rest,
+    target: hideInUrl(target ?? frame),
+    frame: hideInUrl(frame),
+    button: button && { label: hide(button.label), name: hide(button.name), value: hideInLines(button.value) },
+    fields: fields.map((field, n) => {
+      const { name, label, value, values: list, files } = field
+      return {
+        ...field,
+        name: hide(name),
+        label: hide(label),
+        value: value === null ? null : hideInLines(value),
+        ...(list ? { values: list.map(hideInLines) } : {}),
+        ...(files ? { files: files.map(({ name, size }) => ({ name: hide(name), size })) } : {}),
+        // A copy of a secret is one too.
+        masked: masked[n] === true || (value !== null && values.has(value)),
+      }
+    }),
+  }
+}
+
+function shortened({ target, frame, method, button, fields, more }: CleanFacts, isInFrame: boolean, limit: number): SubmitSummary {
   const value = (text: string): string => cut(text, limit)
   const label = (text: string): string => cut(text, Math.min(limit, MAX_LABEL))
   return {
-    target: value(target ?? withoutQuery(frame)),
+    target: value(target),
     method,
     submitter: button && { label: label(button.label), name: label(button.name), value: value(button.value) },
     fields: fields.map((field) => {
-      const { type, length, values, hidden, disabled, checked, files } = field
-      const masked = isSecret(field)
+      const { type, length, values, masked, hidden, disabled, checked, files } = field
       return {
         name: label(field.name),
         label: label(field.label),
-        type,
+        type: cut(type, MAX_LABEL),
         ...(masked || field.value === null ? {} : { value: value(field.value) }),
         ...(masked || !values ? {} : { values: values.slice(0, limit).map(value) }),
         length,
@@ -74,7 +111,7 @@ function shortened({ target, method, button, fields, more }: SubmitFacts, page: 
       }
     }),
     ...(more > 0 ? { moreFields: more } : {}),
-    ...(frame === page ? {} : { frame: value(withoutQuery(frame)) }),
+    ...(isInFrame ? { frame } : {}),
     ...(limit < MAX_VALUE ? { cut: true as const } : {}),
   }
 }

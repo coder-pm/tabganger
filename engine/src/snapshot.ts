@@ -51,6 +51,7 @@ const INTERACTIVE = new Set([
 ])
 const WITH_VALUE = new Set(['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider'])
 const MAX_NAME = 900
+const LEFT_OUT = 'A frame did not answer in time and was left out.'
 
 /** The interactive elements in the order of the page. */
 export function elementsOf(nodes: Array<SnapshotNode | string>): PageElement[] {
@@ -64,6 +65,16 @@ export function elementsOf(nodes: Array<SnapshotNode | string>): PageElement[] {
     const known = Object.fromEntries(Object.entries(state).filter(([, one]) => one !== undefined))
     return [{ ref, role, name, ...known }, ...inner]
   })
+}
+
+/** The snapshot with a note in place of every frame whose ref is not in `seen`. */
+export function leaveOutFrames(nodes: SnapshotNode[], seen: Set<string>): SnapshotNode[] {
+  const visit = (node: SnapshotNode): SnapshotNode => {
+    if (node.role === 'iframe' && !seen.has(node.ref ?? '')) return { role: 'note', text: LEFT_OUT }
+    if (!node.children) return node
+    return { ...node, children: node.children.map((child) => (typeof child === 'string' ? child : visit(child))) }
+  }
+  return nodes.map(visit)
 }
 
 function valueOf({ text, children = [] }: SnapshotNode): string | undefined {

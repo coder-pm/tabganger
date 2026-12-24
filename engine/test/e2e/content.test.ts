@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { startActing } from '../helpers/acting.ts'
 import type { Page } from '../helpers/user.ts'
+import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 const SECRETS = { pass: 'pw-marker-1', code: 'code-marker-2', cvv: 'cvv-marker-3' }
 
@@ -113,4 +115,87 @@ test('a page whose frame never loads can be read', async (t) => {
   const page = await acting.open('/')
   await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe src="/silent"></iframe><input value="here">')`)
   assert.match((await acting.content()).snapshot, /textbox \[ref=e\d+\]: here/)
+})
+
+const SHOW = `<input id="login" type="password" aria-label="Login"><input id="plain" aria-label="Plain" value="plain-value">
+  <button id="show" type="button" onclick="document.getElementById('login').type = 'text'">Show</button>`
+
+test('a password field stays secret after a button has made it a text field', async (t) => {
+  const acting = await startActing(t)
+  for (const isReadBefore of [true, false]) {
+    const page = await acting.open(given(SHOW))
+    await page.fill('#login', 'pw-marker')
+    if (isReadBefore) await acting.content()
+    // The user can press it too, but the engine must have seen the field before that.
+    if (isReadBefore) await page.click('#show')
+    else await acting.act([{ type: 'click', selector: '#show' }])
+    assert.equal(await page.getAttribute('#login', 'type'), 'text')
+    for (let n = 0; n < 2; n++) {
+      const content = await acting.content()
+      assert.ok(!JSON.stringify(content).includes('pw-marker'), content.snapshot)
+      assert.match(content.snapshot, /textbox "Login"/)
+      assert.match(content.snapshot, /textbox "Plain" \[ref=e\d+\]: plain-value/)
+    }
+  }
+})
+
+test('a password field from another frame, one drawn with dots and an editable one are secret', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<input id="plain" aria-label="Plain" value="plain-value"><iframe srcdoc="<input id=moved type=password value=moved-marker>"></iframe>'))
+  await waitFor('the frame', () => page.evaluate<boolean>(`Boolean(document.querySelector('iframe').contentDocument?.getElementById('moved'))`))
+  await page.evaluate(`document.body.append(document.querySelector('iframe').contentDocument.getElementById('moved'))`)
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<input style="-webkit-text-security: disc" value="dotted-marker">' +
+    '<div id="password" contenteditable>one-marker <b>two-marker</b></div><div contenteditable aria-label="API key" role="textbox">key-marker</div><div contenteditable>open-text</div>')`)
+  // The test itself has put them into the address.
+  const content = { ...(await acting.content()), url: '' }
+  assert.ok(!JSON.stringify(content).includes('marker'), JSON.stringify(content))
+  assert.match(content.snapshot, /textbox "Plain" \[ref=e\d+\]: plain-value/)
+  assert.match(content.snapshot, /open-text/)
+})
+
+test('a secret is also taken out of the title, the text, the placeholders and the links', async (t) => {
+  const acting = await startActing(t, { textLength: 1_000 })
+  const page = await acting.open(
+    given(`<input type="password" value="Zq9 mark/er"><p>First Zq9 mark/er</p><p>Second</p><input placeholder="Not Zq9 mark/er">
+      <a href="/y?q=Zq9+mark%2Fer#Zq9%20mark/er">Link</a><input name="cvv" value="731"><button>PIN:731</button>`),
+  )
+  await page.evaluate(`document.title = 'Mail of Zq9 mark/er'`)
+  const content = await acting.content()
+  const answer = JSON.stringify({ ...content, url: '' })
+  assert.ok(!answer.includes('Zq9') && !answer.includes('mark') && !answer.includes('731'), answer)
+  assert.equal(content.title, 'Mail of')
+  assert.match(content.text, /First \n+Second/)
+  assert.match(content.snapshot, /\/url: \/y\?q=#/)
+  // No half of a secret where the text is cut.
+  await page.evaluate(`document.body.innerHTML = '<input type="password" value="pw-marker-0123456789"><p>' + 'x'.repeat(990) + 'pw-marker-0123456789</p>'`)
+  const { text, truncated } = await acting.content()
+  assert.deepEqual([text, truncated], ['x'.repeat(990), false])
+})
+
+test('the text does not tell which option of a secret list is chosen', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(given('<select autocomplete="cc-exp-month"><option>month-a</option><option selected>month-b</option><option>month-c</option></select><p>Rest</p>'))
+  const { text } = await acting.content()
+  assert.ok(!text.includes('month') && text.includes('Rest'), text)
+})
+
+test('a frame that does not say which fields it has is left out', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<p>Around</p><iframe srcdoc="<label>Password <input type=password value=pw-marker></label><p>inside-marker</p>"></iframe>'))
+  await waitFor('the frame', async () => (await acting.content()).snapshot.includes('inside-marker'))
+  const frame = page.frames()[1]
+  assert.ok(frame)
+  const evaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>
+  /** The frame is too busy for the first questions about its fields. */
+  const silence = (count: number): void => {
+    let left = count
+    frame.evaluate = ((...args: unknown[]) => (left-- > 0 ? new Promise(() => {}) : evaluate(...args))) as typeof frame.evaluate
+  }
+  silence(1)
+  assert.match((await acting.content()).snapshot, /inside-marker/)
+  silence(2)
+  // The test itself has put them into the address.
+  const content = { ...(await acting.content()), url: '' }
+  assert.ok(!JSON.stringify(content).includes('marker'), content.snapshot)
+  assert.match(content.snapshot, /Around[^]*- note: A frame did not answer in time and was left out\./)
 })

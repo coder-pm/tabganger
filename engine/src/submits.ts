@@ -10,7 +10,8 @@ import type { Found, PageTools } from './page-tools.ts'
 import type { SubmitSummary } from './submit-summary.ts'
 import { submitSummary } from './submit-summary.ts'
 import { within } from './time.ts'
-import { withoutQuery } from './urls.ts'
+import { shownAddress } from './urls.ts'
+import { innerFrame, wheelField } from './wheel-field.ts'
 
 const END_LIMIT_MS = 1_000
 
@@ -125,17 +126,8 @@ export class Submits {
   }
 
   /** Where the field with the focus is, when turning the wheel over it would change its value. */
-  async wheelField(): Promise<Box | null> {
-    let [frame, x, y] = [this.#page.mainFrame(), 0, 0]
-    for (;;) {
-      const field = await this.#step(() => callPage(frame, 'wheelField'))
-      if (!field) return null
-      const { isFrame, left, top, right, bottom } = field
-      if (!isFrame) return { left: x + left, top: y + top, right: x + right, bottom: y + bottom }
-      const inner = await this.#innerFrame(frame)
-      if (!inner) return null
-      ;[frame, x, y] = [inner, x + left, y + top]
-    }
+  wheelField(): Promise<Box | null> {
+    return wheelField(this.#page, this.#step)
   }
 
   /**
@@ -151,7 +143,7 @@ export class Submits {
     const before = await this.#addresses(frame)
     if (!facts || !before) throw stale()
     const [page, inside] = before
-    await this.#job.offTheClock(() => this.#ask(submitSummary(facts, page, inside), withoutQuery(page)))
+    await this.#job.offTheClock(() => this.#ask(submitSummary(facts, page, inside), shownAddress(page)))
     // The user has allowed what the question showed and nothing else.
     const after = await this.#addresses(frame)
     if (!after || after.join('\n') !== before.join('\n')) throw stale()
@@ -260,21 +252,11 @@ export class Submits {
     for (;;) {
       const found = await this.#step(() => look(frame, point))
       if (found.kind !== 'frame') return { ...found, frame }
-      const inner = await this.#innerFrame(frame)
+      const inner = await innerFrame(frame, this.#step)
       if (!inner) return { ...found, kind: 'other', frame }
       frame = inner
       point = found.point ?? point
     }
-  }
-
-  /** The frame that was found last in this one. */
-  #innerFrame(frame: Frame): Promise<Frame | null> {
-    return this.#step(async () => {
-      const element = await findInPage(frame, 'inner')
-      const inner = await element?.contentFrame()
-      await element?.dispose()
-      return inner ?? null
-    })
   }
 
   async #nextHeld(): Promise<Frame | null> {

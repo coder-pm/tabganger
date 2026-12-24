@@ -108,6 +108,7 @@ export class Engine implements ApiHost {
       limits: this.limits,
       dataDir: this.#paths.dataDir,
       tmpDir: this.#paths.tmpDir,
+      uploadsDir: this.#paths.uploadsDir,
       openPage: (profileId, signal) => this.#openPage(profileId, signal),
       asksBeforeSubmit: (profileId) => this.#profiles.get(profileId).askBeforeSubmit,
       askUser: ({ summary, ...question }, signal) => {
@@ -341,9 +342,18 @@ export class Engine implements ApiHost {
       this.killBrowsers()
       clean = await within(done, KILL_WAIT_MS)
     }
+    if (this.#lock) this.#removeUploads()
     // If something still uses the folder, the lock stays until the process is gone.
     if (clean) this.#lock?.release()
     return clean
+  }
+
+  #removeUploads(): void {
+    try {
+      rmSync(this.#paths.uploadsDir, { recursive: true, force: true })
+    } catch (error) {
+      log.warn('the copies of uploaded files were not removed', errorFields(error))
+    }
   }
 
   async #run(command: Command): Promise<Record<string, unknown>> {

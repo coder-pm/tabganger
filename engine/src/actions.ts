@@ -1,8 +1,10 @@
 import { randomInt } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
+import { hasSecretField, rememberPasswords } from './content.ts'
+import { cut } from './cut.ts'
 import { errorFields } from './errors.ts'
 import { elementGone, Hand, isTimeoutError, NEWS_MS, SPARE_MS } from './hand.ts'
 import type { Happened, Happenings } from './happenings.ts'
@@ -11,13 +13,19 @@ import type { Job, Step } from './jobs.ts'
 import { parseKey } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
+import { callPage } from './page-call.ts'
 import type { Pointer } from './pointer.ts'
+import { testsValue } from './selectors.ts'
 import type { Submits } from './submits.ts'
-import type { UploadFile } from './upload.ts'
-import { checkUpload } from './upload.ts'
-import { withoutQuery } from './urls.ts'
+import { within } from './time.ts'
+import { UploadFile } from './upload.ts'
+import { shownAddress } from './urls.ts'
 
 const POLL_MS = 50
+/** How long an action waits for the pages in the tab to look at their password fields. */
+const REMEMBER_MS = 2_000
+/** Longer than any path that the system takes. */
+const MAX_SHOWN_PATH = 4_096
 /** What an input of the type "number" can hold. The browser empties it for everything else. */
 const NUMBER = String.raw`^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$`
 
@@ -49,11 +57,19 @@ export type ActionResult<T> = {
   differs?: true
 } & Happened<T>
 
+/** The copies of uploaded files that go when the tab closes. */
+export interface TabCopies {
+  /** Makes a place for the copy and returns its path. */
+  add: (file: UploadFile) => Promise<string>
+  /** Removes the one that was added last. */
+  drop: () => Promise<void>
+}
+
 /** What the question about an upload shows. */
 export interface UploadSummary {
   path: string
   size: number
-  /** Origin and path of the frame with the file input. */
+  /** Origin and path of the frame with the file input. Only the scheme when it is not a web address. */
   target: string
   /** The same of the page, when it is another one. */
   page?: string
@@ -67,6 +83,7 @@ export interface ActionTools<T> {
   happenings: Happenings<T>
   submits: Submits
   dataDir: string
+  copies: TabCopies
   /** Gives the handle back at the end of the call. */
   keep: <H extends JSHandle>(handle: H) => H
   /** Resolves when the user allows the upload. The address is the one of the page. */
@@ -153,7 +170,7 @@ interface PageNode {
   textContent: string
   isContentEditable: boolean
   disabled?: boolean
-  webkitdirectory?: boolean
+  files?: Iterable<{ name: string }> | null
   validity?: { badInput: boolean }
   options: Iterable<{ value: string; label: string; matches(selector: string): boolean }>
 }
@@ -190,10 +207,21 @@ export class Runner<T> {
       // A script can send the form a moment later. Between two actions the guard stays where it is.
       if (isLast && submits.asks) await this.#step(() => sleep(limits.submitMs))
     }
+    await this.#remember()
     await submits.arm()
     const done = await work()
     await settle()
     return { submitted: await submits.finish(settle), done }
+  }
+
+  /** What the action does can make the text of a password field visible. */
+  async #remember(): Promise<void> {
+    const end = Date.now() + REMEMBER_MS
+    const remembering = rememberPasswords(this.#page)
+    // A page that is on its way to another one does not answer.
+    await this.#step(async () => {
+      while (!(await within(remembering, POLL_MS))) if (this.#tools.happenings.leaving || Date.now() > end) return
+    })
   }
 
   /** Returns true when a field does not hold what was typed. */
@@ -314,32 +342,47 @@ export class Runner<T> {
   }
 
   async #upload({ path, ...target }: Of<'upload'>): Promise<void> {
-    const { job, limits, dataDir, askUpload } = this.#tools
-    const check = (): Promise<UploadFile> => this.#step(() => checkUpload(path, dataDir, limits.uploadBytes))
+    const { limits, dataDir } = this.#tools
     const element = await this.find(target)
-    const isFileInput = await this.hand.with(element, () =>
-      element.evaluate((node: PageNode) => node.localName === 'input' && node.type === 'file' && !node.disabled && !node.webkitdirectory),
-    )
-    if (!isFileInput) {
-      throw new ApiError('bad_request', 'The element is not a file input that takes a file now. Choose an enabled input of the type "file".')
-    }
-    const file = await check()
     const frame = await this.hand.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
-    const before = this.#addresses(frame)
-    const [page, place] = before.map(withoutQuery) as [string, string]
-    const { size } = file
-    await job.offTheClock(() => askUpload({ path: file.path, size, target: place, ...(place === page ? {} : { page }) }, page))
-    // The user has allowed this file for this page and nothing else.
-    const now = await check().catch((error: unknown) => {
-      if (error instanceof ApiError && error.code !== 'bad_request') throw error
-      return null
-    })
-    const isSameFile = now?.path === file.path && now.size === size && now.modifiedMs === file.modifiedMs
-    if (!isSameFile || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
+    if (!(await this.hand.with(element, () => callPage(frame, 'takesFile', element)))) {
+      throw new ApiError('bad_request', 'The element is not a file input that takes a file now. Choose an enabled input of the type "file".')
+    }
+    const opening = UploadFile.open(path, dataDir, limits.uploadBytes)
     try {
-      await this.hand.with(element, () => this.#tools.submits.input(() => element.setInputFiles(file.path)))
+      await this.#attach(await this.#step(() => opening), element, frame)
+    } finally {
+      // Also when the call ended while the file was being opened.
+      await opening.then((file) => file.close(), () => {})
+    }
+  }
+
+  async #attach(file: UploadFile, element: ElementHandle, frame: Frame): Promise<void> {
+    const { job, askUpload, copies, happenings, submits } = this.#tools
+    const before = this.#addresses(frame)
+    const [page, place] = before.map(shownAddress) as [string, string]
+    const shown = { path: cut(file.path, MAX_SHOWN_PATH), size: file.size, target: place, ...(place === page ? {} : { page }) }
+    await job.offTheClock(() => askUpload(shown, page))
+    // The user has allowed this file for this page and nothing else.
+    if (!(await this.#step(() => file.isSame())) || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
+    const copy = await copies.add(file)
+    try {
+      if (!(await file.copyTo(copy, this.#step))) throw stale()
+      const takesFile = await this.#step(() => callPage(frame, 'takesFile', element).catch(() => false))
+      if (!takesFile || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
+      await this.hand.with(element, () => submits.input(() => element.setInputFiles(copy)))
+      // The page can have sent its form at once.
+      if (happenings.leaving) return
+      const names = await this.#step(() => element.evaluate((node: PageNode) => [...(node.files ?? [])].map(({ name }) => name)).catch(() => null))
+      if (names && (names.length !== 1 || names[0]?.normalize() !== basename(copy).normalize())) {
+        throw new ApiError(
+          'approval_stale',
+          'The file input does not hold the file. The page took it out again and may have read it. Read the content, then decide how to go on.',
+        )
+      }
     } catch (error) {
+      await copies.drop()
       throw error instanceof ApiError && error.code === 'element_not_found' ? stale() : error
     }
   }
@@ -368,7 +411,9 @@ export class Runner<T> {
     const end = Date.now() + limit
     for (;;) {
       // A page that changes at this moment is asked again.
-      const found = await this.#step(() => this.#count(selector).catch((error: unknown) => (error instanceof ApiError ? Promise.reject(error) : null)))
+      const found = await this.#mustNotTell(selector)
+        .then(() => this.#step(() => this.#count(selector)))
+        .catch((error: unknown) => (error instanceof ApiError ? Promise.reject(error) : null))
       const [attached, visible] = [(found?.all ?? 0) > 0, (found?.visible ?? 0) > 0]
       if (found && { attached, detached: !attached, visible, hidden: !visible }[state]) return
       if (Date.now() >= end) throw waitedInVain('The page did not get into this state.')
@@ -379,6 +424,7 @@ export class Runner<T> {
   /** The element an action names. Never waits: a ref that is gone would hold the call until its end. */
   async find({ ref, selector }: Target): Promise<ElementHandle> {
     if (selector !== undefined) {
+      await this.#mustNotTell(selector)
       const { all } = await this.#step(() => this.#count(selector))
       if (all > 1) {
         throw new ApiError(
@@ -397,6 +443,15 @@ export class Runner<T> {
     if (element) return this.#tools.keep(element)
     await this.#step(() => sleep(NEWS_MS))
     throw elementGone()
+  }
+
+  /** A selector that is found or not found would tell what a secret field holds. */
+  async #mustNotTell(selector: string): Promise<void> {
+    if (!testsValue(selector) || !(await this.#step(() => hasSecretField(this.#page)))) return
+    throw new ApiError(
+      'bad_request',
+      'This page has a secret field, so a selector can not test the attribute "value" here. Pick the element by its ref, by its name or by another attribute.',
+    )
   }
 
   async #count(selector: string): Promise<{ all: number; visible: number }> {

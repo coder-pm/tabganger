@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, linkSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -107,6 +108,8 @@ test('a file that must not be uploaded is refused without a question', async (t)
   symlinkSync(secret, link)
   symlinkSync(acting.dataDir, linkedFolder)
   mkdirSync(inside)
+  const second = join(folder, 'second')
+  linkSync(secret, second)
   const cases: Array<[string, RegExp]> = [
     ['path-marker.txt', /must be absolute/],
     ['~/path-marker.txt', /must be absolute/],
@@ -116,6 +119,7 @@ test('a file that must not be uploaded is refused without a question', async (t)
     [secret, /data folder/],
     [`${acting.dataDir}/../${basename(acting.dataDir)}/profiles.json`, /data folder/],
     [link, /data folder/],
+    [second, /more than one name.*upload the copy/],
     [join(linkedFolder, 'profiles.json'), /data folder/],
   ]
   for (const [path, reason] of cases) {
@@ -129,11 +133,27 @@ test('a file that must not be uploaded is refused without a question', async (t)
   assert.equal(await attached(page), 0)
 })
 
+/** Exact to the nanosecond, which no function of Node.js is. */
+const copyTime = (from: string, to: string): unknown => execFileSync('touch', ['-r', from, to])
+
 const changes: Array<[string, (setup: Setup) => unknown]> = [
   ['the file has another size', ({ path }) => writeFileSync(path, 'something else')],
   ['the file has another content of the same size', ({ path }) => {
     writeFileSync(path, 'HELLO WORLD')
     utimesSync(path, new Date(), new Date(Date.now() + 5_000))
+  }],
+  ['another file of the same size and time has its name', ({ folder, path }) => {
+    const other = join(folder, 'other')
+    writeFileSync(other, 'HELLO WORLD')
+    copyTime(path, other)
+    renameSync(other, path)
+  }],
+  ['the file has other bytes and the same size and time', ({ folder, path }) => {
+    const time = join(folder, 'time')
+    writeFileSync(time, '')
+    copyTime(path, time)
+    writeFileSync(path, 'HELLO WORLD')
+    copyTime(time, path)
   }],
   ['the page is another one', ({ page, acting }) => page.goto(`${acting.site.url}/upload?other`)],
   ['the page changed its address by itself', ({ page }) => page.evaluate(`history.pushState(null, '', '/other')`)],
@@ -151,6 +171,119 @@ for (const [what, change] of changes) {
     assert.equal(await attached(all.page), 0)
   })
 }
+
+/** What the page does with the input while the user is asked. */
+const inputChanges: Array<[string, string]> = [
+  ['is gone', `file.remove()`],
+  ['was replaced', `file.outerHTML = '<input id="file" type="file" name="file">'`],
+  ['is in another frame', `document.getElementById('other').contentDocument.body.append(file)`],
+  ['is a text field', `file.type = 'text'`],
+  ['is disabled', `file.disabled = true`],
+  ['is in a disabled group', `{ const group = document.createElement('fieldset'); group.disabled = true; file.before(group); group.append(file) }`],
+]
+test('an answer is worth nothing when the input changed', async (t) => {
+  const { acting, upload } = await setup(t)
+  for (const [what, change] of inputChanges) {
+    await t.test(what, async () => {
+      const page = await acting.open('/upload')
+      await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe id="other"></iframe>')`)
+      const call = acting.fails(409, 'approval_stale', [upload])
+      const question = await acting.question(acting.questions.length)
+      await page.evaluate(`{ const file = document.getElementById('file'); window.file = file; ${change} }`)
+      await acting.answer(question, true)
+      assert.match((await call).message, /Nothing was uploaded/)
+      assert.equal(await page.evaluate(`window.file.files?.length ?? 0`), 0)
+      assert.equal(await page.evaluate(`document.getElementById('file')?.files?.length ?? 0`), 0)
+    })
+  }
+  assert.deepEqual(copiesOf(acting), [])
+})
+
+test('an upload is not a success when the page takes the file out again', async (t) => {
+  const { acting, page, upload } = await setup(t)
+  await page.evaluate(`document.getElementById('file').addEventListener('change', (event) => { event.target.value = '' })`)
+  const call = acting.fails(409, 'approval_stale', [upload])
+  await acting.answer(await acting.question(), true)
+  assert.match((await call).message, /may have read it/)
+  assert.deepEqual(copiesOf(acting), [])
+})
+
+test('the site gets the bytes that the user has allowed, whatever happens to the file later', async (t) => {
+  const { acting, page, path, upload } = await setup(t)
+  const secret = join(acting.dataDir, 'profiles.json')
+  const swap = (): void => {
+    rmSync(path)
+    symlinkSync(secret, path)
+  }
+  for (const when of ['before the click', 'during the question about the form']) {
+    await page.goto(`${acting.site.url}/upload`)
+    rmSync(path, { force: true })
+    writeFileSync(path, 'hello world')
+    const attaching = acting.act([upload])
+    await acting.answer(await acting.question(acting.questions.length), true)
+    await attaching
+    if (when === 'before the click') swap()
+    const sending = acting.act([{ type: 'click', selector: '#send' }])
+    const question = await acting.question(acting.questions.length)
+    if (when !== 'before the click') swap()
+    await acting.answer(question, true)
+    assert.equal((await sending).results[0]?.submitted, true)
+    const { body = '' } = acting.site.posts.at(-1) ?? {}
+    assert.match(body, /filename="path-marker\.txt"[^]*?\r\n\r\nhello world\r\n--/, when)
+    assert.ok(!body.includes('profiles'), body)
+  }
+})
+
+/** The folders of the copies that the engine keeps. */
+function copiesOf({ dataDir }: Acting): string[] {
+  const folder = join(dataDir, 'tmp', 'uploads')
+  return existsSync(folder) ? readdirSync(folder) : []
+}
+
+test('the private copy goes with its tab and with the engine', async (t) => {
+  const { acting, upload } = await setup(t)
+  const attach = async (): Promise<void> => {
+    const call = acting.act([upload])
+    await acting.answer(await acting.question(acting.questions.length), true)
+    await call
+  }
+  await attach()
+  await attach()
+  const uploads = join(acting.dataDir, 'tmp', 'uploads')
+  const [first = '', second = ''] = copiesOf(acting)
+  assert.ok(first !== '' && second !== '' && first !== second)
+  const modes = [uploads, join(uploads, first), join(uploads, first, 'path-marker.txt')].map((path) => statSync(path).mode & 0o777)
+  assert.deepEqual(modes, [0o700, 0o700, 0o600])
+  const { tabId } = acting
+  await acting.open('/upload')
+  await attach()
+  assert.equal(copiesOf(acting).length, 3)
+  await acting.agent.call('DELETE', `/tabs/${tabId}`)
+  await waitFor('the end of two copies', () => copiesOf(acting).length === 1)
+  // Something that no tab knows of.
+  mkdirSync(join(uploads, 'left'))
+  await acting.engine.engine.stop()
+  assert.ok(!existsSync(uploads))
+})
+
+test('only the scheme is shown of a frame that is not on the web', async (t) => {
+  const { acting, page, path } = await setup(t)
+  const input = '<input id="file" type="file">'
+  const sources: Array<[string, string]> = [
+    ['data:', `frame.src = 'data:text/html,${input}' + '<!--' + 'x'.repeat(1500000) + '-->'`],
+    ['blob:', `frame.src = URL.createObjectURL(new Blob(['${input}'], { type: 'text/html' }))`],
+    ['about:', `frame.srcdoc = '${input}'`],
+  ]
+  for (const [scheme, source] of sources) {
+    await page.evaluate(`{ document.body.innerHTML = '<iframe></iframe>'; const frame = document.querySelector('iframe'); ${source} }`)
+    const ref = await waitForInput(acting)
+    const call = acting.act([{ type: 'upload', ref, path }])
+    const question = await acting.question(acting.questions.length)
+    await acting.answer(question, true)
+    await call
+    assert.deepEqual(question.summary, { path, size: 11, target: `${scheme} (not a web address)`, page: `${acting.site.url}/upload` })
+  }
+})
 
 test('an answer is worth nothing when a link points to another file', async (t) => {
   const { acting, page, folder, upload } = await setup(t)
