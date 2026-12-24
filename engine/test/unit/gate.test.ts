@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { connect } from 'node:net'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { checkRequest } from '../../src/api/gate.ts'
@@ -97,6 +98,38 @@ test('any Origin is refused, also with the token', async (t) => {
     const request = rawRequest('GET /v1/status HTTP/1.1', [host, AUTHORIZATION, `Origin: ${origin}`])
     assertError(await sendRaw(agent.port, request), 403, 'forbidden')
   }
+})
+
+test('an Origin behind 1,000 other headers is seen', async (t) => {
+  const { agent, host } = await start(t)
+  const filler = Array<string>(1_000).fill('a: b')
+  const call = (...headers: string[]) =>
+    sendRaw(agent.port, rawRequest('GET /v1/status HTTP/1.1', [host, AUTHORIZATION, ...filler, ...headers]))
+  assertError(await call('Origin: https://example.com'), 403, 'forbidden')
+  assertError(await call(`Host: example.com:${agent.port}`), 403, 'forbidden')
+  assert.equal((await call()).status, 200)
+})
+
+test('a client that waits before it sends its body is told to go on only after the gate', async (t) => {
+  const { agent, host, engine } = await start(t)
+  const body = '{"name":"work"}'
+  const send = async (...headers: string[]): Promise<string> => {
+    const socket = connect({ port: agent.port, host: '127.0.0.1' })
+    let text = ''
+    socket.setEncoding('utf8').on('data', (chunk: string) => {
+      text += chunk
+      if (text === 'HTTP/1.1 100 Continue\r\n\r\n') socket.write(body)
+    })
+    const lines = [host, 'Expect: 100-continue', 'Content-Type: application/json', `Content-Length: ${body.length}`]
+    socket.write(rawRequest('POST /v1/profiles HTTP/1.1', [...lines, ...headers]))
+    await new Promise((resolve) => socket.once('close', resolve))
+    return text
+  }
+  assert.match(await send(), /^HTTP\/1\.1 401 /)
+  assert.match(await send(AUTHORIZATION, 'Origin: https://example.com'), /^HTTP\/1\.1 403 /)
+  assert.equal(engine.state.profiles.length, 0)
+  assert.match(await send(AUTHORIZATION), /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 201 /)
+  assert.equal(engine.state.profiles[0]?.name, 'work')
 })
 
 test('a request that a page made is refused by its Sec-Fetch-Site', async (t) => {

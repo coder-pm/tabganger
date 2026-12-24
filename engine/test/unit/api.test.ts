@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, join } from 'node:path'
@@ -7,11 +7,12 @@ import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { EngineConfig } from '../../src/engine.ts'
+import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
 import { Agent, rawRequest, sendRaw } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
-import { FakeDriver } from '../helpers/fake-driver.ts'
+import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
 import { pickPort } from '../helpers/ports.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -100,7 +101,74 @@ test('a profile is found by its id and by every way to write its name', async (t
   }
 })
 
+test('agents can not create a profile over the limit and the user can', async (t) => {
+  const { engine, agent } = await setup(t, { limits: { profiles: 2 } })
+  await engine.create('work')
+  const create = (name: string) => agent.call('POST', '/profiles', { body: { name } })
+  assert.equal((await create('lab-a')).status, 201)
+  await agent.fails(429, 'too_many_profiles', 'POST', '/profiles', { body: { name: 'lab-b' } })
+  assert.equal(engine.state.profiles.length, 2)
+  const profileId = await engine.create('lab-b')
+  await engine.ok({ type: 'profiles.delete', profileId })
+  await agent.fails(429, 'too_many_profiles', 'POST', '/profiles', { body: { name: 'lab-b' } })
+})
+
+test('a profile that is being deleted is not listed, not found and not counted', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const [session] = driver.sessions
+  assert.ok(session)
+  session.stuck = true
+  const deleting = engine.ok({ type: 'profiles.delete', profileId })
+  await waitFor('the delete to start', () => session.closes === 1)
+  assert.equal(engine.profile(profileId)?.status, 'deleting')
+  assert.deepEqual((await agent.call('GET', '/profiles')).body, { profiles: [] })
+  assert.equal(((await agent.call('GET', '/status')).body as { profiles: number }).profiles, 0)
+  await agent.fails(404, 'profile_not_found', 'GET', `/profiles/${profileId}/tabs`)
+  session.end()
+  await deleting
+})
+
 // Schemas
+
+test('a body of 1 MB passes and one byte more is too large', async (t) => {
+  const { agent } = await setup(t)
+  const bodyOf = (bytes: number): string => `{"name":"${'x'.repeat(bytes - 11)}"}`
+  assert.equal(bodyOf(1_048_576).length, 1_048_576)
+  await agent.fails(400, 'name_invalid', 'POST', '/profiles', { text: bodyOf(1_048_576) })
+  await agent.fails(413, 'too_large', 'POST', '/profiles', { text: bodyOf(1_048_577) })
+})
+
+test('the limits are the ones in the documentation', () => {
+  const text = readFileSync(join(import.meta.dirname, '../../../docs/api.md'), 'utf8')
+  const number = (pattern: RegExp): number => {
+    const found = [...text.matchAll(pattern)].map((match) => Number(match[1]?.replaceAll(',', '')))
+    // The page may name a number more than once, but only one number.
+    assert.equal(new Set(found).size, 1, `${pattern}: ${found.join()}`)
+    return found[0] ?? NaN
+  }
+  assert.deepEqual(
+    {
+      profiles: number(/there are (\d+) profiles/gi),
+      tabsPerProfile: number(/(?:holds|has) (\d+) tabs/g),
+      idleTabMs: number(/closes after (\d+) minutes without a call/g) * 60_000,
+      approvalMs: number(/(?:answer after|answer in) (\d+) seconds/g) * 1_000,
+      navigationMs: number(/from 1 to 300000\. The default is (\d+)\.\n/g),
+      captureMs: number(/from 1 to 300000\. The default is (\d+)\. It covers/g),
+      maxJobMs: number(/`timeoutMs` is a whole number from 1 to (\d+)/g),
+      maxChallengeMs: number(/`challengeTimeoutMs` is a whole number from 0 to (\d+)/g),
+      lazySteps: number(/scrolls (\d+) steps/g),
+      lazyMs: number(/steps and (\d+) seconds at most/g) * 1_000,
+      settleMs: number(/waits up to (\d+) seconds there/g) * 1_000,
+      maxCaptureHeight: number(/PNG ends at ([\d,]+) CSS pixels/g),
+      // These two are inner workings and not on the page.
+      quietMs: DEFAULT_LIMITS.quietMs,
+      sliceHeight: DEFAULT_LIMITS.sliceHeight,
+    },
+    DEFAULT_LIMITS,
+  )
+})
 
 test('a body with a wrong or an unknown field is refused and changes nothing', async (t) => {
   const { engine, agent, driver } = await setup(t, { approve: 'allow' })
@@ -210,6 +278,135 @@ test('a tab in a profile whose browser is missing or does not start', async (t) 
   await agent.fails(503, 'browser_missing', 'POST', '/profiles/work/tabs', { body })
 })
 
+test('calls that have ended open no more tabs and do not hold up the user', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const [session] = driver.sessions
+  assert.ok(session)
+  const arrival = Promise.withResolvers<ReturnType<typeof fakePage>>()
+  session.newTab = () => arrival.promise
+  const open = (timeoutMs: number) => agent.call('POST', '/profiles/work/tabs', { body: { url: 'http://127.0.0.1/', timeoutMs } })
+
+  // The first one is at the browser when its time is up. The others wait for it.
+  const first = open(100)
+  await waitFor('the first tab', () => session.opened === 1)
+  const answers = await Promise.all([first, ...Array.from({ length: 40 }, () => open(1))])
+  // Each counts until its opening is over, so the backlog has a limit.
+  const count = (status: number): number => answers.filter((answer) => answer.status === status).length
+  assert.deepEqual([count(504), count(429)], [20, 21])
+  await agent.fails(429, 'too_many_tabs', 'POST', '/profiles/work/tabs', { body: { url: 'http://127.0.0.1/' } })
+  assert.equal(session.opened, 1)
+
+  arrival.resolve(fakePage())
+  await waitFor('the late tab to close', () => session.closed === 1)
+  assert.equal((await open(5_000)).status, 201)
+  assert.equal(session.opened, 2)
+  const started = Date.now()
+  await engine.ok({ type: 'profile.close', profileId })
+  assert.ok(Date.now() - started < 500)
+  assert.deepEqual([session.opened, session.closed], [2, 1])
+})
+
+test('calls that have ended do not start the browser', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  await engine.create('work')
+  const open = (timeoutMs: number) => agent.call('POST', '/profiles/work/tabs', { body: { url: 'http://127.0.0.1/', timeoutMs } })
+  const short = async (): Promise<number[]> => (await Promise.all([open(1), open(1), open(1)])).map(({ status }) => status)
+  assert.deepEqual(await short(), [504, 504, 504])
+  await sleep(100)
+  assert.equal(driver.launches.length, 0)
+
+  // The same behind a launch that fails later.
+  const launch = Promise.withResolvers<void>()
+  driver.beforeLaunch = () => launch.promise
+  const failing = open(5_000)
+  await waitFor('the launch', () => driver.launches.length === 1)
+  assert.deepEqual(await short(), [504, 504, 504])
+  launch.reject(new Error('failed'))
+  assert.equal((await failing).status, 502)
+  await sleep(100)
+  assert.equal(driver.launches.length, 1)
+})
+
+test('a call that ends during the launch opens no tab', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  const launch = Promise.withResolvers<void>()
+  driver.beforeLaunch = () => launch.promise
+  const body = { url: 'http://127.0.0.1/', timeoutMs: 100 }
+  await agent.fails(504, 'timeout', 'POST', '/profiles/work/tabs', { body })
+  launch.resolve()
+  await waitFor('the browser', () => engine.profile(profileId)?.status === 'running')
+  await sleep(20)
+  assert.equal(driver.sessions[0]?.opened, 0)
+})
+
+test('the text of an unknown error reaches neither the agent nor the log', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  await engine.create('work')
+  const log = captureLog(t)
+  const body = { url: 'http://127.0.0.1/' }
+  const secret = () => Promise.reject(new Error('http://127.0.0.1/secret-marker'))
+  driver.beforeLaunch = secret
+  driver.onStatus = secret
+  const opened = await agent.fails(500, 'internal', 'POST', '/profiles/work/tabs', { body })
+  assert.equal(opened.tabId, undefined)
+
+  // On a tab that stays open the answer names the tab.
+  driver.beforeLaunch = () => Promise.resolve()
+  const page = fakePage()
+  driver.onLaunch = (session) => (session.newTab = () => Promise.resolve(page))
+  const { id } = await agent.openTab('work', body.url)
+  page.url = () => {
+    throw new Error('http://127.0.0.1/secret-marker')
+  }
+  const moved = await agent.fails(500, 'internal', 'POST', `/tabs/${id}/navigate`, { body })
+  assert.equal(moved.tabId, id)
+  page.url = () => body.url
+  assert.equal((await agent.navigate(id, body.url)).title, 'Fake')
+  for (const { message } of [opened, moved]) assert.match(message, /went wrong in the engine/)
+  assert.match(log(), /an API call failed/)
+  assert.ok(!log().includes('secret-marker'), log())
+})
+
+test('a page that never holds still is answered with its last known title and status', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  await engine.create('work')
+  const page = fakePage()
+  driver.onLaunch = (session) => (session.newTab = () => Promise.resolve(page))
+  const url = 'http://127.0.0.1/'
+  const tab = await agent.openTab('work', url)
+  assert.deepEqual([tab.title, tab.status], ['Fake', 200])
+  page.evaluate = () => Promise.reject(new Error('Execution context was destroyed'))
+  assert.deepEqual(await agent.navigate(tab.id, url), tab)
+  assert.deepEqual(await agent.tabs('work'), [tab])
+  const other = await agent.openTab('work', url)
+  assert.deepEqual([other.title, other.status], ['', null])
+})
+
+test('a folder that can not be removed is reported without its path', async (t) => {
+  const dataDir = tempDir(t)
+  const engine = await new TestEngine(t, new FakeDriver(), dataDir, { approve: 'allow' }).start()
+  const locked = join(dataDir, 'profiles', await engine.create('work'), 'locked')
+  mkdirSync(locked, { recursive: true })
+  writeFileSync(join(locked, 'Cookies'), 'x')
+  chmodSync(locked, 0o500)
+  onCleanup(t, () => chmodSync(locked, 0o700))
+  const { message } = await new Agent(engine.state.api.port).fails(500, 'delete_incomplete', 'DELETE', '/profiles/work')
+  assert.ok(!message.includes(dataDir) && !message.includes('/'), message)
+  assert.deepEqual(engine.state.profiles, [])
+})
+
+test('a deleted profile is no longer the default one', async (t) => {
+  const { engine, agent } = await setup(t)
+  const defaultProfile = await engine.create('work')
+  await engine.ok({ type: 'settings.update', defaultProfile })
+  await engine.ok({ type: 'profiles.delete', profileId: defaultProfile })
+  const { message } = await agent.fails(400, 'bad_request', 'POST', '/capture', { body: { url: 'http://127.0.0.1/', format: 'png' } })
+  assert.match(message, /no default profile/)
+})
+
 // Approvals
 
 test('a rename happens after the user allowed it', async (t) => {
@@ -279,6 +476,50 @@ for (const [method, body] of [['PATCH', { name: 'lab-a' }], ['DELETE', undefined
     assert.equal(engine.profile(profileId)?.name, 'work')
   })
 }
+
+for (const [method, body] of [['PATCH', { name: 'lab-a' }], ['DELETE', undefined]] as const) {
+  test(`${method} allowed at the moment the token changes changes nothing`, async (t) => {
+    const { engine, agent } = await setup(t)
+    const profileId = await engine.create('work')
+    const calling = agent.fails(401, 'unauthorized', method, `/profiles/${profileId}`, { body })
+    const { requestId } = await nextQuestion(engine)
+    await Promise.all([
+      engine.ok({ type: 'approval.resolve', requestId, allow: true }),
+      engine.ok({ type: 'settings.update', token: NEW_TOKEN }),
+    ])
+    await calling
+    await sleep(20)
+    assert.equal(engine.profile(profileId)?.name, 'work')
+  })
+}
+
+test('the user is asked one question of a kind about a profile at a time', async (t) => {
+  const { engine, agent } = await setup(t)
+  const [profileId, other] = [await engine.create('work'), await engine.create('lab-a')]
+  const rename = { body: { name: 'home' } }
+  const pending = async (): Promise<void> => {
+    await agent.fails(409, 'approval_pending', 'PATCH', `/profiles/${profileId}`, rename)
+    await agent.fails(409, 'approval_pending', 'DELETE', `/profiles/${profileId}`)
+  }
+  const denied = [agent.fails(403, 'approval_denied', 'PATCH', `/profiles/${profileId}`, rename)]
+  await nextQuestion(engine)
+  denied.push(agent.fails(403, 'approval_denied', 'DELETE', `/profiles/${profileId}`))
+  await nextQuestion(engine, 2)
+  await pending()
+  // Another profile has questions of its own.
+  denied.push(agent.fails(403, 'approval_denied', 'DELETE', `/profiles/${other}`))
+  await nextQuestion(engine, 3)
+  await pending()
+  assert.equal(engine.state.approvals.length, 3)
+  for (const { requestId } of engine.state.approvals) {
+    await engine.ok({ type: 'approval.resolve', requestId, allow: false })
+  }
+  await Promise.all(denied)
+
+  const again = agent.call('DELETE', `/profiles/${profileId}`)
+  await engine.ok({ type: 'approval.resolve', requestId: (await nextQuestion(engine, 4)).requestId, allow: true })
+  assert.equal((await again).status, 204)
+})
 
 test('nobody is asked about a name that can not be used', async (t) => {
   const { engine, agent } = await setup(t)
@@ -455,6 +696,28 @@ test('stop ends open calls with an answer, takes no new ones and frees the port'
   assert.deepEqual(closed(engine), [{ requestId, reason: 'shutdown' }])
   await assert.rejects(agent.call('GET', '/status'), { name: 'TypeError' })
   assert.equal((await new TestEngine(t, new FakeDriver(), tempDir(t), { port: agent.port }).start()).state.api.listening, true)
+})
+
+test('a call that arrives while the engine stops is refused', async (t) => {
+  const { engine, agent } = await setup(t)
+  const body = '{"name":"work"}'
+  const socket = connect({ port: agent.port, host: '127.0.0.1' })
+  let text = ''
+  socket.setEncoding('utf8').on('data', (chunk: string) => (text += chunk))
+  const request = rawRequest(
+    'POST /v1/profiles HTTP/1.1',
+    [`Host: 127.0.0.1:${agent.port}`, `Authorization: Bearer ${TOKEN}`, 'Content-Type: application/json', `Content-Length: ${body.length}`],
+    body,
+  )
+  // A connection with half a request on it stays open for a moment.
+  socket.write(request.slice(0, 40))
+  await sleep(50)
+  const stopping = engine.engine.stop()
+  socket.write(request.slice(40))
+  await new Promise((resolve) => socket.once('close', resolve))
+  assert.match(text, /^HTTP\/1\.1 503 [^]*"shutting_down"/)
+  assert.equal(await stopping, true)
+  assert.deepEqual(engine.state.profiles, [])
 })
 
 test('the log has method, route, status and time of a call and nothing it carried', async (t) => {

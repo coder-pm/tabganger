@@ -28,7 +28,7 @@ The API checks these rules in this order, before it looks at the path or the bod
 3. `Sec-Fetch-Site` is absent or `none`. Anything else gets 403.
 4. The header `Authorization: Bearer <token>` has the right token. Anything else gets 401. A token in the URL does not count.
 
-A body is JSON with the header `Content-Type: application/json` and 1 MB at most. A field that a call does not take is refused with 400. So is a value of the wrong type, such as `"7"` for a number.
+A body is JSON with the header `Content-Type: application/json` and 1 MB (1,048,576 bytes) at most. A field that a call does not take is refused with 400. So is a value of the wrong type, such as `"7"` for a number.
 
 Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. No answer has a CORS header.
 
@@ -136,7 +136,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 }
 ```
 
-The answer comes after the page has loaded. `url` is the address after all redirects. `status` is the HTTP status of the page, or `null` when the page did not come from a web server. A page with the status 404 or 500 has loaded, so the call succeeds.
+The answer comes after the page has loaded. `url` is the address after all redirects. `status` is the HTTP status of the page, or `null` when the page did not come from a web server. A page with the status 404 or 500 has loaded, so the call succeeds. If a page keeps moving itself on to another address, `title` and `status` are the last ones the engine saw. For a new tab they can be empty and `null`.
 
 Open another page in the same tab:
 
@@ -225,7 +225,9 @@ A name is made of the time in UTC, the id of the profile and six random characte
 
 If a site sends the tab to a page to sign in, the call gets 409 `login_required`. The tab stays open and the error has its `tabId`. Ask the user to sign in there, then repeat the call with `POST /tabs/{tabId}/navigate`.
 
-The check is a rule of thumb. It looks at the address after the redirects. A path segment such as `login`, `signin`, `sso` or `auth` counts. So does a host that starts with `accounts.`, `login.`, `signin.`, `auth.` or `sso.`. If the requested address already had such a sign, the check does not count it again. It misses a site that shows its login form without a redirect. If it is wrong for a page, send `"allowLogin": true`.
+The check is a rule of thumb. It looks at the address after the redirects. A path segment such as `login`, `signin`, `sso` or `auth` counts. So does a host that starts with `accounts.`, `login.`, `signin.`, `auth.` or `sso.`. A request for a path that ends in a sign-in word, such as `/login`, is a direct visit to a sign-in page and gets that page. If the requested host already starts with one of these prefixes, the host does not count. It misses a site that shows its login form without a redirect. If it is wrong for a page, send `"allowLogin": true`.
+
+A site can also ask for a user name and password in a dialog of the browser (HTTP Basic authentication). The API can't fill in that dialog, so the call gets 502 `navigation_failed` with a message that says so.
 
 ## What the user must allow
 
@@ -241,16 +243,19 @@ The answer to a question is one line with the `requestId` from the request:
 {"type":"approval.resolve","id":"1","requestId":"<requestId of the question>","allow":true}
 ```
 
+For each profile one question to rename it and one to delete it can be open. Another call of the same kind gets 409 `approval_pending`. Wait for the answer to the first one.
+
 A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
 ## Limits
 
-- A profile holds 20 tabs opened through the API. One more gets 429 `too_many_tabs`. A tab opened by a page counts too. If it is one too many, it is closed.
+- When there are 100 profiles, `POST /profiles` gets 429 `too_many_profiles`. A `profiles.create` line on stdin still works.
+- A profile holds 20 tabs opened through the API. One more gets 429 `too_many_tabs`. A tab opened by a page counts too. If it is one too many, it is closed. It is also closed if the tab that opened it is gone by then. A tab that is still being opened for a call that has ended counts until it is closed.
 - A tab closes after 30 minutes without a call on it. Listing the tabs is not a call on them.
 - Calls on one tab run one after another. The time in `timeoutMs` includes the wait for the calls before it and the start of the browser.
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`.
-- When the client disconnects, the page stops loading and a capture ends without a file. A tab that the call was about to open is closed.
-- Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab or its browser ends.
+- When the client disconnects, the page stops loading and a capture ends without a file. If the page does not stop within a second, its tab is closed. A tab that the call was about to open is closed.
+- Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
 - When the token changes, every call that is still open gets 401.
 
 ## Errors
@@ -261,7 +266,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -277,9 +282,11 @@ Every error has this shape:
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
 | 409 | `approval_stale` | the profile was renamed while the user was asked |
+| 409 | `approval_pending` | the user is already being asked the same about this profile |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
 | 429 | `too_many_tabs` | the profile has 20 tabs open |
+| 429 | `too_many_profiles` | there are 100 profiles |
 | 500 | `internal` | something failed in the engine, its log has the details |
 | 500 | `delete_incomplete` | the profile is gone but its folder could not be removed yet |
 | 502 | `navigation_failed` | the page could not be loaded |

@@ -44,6 +44,10 @@ for (const [requested, final] of [
   [`${site}/inbox`, 'https://login.example.org/'],
   [`${site}/inbox`, 'https://www.example.com/sso'],
   ['https://accounts.example.com/settings', 'https://accounts.example.com/signin'],
+  // A sign-in word in the middle of the requested path does not make it a sign-in page.
+  [`${site}/auth/settings`, `${site}/login`],
+  [`${site}/auth/settings`, `${site}/signin?next=/auth/settings`],
+  [`${site}/sso/start`, `${site}/login`],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -61,6 +65,8 @@ for (const [requested, final] of [
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
   [`${site}/login`, `${site}/en/login`],
+  [`${site}/en/Login/`, `${site}/sso/start`],
+  [`${site}/login`, 'https://accounts.example.com/start'],
   ['https://accounts.example.com/', 'https://accounts.example.com/start'],
   [`${site}/inbox`, 'chrome-error://chromewebdata/'],
 ] as const) {

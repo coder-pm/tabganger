@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { ApiError, EndedError } from './api/errors.ts'
 import type { ApiHost, ApiProfile, ApiStatus, CapturedFile } from './api/routes.ts'
 import { ApiServer } from './api/server.ts'
@@ -106,7 +107,7 @@ export class Engine implements ApiHost {
     this.tabs = new Tabs({
       limits: this.limits,
       tmpDir: this.#paths.tmpDir,
-      openPage: (profileId) => this.#openPage(profileId),
+      openPage: (profileId, signal) => this.#openPage(profileId, signal),
     })
     this.#approvals = new Approvals({
       mode: options.config.approve,
@@ -206,6 +207,12 @@ export class Engine implements ApiHost {
   }
 
   createProfile(name: string): ApiProfile {
+    if (this.#profiles.all().length >= this.limits.profiles) {
+      throw new ApiError(
+        'too_many_profiles',
+        `There are already ${this.limits.profiles} profiles. Use one of them or delete one, then try again.`,
+      )
+    }
     return this.#apiView(this.#create(name))
   }
 
@@ -487,18 +494,30 @@ export class Engine implements ApiHost {
     return this.#withBrowser(profileId, (session) => session.show())
   }
 
-  #openPage(profileId: string): Promise<OpenPage> {
-    return this.#withBrowser(profileId, async (session) => {
-      const page = await session.openTab()
-      await session.background()
-      return { session, page }
-    })
+  async #openPage(profileId: string, signal: AbortSignal): Promise<OpenPage> {
+    return await this.#withBrowser(
+      profileId,
+      async (session) => {
+        const page = await session.openTab()
+        await session.background()
+        return { session, page }
+      },
+      signal,
+    )
   }
 
-  /** Runs the work on the profile's browser, which is started first if it does not run. */
-  #withBrowser<T>(profileId: string, work: (session: BrowserSession) => Promise<T>): Promise<T> {
+  /**
+   * Runs the work on the profile's browser, which is started first if it does not run. Once the
+   * signal has fired, nothing new is started.
+   */
+  #withBrowser<T>(
+    profileId: string,
+    work: (session: BrowserSession) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const slot = this.#slot(profileId)
     return this.#enqueue(slot, async () => {
+      signal?.throwIfAborted()
       if (slot.deleting) throw profileNotFound()
       if (slot.session) {
         try {
@@ -512,7 +531,13 @@ export class Engine implements ApiHost {
           if (slot.deleting) throw profileNotFound()
         }
       }
+      if (signal) {
+        // A deadline that is due by now fires first, so no browser starts for a call that is over.
+        await sleep(1)
+        signal.throwIfAborted()
+      }
       const session = await this.#launch(slot, this.#profiles.get(profileId))
+      signal?.throwIfAborted()
       try {
         return await work(session)
       } catch (error) {
@@ -537,7 +562,7 @@ export class Engine implements ApiHost {
       })
       .then((session) => {
         slot.session = session
-        session.onPopup((opener, popup) => this.tabs.adopt(opener, popup))
+        session.onPopup((opener, page) => this.tabs.adopt(slot.profileId, { session, page }, opener))
         slot.ended = new Promise((resolve) => {
           session.onClosed(() => {
             slot.session = null

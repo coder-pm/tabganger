@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Page } from 'patchright'
 import type { ApiErrorCode } from './api/errors.ts'
-import { ApiError, EndedError } from './api/errors.ts'
+import { ApiError, EndedError, toApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
@@ -68,8 +68,11 @@ interface Options {
   limits: Limits
   /** For captures on their way to the client. */
   tmpDir: string
-  /** Opens an empty tab. Starts the profile's browser first if it does not run. */
-  openPage: (profileId: string) => Promise<OpenPage>
+  /**
+   * Opens an empty tab. Starts the profile's browser first if it does not run. Starts nothing more
+   * once the signal has fired.
+   */
+  openPage: (profileId: string, signal: AbortSignal) => Promise<OpenPage>
 }
 
 /** The tabs of agents. Tabs the user opened are not in here. */
@@ -186,7 +189,8 @@ export class Tabs {
     try {
       return await this.#run(tab, job, (step) => work(tab, step, job))
     } catch (error) {
-      throw error instanceof ApiError && this.#tabs.has(tabId) ? error.withTab(tabId) : error
+      const known = toApiError(error)
+      throw this.#tabs.has(tabId) ? known.withTab(tabId) : known
     } finally {
       job.end()
     }
@@ -196,17 +200,16 @@ export class Tabs {
     await this.#close(this.#get(tabId))
   }
 
-  /** Takes in a tab that a page in an agent's tab has opened. */
-  adopt(opener: Page, popup: Page): void {
-    const tab = [...this.#tabs.values()].find(({ page }) => page === opener)
-    if (!tab || popup.isClosed()) return
-    const { profileId, session } = tab
-    if (this.#isFull(profileId)) {
-      log.warn('a tab opened by a page was closed, the profile has too many', { profileId })
-      session.closeTab(popup).catch(logCloseFailure)
+  /** Takes in a tab that a page in an agent's tab has opened. Closes it when that tab is gone. */
+  adopt(profileId: string, popup: OpenPage, opener: Page | null): void {
+    if (popup.page.isClosed()) return
+    const known = this.#of(profileId).some(({ page }) => page === opener)
+    if (known && !this.#isFull(profileId)) {
+      this.#watchIdle(this.#add(profileId, popup))
       return
     }
-    this.#watchIdle(this.#add(profileId, { session, page: popup }))
+    log.warn('a tab opened by a page was closed', { profileId, reason: known ? 'too_many_tabs' : 'opener_gone' })
+    popup.session.closeTab(popup.page).catch(logCloseFailure)
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. */
@@ -231,20 +234,21 @@ export class Tabs {
 
   async #newTab(profileId: string, job: Job): Promise<Tab> {
     this.#opening.push(profileId)
+    const arrived = (): void => void this.#opening.splice(this.#opening.indexOf(profileId), 1)
+    const opening = this.#openPage(profileId, job.signal)
     try {
-      const opening = this.#openPage(profileId)
-      let opened: OpenPage
-      try {
-        opened = await unlessAborted(opening, job.signal)
-      } catch (error) {
-        // The tab may still come. Nobody waits for it any more.
-        opening.then(({ session, page }) => session.closeTab(page)).catch(() => {})
-        throw error
-      }
+      const opened = await unlessAborted(opening, job.signal)
       if (opened.page.isClosed()) throw tabGone()
-      return this.#add(profileId, opened)
-    } finally {
-      this.#opening.splice(this.#opening.indexOf(profileId), 1)
+      const tab = this.#add(profileId, opened)
+      arrived()
+      return tab
+    } catch (error) {
+      // The tab may still come. Nobody waits for it any more, but it counts until it is gone.
+      void opening
+        .then(({ session, page }) => session.closeTab(page))
+        .catch(() => {})
+        .finally(arrived)
+      throw error
     }
   }
 
@@ -263,6 +267,10 @@ export class Tabs {
     }
     this.#tabs.set(tab.id, tab)
     page.once('close', () => this.#forget(tab))
+    page.once('crash', () => {
+      log.warn('a tab crashed and is closed', { profileId })
+      void this.#closeQuietly(tab)
+    })
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame() && frame.url().startsWith('chrome-error:')) tab.errorPages++
     })
@@ -322,8 +330,8 @@ export class Tabs {
     try {
       await load(tab, step, visit)
     } catch (error) {
-      // After a timeout the tab is closed.
-      if (job.signal.aborted && !isTimeout(error)) await stopLoading(tab.page)
+      // After a timeout the tab is closed. A page that can't be stopped would go on beside the next job.
+      if (job.signal.aborted && !isTimeout(error) && !(await stopLoading(tab.page))) await this.#closeQuietly(tab)
       throw error
     }
   }
@@ -364,7 +372,14 @@ async function load(tab: Tab, step: Step, { url, allowLogin }: Visit): Promise<v
     }
     throw new ApiError('navigation_failed', message)
   }
-  await step(() => readPage(tab))
+  try {
+    await step(() => readPage(tab))
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    // The page goes on to another one again and again. What was last known has to do, as in the list.
+    // A tab that is being closed looks the same for a moment.
+    await step(() => sleep(CLOSED_SIGN_MS))
+  }
   if (!allowLogin && sentToSignIn(url, page.url())) {
     throw new ApiError(
       'login_required',
@@ -380,6 +395,12 @@ function navigationFailure(error: unknown): { name: string | null; message: stri
     return { name: null, message: 'This address is a download. Tabs of the API do not save downloads. Open another address.' }
   }
   const name = /^page\.goto: net::(ERR_[A-Z0-9_]+) at /.exec(text)?.[1] ?? null
+  if (name === 'ERR_INVALID_AUTH_CREDENTIALS') {
+    return {
+      name,
+      message: `The site asks for a user name and password in a dialog of the browser, which the API can't fill in. Open another address. The browser reports net::${name}.`,
+    }
+  }
   const reason = name === null ? '' : ` The browser reports net::${name}.`
   return { name, message: `The page could not be loaded.${reason} Check the address and try again.` }
 }
@@ -397,18 +418,20 @@ async function readPage(tab: Tab): Promise<void> {
   tab.status = status || null
 }
 
-/** Ends a load that nobody waits for any more. */
-async function stopLoading(page: Page): Promise<void> {
+/** Ends a load that nobody waits for any more. Returns false when the page does not react. */
+async function stopLoading(page: Page): Promise<boolean> {
   try {
     const stopped = async (): Promise<void> => {
       const protocol = await page.context().newCDPSession(page)
       await protocol.send('Page.stopLoading')
       await protocol.detach()
     }
-    if (!(await within(stopped(), STOP_LOADING_LIMIT_MS))) log.warn('a page did not stop loading in time')
+    if (await within(stopped(), STOP_LOADING_LIMIT_MS)) return true
+    log.warn('a page did not stop loading in time')
   } catch (error) {
     if (!page.isClosed()) log.warn('a page did not stop loading', errorFields(error))
   }
+  return false
 }
 
 function view({ id, profileId, page, title, status }: Tab): TabView {

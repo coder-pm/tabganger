@@ -38,24 +38,40 @@ const object =
   }
 const anyObject: Check = (value, path) => assert.ok(typeof value === 'object' && value !== null, path)
 
+const time: Check = (value, path) => assert.equal(new Date(String(value)).toISOString(), value, path)
+
 const profile = object({
   id: (value, path) => assert.match(String(value), /^p_[a-z2-7]{12}$/, path),
   name: text,
   askBeforeSubmit: flag,
-  createdAt: (value, path) => assert.equal(new Date(String(value)).toISOString(), value, path),
+  createdAt: time,
   status: oneOf(...PROFILE_STATUSES),
   pid: nullable(number),
 })
 
-const approval = {
+/** What a question shows, by its kind. */
+const SUMMARIES: Record<string, Check> = {
+  'profile.delete': object({ name: text, createdAt: time }),
+  'profile.rename': object({ from: text, to: text }),
+}
+
+const approvalFields = {
   requestId: text,
-  kind: oneOf('profile.delete', 'profile.rename', 'submit', 'upload'),
+  kind: oneOf(...Object.keys(SUMMARIES)),
   profileId: text,
   profileName: text,
   url: nullable(text),
-  expiresAt: text,
+  expiresAt: time,
   summary: anyObject,
 }
+
+const approval =
+  (extra: Record<string, Check> = {}): Check =>
+  (value, path) => {
+    object({ ...extra, ...approvalFields })(value, path)
+    const { kind, summary } = value as { kind: string; summary: unknown }
+    SUMMARIES[kind]?.(summary, `${path}.summary`)
+  }
 
 const errorCode = oneOf(...ERROR_CODES)
 
@@ -88,14 +104,14 @@ const MESSAGES: Record<string, Check> = {
     attention: list(
       object({ kind: text, profileId: text, tabId: text, url: text, since: text }, ['challenge']),
     ),
-    approvals: list(object(approval)),
+    approvals: list(approval()),
   }),
   fatal: object({
     type: text,
     code: oneOf(...FATAL_CODES),
     message: text,
   }),
-  'approval.request': object({ type: text, ...approval }),
+  'approval.request': approval({ type: text }),
   'approval.closed': object({
     type: text,
     requestId: text,

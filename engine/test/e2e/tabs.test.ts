@@ -146,8 +146,8 @@ test('a page whose script loops gives 504, loses its tab and holds up nothing el
 })
 
 test('a tab with a looping script is still listed and can be closed while a call hangs', async (t) => {
-  const { agent, site, shown } = await setup(t)
-  const { id } = await agent.openTab('work', `${site.url}/loop?ms=300`)
+  const { agent, site, page, shown } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/`)
   const hanging = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
   await shown('/never')
   const waiting = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/` } })
@@ -157,12 +157,28 @@ test('a tab with a looping script is still listed and can be closed while a call
   await Promise.all([hanging, waiting])
   assert.ok(Date.now() - started < 2_000)
 
-  const looping = await agent.openTab('work', `${site.url}/loop?ms=300`)
-  await sleep(500)
+  const looping = await agent.openTab('work', `${site.url}/`)
+  await page('/').evaluate('void setTimeout(() => { for (;;); }, 0)')
+  await sleep(200)
   const asked = Date.now()
   assert.deepEqual(await agent.tabs('work'), [looping])
   assert.ok(Date.now() - asked < 2_500)
   assert.equal((await agent.call('DELETE', `/tabs/${looping.id}`)).status, 204)
+})
+
+test('tabs that hang together are closed together', async (t) => {
+  const { engine, agent, site, profileId } = await setup(t)
+  await agent.openTab('work', `${site.url}/`)
+  const timeoutMs = 5_000
+  const late = await Promise.all(
+    Array.from({ length: 8 }, async () => {
+      const started = Date.now()
+      await agent.fails(504, 'timeout', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/loop`, timeoutMs } })
+      return Date.now() - started - timeoutMs
+    }),
+  )
+  assert.ok(Math.max(...late) < 1_000, late.join())
+  assert.equal(engine.context(profileId).pages().length, 2)
 })
 
 test('a call that ends while the browser still starts leaves no tab behind', async (t) => {
@@ -210,6 +226,64 @@ test('a client that disconnects stops its job', async (t) => {
   await leave('/profiles/work/tabs')
   await waitFor('the tab to close', () => engine.context(profileId).pages().length === 2, 3_000)
   assert.deepEqual(ids(await agent.tabs('work')), [id])
+})
+
+test('a client that leaves a page whose script loops takes the tab with it', async (t) => {
+  const { engine, agent, site, profileId } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const client = new AbortController()
+  const calling = agent.call('POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/loop` }, signal: client.signal })
+  await waitFor('the page', () => site.asked.includes('/loop'))
+  await sleep(500)
+  client.abort()
+  await assert.rejects(calling, { name: 'AbortError' })
+  await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/` } })
+  await waitFor('the tab to close', () => engine.context(profileId).pages().length === 1, 3_000)
+})
+
+test('a crashed tab is closed and its calls end', async (t) => {
+  const { engine, agent, site, profileId, page, shown } = await setup(t)
+  const crash = async (tab: Page): Promise<void> => {
+    const protocol = await engine.context(profileId).newCDPSession(tab)
+    // It never answers.
+    protocol.send('Page.crash').catch(() => {})
+  }
+  const body = { url: `${site.url}/` }
+  const idle = await agent.openTab('work', `${site.url}/nothing`)
+  await crash(page('/nothing'))
+  await waitFor('the tab to go', async () => (await agent.tabs('work')).length === 0, 3_000)
+  const { message } = await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${idle.id}/navigate`, { body })
+  assert.match(message, /Open a new tab/)
+
+  const { id } = await agent.openTab('work', body.url)
+  const running = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
+  const never = await shown('/never')
+  const waiting = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body })
+  await crash(never)
+  await Promise.all([running, waiting])
+  await waitFor('the tabs to close', () => engine.context(profileId).pages().length === 1, 3_000)
+})
+
+test('a page that keeps going on to itself is never an internal error', async (t) => {
+  const { agent, site } = await setup(t)
+  const body = { url: `${site.url}/restless`, timeoutMs: 2_000 }
+  const answers: number[] = []
+  for (let n = 0; n < 8; n++) {
+    const { id } = await agent.openTab('work', `${site.url}/`)
+    const { status, body: answer } = await agent.call('POST', `/tabs/${id}/navigate`, { body })
+    answers.push(status)
+    // The page can cut off the load that was asked for, or never let one come to its end.
+    if (status === 502) assert.equal((answer as { error: { tabId?: string } }).error.tabId, id)
+    else assert.ok(status === 200 || status === 504, answers.join())
+  }
+})
+
+test('a site that asks for a password in a dialog of the browser is named as that', async (t) => {
+  const { agent, site } = await setup(t)
+  const body = { url: `${site.url}/basic` }
+  const { message } = await agent.fails(502, 'navigation_failed', 'POST', '/profiles/work/tabs', { body })
+  assert.match(message, /user name and password in a dialog of the browser.*net::ERR_INVALID_AUTH_CREDENTIALS/)
+  assert.ok(!message.includes('secret-marker'))
 })
 
 test('a profile holds 20 tabs, also when they are opened at once', async (t) => {
@@ -295,6 +369,56 @@ test('a tab opened by a page gets an id, counts and is answered for', async (t) 
   assert.equal((await agent.call('DELETE', `/tabs/${popup?.id}`)).status, 204)
 })
 
+for (const how of ['', '&noopener']) {
+  test(`a tab whose opener closes itself at once is never left without an owner: ${how || 'with an opener'}`, async (t) => {
+    const { engine, agent, site, profileId, page, shown, dataDir } = await setup(t)
+    for (let n = 1; n <= 3; n++) {
+      // The browser lets a page close only a tab that a page has opened, so the closing one is a popup.
+      const { id } = await agent.openTab('work', `${site.url}/popup`)
+      await page('/popup').evaluate(`document.getElementById('open').href = '/opener?close${how}'`)
+      await page('/popup').click('#open')
+      const opener = await shown(`/opener?close${how}`)
+      await waitFor('the opener to get its id', async () => (await agent.tabs('work')).length === 2)
+      await opener.click('button').catch(() => {})
+      await waitFor('the opener to close', () => opener.isClosed())
+      await waitFor('the last tab', () => site.asked.filter((path) => path === '/surprise').length === n)
+      await sleep(700)
+      // Whatever is still open is in the list, beside the tab the browser starts with.
+      assert.equal((await agent.tabs('work')).length, engine.context(profileId).pages().length - 1)
+      for (const tab of await agent.tabs('work')) await agent.call('DELETE', `/tabs/${tab.id}`)
+      await agent.fails(404, 'tab_not_found', 'DELETE', `/tabs/${id}`)
+    }
+    assert.equal(engine.context(profileId).pages().length, 1)
+    assert.equal(existsSync(join(dataDir, 'downloads')), false)
+  })
+}
+
+test('a tab that opens while its opener is being closed is closed too', async (t) => {
+  const { engine, agent, site, profileId, page } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/opener?ms=300`)
+  const opener = page('/opener?ms=300')
+  // A close that takes a while, so that the page still opens its tab.
+  const close = opener.close.bind(opener)
+  opener.close = async () => {
+    await sleep(1_000)
+    await close()
+  }
+  await opener.click('button')
+  assert.equal((await agent.call('DELETE', `/tabs/${id}`)).status, 204)
+  assert.ok(site.asked.includes('/surprise'))
+  await waitFor('the tabs to close', () => engine.context(profileId).pages().length === 1, 2_000)
+  assert.deepEqual(await agent.tabs('work'), [])
+})
+
+test('a tab opened by a page closes when no call touches it', async (t) => {
+  const { engine, agent, site, profileId, page } = await setup(t, { limits: { idleTabMs: 1_500 } })
+  const { id } = await agent.openTab('work', `${site.url}/popup`)
+  await page('/popup').click('#open')
+  const popup = await waitFor('the new tab', async () => ids(await agent.tabs('work')).find((one) => one !== id))
+  await waitFor('both tabs to close', () => engine.context(profileId).pages().length === 1, 4_000)
+  await agent.fails(404, 'tab_not_found', 'DELETE', `/tabs/${popup}`)
+})
+
 test('a dialog does not stop a navigation', async (t) => {
   const { agent, site, page } = await setup(t)
   assert.equal((await agent.openTab('work', `${site.url}/alert`, { timeoutMs: 5_000 })).title, 'Alert')
@@ -342,6 +466,24 @@ for (const [what, end] of [
     await agent.openTab('work', `${site.url}/`)
   })
 }
+
+test('a browser that ends without an answer about a new tab holds up nothing', async (t) => {
+  const { engine, agent, site, profileId } = await setup(t)
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  // What the browser library does when the browser ends at the wrong moment. That moment is rare.
+  let asked = false
+  context.newPage = () => {
+    asked = true
+    return new Promise(() => {})
+  }
+  const calling = agent.fails(503, 'shutting_down', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  await waitFor('the new tab', () => asked)
+  const started = Date.now()
+  assert.equal(await engine.engine.stop(), true)
+  assert.ok(Date.now() - started < 3_000, `${Date.now() - started} ms`)
+  await calling
+})
 
 test('a changed token ends a running navigation and leaves the tab', async (t) => {
   const { engine, agent, site, shown } = await setup(t)

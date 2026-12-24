@@ -49,7 +49,7 @@ An unknown option such as `node src/main.ts --help` prints the list of options.
 - `api-token`, the token of the API, created at the first start and readable only by you
 - `engine.lock.db`, which stops a second engine from using the same folder
 - `engine.pid`, the process id of the running engine
-- `tmp/`, partial browser downloads and the browser's own copies of files you download, emptied at each start
+- `tmp/`, partial browser downloads, captures in progress and the browser's own copies of files you download, emptied at each start
 
 With `--data-dir` you can pick another folder. The engine sets its permissions to 0700 and empties `tmp/` in it, so it only takes a folder that is missing, empty or its own. A folder counts as its own when it holds `engine.lock.db` or `profiles.json`. Any other folder is refused and stays as it was. A token file, a `browsers` folder and `.DS_Store` may be there before the first start. The engine also refuses a data folder in which one of its own files or folders is a symbolic link. To keep the browser somewhere else, use `--browsers-dir`.
 
@@ -75,6 +75,11 @@ These environment variables change a run:
 - `TABGANGER_TEST_BROWSERS_DIR` is the folder with the browser, if it is not `.tabganger/browsers`.
 - `TABGANGER_TEST_NO_SANDBOX=1` turns the browser sandbox off. Some containers need it.
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
+
+Two tests use a program that you can install in addition:
+
+- `convert` from ImageMagick reads the PNG files. Without it the comparison with a second PNG reader is skipped.
+- `pdftotext` from poppler reads the PDF files. Without it the check of the text in a PDF is skipped.
 
 In a Linux container without a display, use `xvfb-run`:
 

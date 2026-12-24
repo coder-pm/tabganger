@@ -142,6 +142,15 @@ export class ApiServer {
     server.removeContentTypeParser('text/plain')
     // Node would refuse an Expect header it does not know by itself.
     server.server.on('checkExpectation', (request, response) => server.routing(request, response))
+    // Node would tell the client to send its body before the gate has seen the request.
+    const waiting = new WeakSet<ServerResponse>()
+    server.server.on('checkContinue', (request, response) => {
+      waiting.add(response)
+      server.routing(request, response)
+    })
+    // By default Node drops every header after the first 1,000 without a word, so the gate would not
+    // see them. The limit on their size stays.
+    server.server.maxHeadersCount = 0
 
     server.decorateRequest('caller')
     server.addHook('onRequest', (request, reply, done) => {
@@ -149,6 +158,7 @@ export class ApiServer {
       const refusal = gate(request) ?? this.#closed
       if (refusal) return done(refusal)
       request.caller = this.#openCall(reply.raw)
+      if (waiting.has(reply.raw)) reply.raw.writeContinue()
       done()
     })
     server.addHook('preHandler', (request, _reply, done) => {

@@ -39,6 +39,12 @@ export class Approvals {
     signal.throwIfAborted()
     if (mode === 'allow') return
     if (mode === 'deny') throw denied()
+    if (this.requests.some(({ kind, profileId }) => kind === question.kind && profileId === question.profileId)) {
+      throw new ApiError(
+        'approval_pending',
+        'The user is already being asked the same about this profile. Wait for the answer, then try again if you still need to.',
+      )
+    }
     const request: ApprovalRequest = {
       requestId: `r_${randomBytes(16).toString('base64url')}`,
       kind: question.kind,

@@ -5,6 +5,7 @@ import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { RunOverrides } from '../../src/run.ts'
 import { startSite } from '../site/server.ts'
@@ -189,5 +190,24 @@ test('the token and the URLs of a call are in no output and in no answer', async
   assert.match(engine.stderr, /info api method=POST route=\/v1\/tabs\/:id\/navigate status=502 ms=\d+/)
   for (const output of [engine.stdout, engine.stderr, JSON.stringify(answers)]) {
     for (const secret of [TOKEN, wrong, 'secret-marker']) assert.ok(!output.includes(secret), output)
+  }
+})
+
+test('a shutdown while a tab is being opened ends the engine cleanly and fast', async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  for (let n = 0; n < 10; n++) {
+    const { engine, agent } = await start(t, { sandbox: SANDBOX, browsersDir: BROWSERS_DIR })
+    const profileId = await engine.create('work')
+    assert.ok((await engine.command({ type: 'profile.open', id: 'open', profileId })).ok)
+    const body = { url: `${site.url}/` }
+    // The engine may be gone before it has answered.
+    const calling = agent.call('POST', '/profiles/work/tabs', { body }).catch(() => null)
+    await sleep(30)
+    const started = Date.now()
+    engine.send({ type: 'shutdown', id: 'end' })
+    assert.deepEqual(await engine.exited, { code: 0, signal: null }, `round ${n}`)
+    assert.ok(Date.now() - started < 3_000, `round ${n}: ${Date.now() - started} ms`)
+    await calling
   }
 })

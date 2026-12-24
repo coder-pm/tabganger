@@ -1,5 +1,7 @@
 /** The limits of the API. A test can shorten each of them. */
 export interface Limits {
+  /** Agents can't create a profile when there are this many. The user can. */
+  profiles: number
   /** Tabs that agents may have open in one profile. */
   tabsPerProfile: number
   /** An agent's tab closes after this time without a call. */
@@ -28,6 +30,7 @@ export interface Limits {
 }
 
 export const DEFAULT_LIMITS: Limits = {
+  profiles: 100,
   tabsPerProfile: 20,
   idleTabMs: 30 * 60_000,
   approvalMs: 120_000,

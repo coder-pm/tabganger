@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import type { BrowserContext, BrowserType, Dialog, Download, Page } from 'patchright'
 import { errorFields } from '../errors.ts'
+import { unlessAborted } from '../jobs.ts'
 import { log } from '../log.ts'
 import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
@@ -146,12 +147,19 @@ export class PatchrightSession implements BrowserSession {
   readonly #userDataDir: string
   readonly #downloadsDir: string
   readonly #ended: Promise<void>
-  #gone = false
+  /** Fires when the browser process is gone. */
+  readonly #gone = new AbortController()
   readonly #saving = new Set<Promise<void>>()
   readonly #agentPages = new WeakSet<Page>()
-  #onPopup: (opener: Page, popup: Page) => void = () => {}
-  /** The last tab that was asked to close. Never rejects. */
-  #closingTab: Promise<void> = Promise.resolve()
+  /** The browser's own ids of the tabs of agents, with those of tabs that have just opened. */
+  readonly #agentTargets = new Set<string>()
+  /** For a new tab, settles when it is known whether it belongs to an agent. Never rejects. */
+  readonly #adopting = new WeakMap<Page, Promise<void>>()
+  #onPopup: (opener: Page | null, popup: Page) => void = () => {}
+  /** Tabs that were asked to close. */
+  readonly #leaving = new WeakSet<Page>()
+  /** The last look for the last tab. Never rejects. */
+  #replacing: Promise<void> = Promise.resolve()
   #closing: Promise<void> | null = null
 
   private constructor(
@@ -169,7 +177,7 @@ export class PatchrightSession implements BrowserSession {
     // folder must wait for the process.
     this.#ended = ended.then(async () => {
       await waitForExit(pid)
-      this.#gone = true
+      this.#gone.abort(new Error('the browser has ended'))
       await removeFolder(downloadsPath)
     })
   }
@@ -190,17 +198,23 @@ export class PatchrightSession implements BrowserSession {
     context.on('dialog', quiet)
     const pid = await findBrowserPid(options.userDataDir)
     const session = new PatchrightSession(context, ended, pid, options, downloadsPath)
+    await Promise.race([session.#watchTargets(), ended])
     context.off('download', early)
-    context.on('download', (download) => session.#take(download))
-    for (const download of downloads) session.#take(download)
-    context.on('dialog', (dialog) => session.#answer(dialog))
+    context.on('download', (download) => void session.#take(download))
+    for (const download of downloads) void session.#take(download)
+    context.on('dialog', (dialog) => void session.#answer(dialog))
     context.off('dialog', quiet)
-    context.on('page', (page) => void session.#adopt(page))
+    context.on('page', (page) => {
+      session.#adopting.set(
+        page,
+        session.#adopt(page).catch((error: unknown) => log.warn('a new tab was not looked at', errorFields(error))),
+      )
+    })
     return session
   }
 
   async show(): Promise<void> {
-    if (!(await within(this.#showAnyTab(), SHOW_LIMIT_MS))) throw new Error('the browser does not answer')
+    if (!(await within(this.#unlessGone(this.#showAnyTab()), SHOW_LIMIT_MS))) throw new Error('the browser does not answer')
   }
 
   background(): Promise<void> {
@@ -209,26 +223,29 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async openTab(): Promise<Page> {
-    const opening = this.#newPage()
+    // Asked for a tab while it ends, the browser library never answers.
+    const opening = this.#unlessGone(this.#openAgentTab())
     if (!(await within(opening, OPEN_TAB_LIMIT_MS))) {
       opening.then((page) => page.close()).catch(() => {})
       throw new Error('the browser does not answer')
     }
-    const page = await opening
-    this.#agentPages.add(page)
-    return page
+    return opening
   }
 
-  closeTab(page: Page): Promise<void> {
-    // One at a time. Two that look at once would each see the other's tab and leave none.
-    const closing = this.#closingTab.then(async () => {
-      if (!(await within(this.#closeTab(page), CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
+  async closeTab(page: Page): Promise<void> {
+    if (page.isClosed() || this.#closing) return
+    // One look at a time. Two at once would each count on the other's tab and leave none. The closes
+    // themselves run side by side, because a page that hangs takes a while.
+    const replaced = this.#replacing.then(async () => {
+      if (!(await within(this.#replaceLastTab(page), CLOSE_TAB_LIMIT_MS))) throw new Error('the browser does not answer')
     })
-    this.#closingTab = closing.catch(() => {})
-    return closing
+    this.#replacing = replaced.catch(() => {})
+    await replaced
+    if (this.#closing) return
+    if (!(await within(page.close(), CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
   }
 
-  onPopup(listener: (opener: Page, popup: Page) => void): void {
+  onPopup(listener: (opener: Page | null, popup: Page) => void): void {
     this.#onPopup = listener
   }
 
@@ -239,7 +256,7 @@ export class PatchrightSession implements BrowserSession {
 
   kill(): void {
     // The process id may belong to another program by now.
-    if (this.#gone) return
+    if (this.#gone.signal.aborted) return
     const pid = this.pid ?? findBrowserPidNow(this.#userDataDir)
     if (pid !== null) killBrowser(pid)
   }
@@ -266,32 +283,88 @@ export class PatchrightSession implements BrowserSession {
     return this.context.newPage()
   }
 
-  async #closeTab(page: Page): Promise<void> {
-    if (page.isClosed() || this.#closing) return
-    if (this.context.pages().every((other) => other === page)) await this.context.newPage()
-    await page.close()
+  /** Settles like the work, or rejects when the browser ends first. */
+  #unlessGone<T>(work: Promise<T>): Promise<T> {
+    return unlessAborted(work, this.#gone.signal)
+  }
+
+  async #openAgentTab(): Promise<Page> {
+    const page = await this.#newPage()
+    // In this order: #adopt sees the new tab too and must not take it for a popup.
+    this.#agentPages.add(page)
+    const target = await this.#targetOf(page)
+    if (target !== null) this.#agentTargets.add(target)
+    return page
+  }
+
+  async #replaceLastTab(page: Page): Promise<void> {
+    if (this.#closing) return
+    if (this.context.pages().every((other) => other === page || this.#leaving.has(other))) await this.context.newPage()
+    this.#leaving.add(page)
+  }
+
+  /**
+   * Notes which tab opened which at the moment it happens. Later the browser library can't tell any
+   * more: an opener that closes itself at once is already forgotten when the new tab is reported.
+   */
+  async #watchTargets(): Promise<void> {
+    try {
+      const protocol = await this.context.browser()?.newBrowserCDPSession()
+      if (!protocol) throw new Error('no browser')
+      protocol.on('Target.targetCreated', ({ targetInfo: { targetId, openerId } }) => {
+        if (openerId !== undefined && this.#agentTargets.has(openerId)) this.#agentTargets.add(targetId)
+      })
+      protocol.on('Target.targetDestroyed', ({ targetId }) => void this.#agentTargets.delete(targetId))
+      await protocol.send('Target.setDiscoverTargets', { discover: true })
+    } catch (error) {
+      log.warn('the browser does not report its new tabs', errorFields(error))
+    }
+  }
+
+  /** The browser's own id of a tab, or null when the tab is gone. */
+  async #targetOf(page: Page): Promise<string | null> {
+    try {
+      const protocol = await this.context.newCDPSession(page)
+      const { targetInfo } = await protocol.send('Target.getTargetInfo')
+      await protocol.detach()
+      return targetInfo.targetId
+    } catch (error) {
+      if (!page.isClosed()) log.warn('a tab was not identified', errorFields(error))
+      return null
+    }
   }
 
   async #adopt(page: Page): Promise<void> {
     const opener = await page.opener()
-    if (!opener || !this.#agentPages.has(opener)) return
+    if (opener) {
+      if (!(await this.#isAgents(opener))) return
+    } else {
+      const target = await this.#targetOf(page)
+      if (target === null || !this.#agentTargets.has(target) || this.#agentPages.has(page)) return
+    }
     this.#agentPages.add(page)
     this.#onPopup(opener, page)
   }
 
-  #answer(dialog: Dialog): void {
-    const page = dialog.page()
-    // In a tab of the user the dialog stays on screen for the user.
-    if (!page || !this.#agentPages.has(page)) return
-    // The question whether to leave a page is the one that blocks a navigation when it is dismissed.
-    const answered = dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()
-    answered.catch((error: unknown) => {
-      if (!page.isClosed()) log.warn('a dialog was not answered', errorFields(error))
-    })
+  async #isAgents(page: Page): Promise<boolean> {
+    await this.#adopting.get(page)
+    return this.#agentPages.has(page)
   }
 
-  #take(download: Download): void {
-    if (this.#agentPages.has(download.page())) this.#cancel(download)
+  async #answer(dialog: Dialog): Promise<void> {
+    const page = dialog.page()
+    // In a tab of the user the dialog stays on screen for the user.
+    if (!page || !(await this.#isAgents(page))) return
+    try {
+      // The question whether to leave a page is the one that blocks a navigation when it is dismissed.
+      await (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss())
+    } catch (error) {
+      if (!page.isClosed()) log.warn('a dialog was not answered', errorFields(error))
+    }
+  }
+
+  async #take(download: Download): Promise<void> {
+    if (await this.#isAgents(download.page())) this.#cancel(download)
     else this.#save(download)
   }
 

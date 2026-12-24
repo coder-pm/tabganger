@@ -36,8 +36,11 @@ export interface BrowserSession {
    * with its last tab. Rejects when the tab does not close in time.
    */
   closeTab(page: Page): Promise<void>
-  /** Calls the listener for every tab that a page in an agent's tab opens. */
-  onPopup(listener: (opener: Page, popup: Page) => void): void
+  /**
+   * Calls the listener for every tab that a page in an agent's tab opens. The opener is null when it
+   * was closed in the meantime.
+   */
+  onPopup(listener: (opener: Page | null, popup: Page) => void): void
   /** Resolves when the browser process is gone. Safe to call more than once. */
   close(): Promise<void>
   /** Ends the browser at once with SIGKILL. Fresh cookies are lost, so this is the last resort. */

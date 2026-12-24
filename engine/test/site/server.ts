@@ -9,6 +9,8 @@ export interface Site {
   posts: Array<{ path: string; body: string }>
   /** Paths of answers that the browser gave up on, oldest first. */
   dropped: string[]
+  /** Paths of all requests, oldest first. */
+  asked: string[]
 }
 
 interface Request {
@@ -118,6 +120,25 @@ const ROUTES: Record<string, Handler> = {
   'GET /popup': (_request, response) => {
     page(response, 'Popup', `<a id="open" href="/alert" target="_blank">Open</a><script>window.open('/')</script>`)
   },
+  // Opens /surprise on a click after the time in the query. With `close` it closes itself right after.
+  'GET /opener': ({ query }, response) => {
+    const open = `window.open('/surprise', '_blank'${query.has('noopener') ? ", 'noopener'" : ''})${query.has('close') ? '; window.close()' : ''}`
+    page(response, 'Opener', `<button onclick="setTimeout(() => { ${open} }, ${Number(query.get('ms') ?? 0)})">Open</button>`)
+  },
+  // A download and a question right after the load.
+  'GET /surprise': (_request, response) => {
+    page(response, 'Surprise', `<script>location.href = '/files/report.txt'; setTimeout(() => confirm('Sure?'), 100)</script>`)
+  },
+  // Goes on to itself again and again.
+  'GET /restless': (_request, response) => {
+    page(response, 'Restless', `<script>setTimeout(() => { location.href = '/restless?' + Math.random() }, 0)</script>`)
+  },
+  // Asks for a user name and a password in a dialog of the browser.
+  'GET /basic': (_request, response) => {
+    response.statusCode = 401
+    response.setHeader('WWW-Authenticate', 'Basic realm="secret-marker"')
+    page(response, 'Basic', '<p>Sign in</p>')
+  },
   // Asks something while it loads and again when it is left.
   'GET /alert': (_request, response) => {
     page(
@@ -217,9 +238,11 @@ function square(colour: string): string {
 export async function startSite(): Promise<Site> {
   const posts: Site['posts'] = []
   const dropped: Site['dropped'] = []
+  const asked: Site['asked'] = []
   const server = createServer((message, response) => {
     void readBody(message).then((body) => {
       const { pathname: path, searchParams: query } = new URL(message.url ?? '/', 'http://127.0.0.1')
+      asked.push(path)
       if (message.method === 'POST') posts.push({ path, body })
       response.once('close', () => {
         if (!response.writableFinished) dropped.push(path)
@@ -236,6 +259,7 @@ export async function startSite(): Promise<Site> {
     url: `http://127.0.0.1:${port}`,
     posts,
     dropped,
+    asked,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())

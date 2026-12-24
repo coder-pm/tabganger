@@ -1,4 +1,19 @@
+import { EventEmitter } from 'node:events'
 import type { BrowserDriver, BrowserSession, LaunchOptions } from '../../src/browser/driver.ts'
+
+type Page = Awaited<ReturnType<BrowserSession['openTab']>>
+
+/** The least that a tab needs to open a page. A test replaces the part that should go wrong. */
+export function fakePage(parts: Partial<Page> = {}): Page {
+  const page = {
+    isClosed: () => false,
+    goto: () => Promise.resolve(null),
+    evaluate: () => Promise.resolve({ title: 'Fake', status: 200 }),
+    url: () => 'http://127.0.0.1/',
+    ...parts,
+  }
+  return Object.assign(new EventEmitter(), page) as unknown as Page
+}
 
 export class FakeSession implements BrowserSession {
   readonly pid = 4242
@@ -7,6 +22,11 @@ export class FakeSession implements BrowserSession {
   kills = 0
   /** Set to make close() wait until the browser ends some other way. */
   stuck = false
+  /** How many tabs were asked for and how many were closed again. */
+  opened = 0
+  closed = 0
+  /** The fake has no pages of its own. Tests that need a real one use a real browser. */
+  newTab: () => Promise<Page> = () => Promise.reject(new Error('the fake browser has no tabs'))
   /** Set to make kill() do nothing. */
   unkillable = false
   readonly #listeners: Array<() => void> = []
@@ -22,13 +42,14 @@ export class FakeSession implements BrowserSession {
     return Promise.resolve()
   }
 
-  /** The fake has no pages. Tests that need one use a real browser. */
-  openTab(): Promise<never> {
-    return Promise.reject(new Error('the fake browser has no tabs'))
+  openTab(): Promise<Page> {
+    this.opened++
+    return this.newTab()
   }
 
-  closeTab(): Promise<never> {
-    return this.openTab()
+  closeTab(): Promise<void> {
+    this.closed++
+    return Promise.resolve()
   }
 
   onPopup(): void {}
@@ -72,8 +93,11 @@ export class FakeDriver implements BrowserDriver {
   onInstall: (onProgress: (fraction: number) => void, signal: AbortSignal) => Promise<void> = () =>
     Promise.resolve()
 
-  status(): Promise<{ installed: boolean }> {
-    return Promise.resolve({ installed: this.installed })
+  onStatus: () => Promise<void> = () => Promise.resolve()
+
+  async status(): Promise<{ installed: boolean }> {
+    await this.onStatus()
+    return { installed: this.installed }
   }
 
   install(onProgress: (fraction: number) => void, signal: AbortSignal): Promise<void> {

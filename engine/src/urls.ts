@@ -22,14 +22,16 @@ export function parseWebUrl(input: string): string {
 }
 
 /**
- * Whether a site answered a visit by sending the tab to a page to sign in. A rule of thumb. The
- * sign has to be new: a visit to a page that is itself a sign-in page is what the agent asked for.
+ * Whether a site answered a visit by sending the tab to a page to sign in. A rule of thumb. A visit
+ * to a page that is itself a sign-in page is what the agent asked for. Its path ends in a sign-in
+ * word: /login is such a page and /auth/settings is not.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
   const to = URL.parse(final)
   if (!to || place(from) === place(to)) return false
-  return (hasSignInWord(to) && !hasSignInWord(from)) || (hasSignInHost(to) && !hasSignInHost(from))
+  if (isSignInWord(segments(from).at(-1))) return false
+  return segments(to).some(isSignInWord) || (hasSignInHost(to) && !hasSignInHost(from))
 }
 
 /** The address without what sites change in every redirect: scheme, "www." and a last slash. */
@@ -37,8 +39,12 @@ function place(url: URL): string {
   return url.host.replace(/^www\./, '') + url.pathname.replace(/\/$/, '') + url.search + url.hash
 }
 
-function hasSignInWord(url: URL): boolean {
-  return url.pathname.split('/').some((segment) => SIGN_IN_WORDS.has(segment.toLowerCase()))
+function segments(url: URL): string[] {
+  return url.pathname.split('/').filter((segment) => segment !== '')
+}
+
+function isSignInWord(segment = ''): boolean {
+  return SIGN_IN_WORDS.has(segment.toLowerCase())
 }
 
 function hasSignInHost(url: URL): boolean {

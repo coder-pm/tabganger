@@ -57,6 +57,16 @@ test('a name can be used once, whatever its case or form', async (t) => {
   assert.equal(store.rename(cafe.id, 'CAF\u00c9').name, 'CAF\u00c9')
 })
 
+test('an id wins over a name', async (t) => {
+  const store = await ProfileStore.load(paths(t))
+  const other = store.create('lab-a')
+  const work = store.create('work')
+  assert.throws(() => store.rename(other.id, work.id), code('name_invalid'))
+  // The rules for names keep this out. The lookup must not depend on them.
+  other.name = work.id
+  assert.equal(store.find(work.id), work)
+})
+
 test('delete removes the folder and the profile', async (t) => {
   const p = paths(t)
   const store = await ProfileStore.load(p)
