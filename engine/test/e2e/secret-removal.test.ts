@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { startActing } from '../helpers/acting.ts'
+import { longestGap } from '../helpers/gap.ts'
+import { given } from '../site/server.ts'
+
+const click = (selector: string): object => ({ type: 'click', selector })
+const PAGE = given(`<form id="f" method="post" action="/posted"><button id="send">Send</button></form>`)
+/** In the page: as many password fields, each with another value, and as many links with long addresses. */
+const secrets = (count: number): string => `Array.from({ length: ${count} }, (_, n) => '<input type="password" value="aaaaaaaa' + String(n).padStart(6, '0') + '">').join('')`
+const links = (count: number, length: number): string => `Array.from({ length: ${count} }, (_, n) => '<a href="/?n=' + n + '&q=%20' + 'a'.repeat(${length}) + '">Link ' + n + '</a>').join(' ')`
+const add = (html: string): string => `document.getElementById('f').insertAdjacentHTML('afterbegin', ${html})`
+
+test('a page with thousands of secrets and links does not hold up the engine', async (t) => {
+  const acting = await startActing(t)
+  for (const [fields, linked] of [[10_000, 3_000], [500, 3_000]] as const) {
+    await t.test(`${fields} fields and ${linked} links`, async (t) => {
+      const page = await acting.open(PAGE)
+      await page.evaluate(add(`${secrets(fields)} + ${links(linked, 1000)}`))
+      let answer = { status: 0, body: undefined as unknown }
+      const begin = performance.now()
+      const gap = await longestGap(async () => {
+        answer = await acting.agent.call('GET', `/tabs/${acting.tabId}/content`)
+      })
+      t.diagnostic(`content: ${Math.round(performance.now() - begin)} ms, longest gap ${Math.round(gap)} ms, status ${answer.status}`)
+      assert.equal(answer.status, 200)
+      const { snapshot } = answer.body as { snapshot: string }
+      assert.doesNotMatch(snapshot, /a{8}0000/)
+      assert.equal(/- note: .*500/.test(snapshot), fields > 500)
+      assert.equal(snapshot.includes('/url:'), fields <= 500)
+      assert.ok(gap < 200, `${gap} ms`)
+    })
+  }
+})
+
+test('the removal of secrets ends with the time of the call', async (t) => {
+  const acting = await startActing(t, { actionMs: 2_500 })
+  const page = await acting.open(PAGE)
+  await page.evaluate(add(`${secrets(500)} + ${links(5000, 6000)}`))
+  const begin = performance.now()
+  const gap = await longestGap(() => acting.agent.fails(504, 'timeout', 'GET', `/tabs/${acting.tabId}/content`))
+  t.diagnostic(`ended after ${Math.round(performance.now() - begin)} ms, longest gap ${Math.round(gap)} ms`)
+  assert.ok(performance.now() - begin < 4_000)
+  assert.ok(gap < 300, `${gap} ms`)
+})
+
+test('a question about a form with thousands of secrets does not hold up the engine and shows none', async (t) => {
+  const acting = await startActing(t)
+  for (const [n, count] of [10_000, 400].entries()) {
+    await t.test(`${count} secrets`, async (t) => {
+      const page = await acting.open(PAGE)
+      await page.evaluate(add(`Array.from({ length: 500 }, (_, n) => '<input name="t' + n + '" value="' + 'a'.repeat(9000) + 'aaaaaaaa000007">').join('') + ${secrets(count)}`))
+      const denied = acting.fails(403, 'approval_denied', [click('#send')])
+      let question = acting.questions[n]
+      const gap = await longestGap(async () => {
+        question = await acting.question(n)
+      })
+      t.diagnostic(`longest gap ${Math.round(gap)} ms`)
+      assert.ok(question)
+      await acting.answer(question, false)
+      await denied
+      const { fields, target, cut } = question.summary as { fields: Array<{ masked: boolean; value: string | null }>; target: string; cut?: boolean }
+      assert.doesNotMatch(JSON.stringify(question.summary), /a0000/)
+      assert.equal(fields.length, 500)
+      if (count > 500) {
+        assert.ok(fields.every(({ masked }) => masked))
+        assert.deepEqual([target, cut], [acting.site.url, true])
+      }
+      assert.ok(gap < 200, `${gap} ms`)
+    })
+  }
+})
+
+test('the question hides an editable element with a secret name and what secret fields after the 500th hold', async (t) => {
+  const acting = await startActing(t)
+  const ask = async (html: string, actions: object[]): Promise<Record<string, unknown>> => {
+    const asked = acting.questions.length
+    await acting.open(given(html))
+    const denied = acting.fails(403, 'approval_denied', actions)
+    const question = await acting.question(asked)
+    await acting.answer(question, false)
+    await denied
+    return question.summary
+  }
+  const editable = await ask(`<div id="e" contenteditable aria-label="Password">hunter2secret</div>`, [click('#e'), { type: 'press', key: 'Enter' }])
+  assert.deepEqual(editable.fields, [{ ...(editable.fields as object[])[0], label: 'Password', type: 'editable', masked: true, length: 13 }])
+
+  const late = await ask(`<form action="/x?hunter2secret"><script>
+      for (let n = 0; n < 500; n++) document.write('<input name="f' + n + '" value="' + (n === 3 ? 'hunter2secret' : n) + '">')
+    </script><input type="password" name="p" value="hunter2secret"><button id="send">Go hunter2secret</button></form>`, [click('#send')])
+  assert.equal(late.moreFields, 1)
+  assert.ok(!JSON.stringify([editable, late]).includes('hunter2'), JSON.stringify(late).slice(0, 500))
+  assert.equal((late.fields as Array<{ masked: boolean }>)[3]?.masked, true)
+})

@@ -39,6 +39,9 @@ export interface Limits {
   waitMs: number
   /** The largest file an action may upload, in bytes. */
   uploadBytes: number
+  /** How long and at how many entries the engine looks whether a file is one of its data folder. */
+  uploadCheckMs: number
+  uploadCheckEntries: number
   /** How long an action waits for its element to be visible, enabled and not covered. */
   readyMs: number
   /** How long an action waits for a page or a tab that it has opened. */
@@ -88,6 +91,8 @@ export const DEFAULT_LIMITS: Limits = {
   textLength: 200_000,
   waitMs: 30_000,
   uploadBytes: 100 * 1024 * 1024,
+  uploadCheckMs: 20_000,
+  uploadCheckEntries: 2_000_000,
   readyMs: 5_000,
   arriveMs: 5_000,
   reactMs: 100,

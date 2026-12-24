@@ -30,7 +30,12 @@ export async function callPage<N extends Name>(frame: Frame, name: N, ...args: P
   throw new Error('the page changes all the time')
 }
 
-/** The same for a function that returns an element. The caller has to give the handle back. */
+/** Calls one of the functions if the page has them. Puts nothing into it. */
+export async function callIfThere<N extends Name>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<void> {
+  await frame.evaluate(([key, name, args]) => void (globalThis as unknown as World)[Symbol.for(key)]?.[name]?.(...args), [TOOLS_KEY, name, args] as [string, string, unknown[]])
+}
+
+/** Calls a function that returns an element. The caller has to give the handle back. */
 export async function findInPage(frame: Frame, name: 'inner' | 'defaultButton', ...args: unknown[]): Promise<ElementHandle | null> {
   await install(frame)
   const found = await frame.evaluateHandle(

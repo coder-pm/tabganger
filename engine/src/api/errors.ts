@@ -43,7 +43,12 @@ interface ErrorDetails {
   index?: number
   /** The results of the actions before it. */
   results?: object[]
+  /** The call had sent a form before the error. */
+  submitted?: true
 }
+
+/** A sentence ends with a full stop and a space. An address or a number can have a full stop inside. */
+const FIRST_SENTENCE = /^[^]*?\.(?= |$)/
 
 /** An error an agent gets. The message must not repeat a URL, a token or a value from the call. */
 export class ApiError extends Error {
@@ -64,6 +69,16 @@ export class ApiError extends Error {
   with(details: ErrorDetails): ApiError {
     return new ApiError(this.code, this.message, { ...this.details, ...details })
   }
+
+  /**
+   * The same error for a call that had sent a form before. What the message says after its first sentence
+   * goes: it can say that nothing was sent or to try again and an agent would send the form twice.
+   */
+  afterSubmit(): ApiError {
+    const [what = this.message] = FIRST_SENTENCE.exec(this.message) ?? []
+    const message = `${what} This call had sent a form before that. Read the content of the page before you do anything else.`
+    return new ApiError(this.code, message, { ...this.details, submitted: true })
+  }
 }
 
 /** The reason of an abort signal: work that something outside of it has ended. */
@@ -77,9 +92,9 @@ export class EndedError extends ApiError {
   }
 }
 
-export function errorBody({ code, message, details: { tabId, index, results } }: ApiError): Record<string, unknown> {
+export function errorBody({ code, message, details: { tabId, index, results, submitted } }: ApiError): Record<string, unknown> {
   // JSON leaves out the fields that are undefined.
-  return { error: { code, message, tabId, index, results } }
+  return { error: { code, message, tabId, index, results, submitted } }
 }
 
 /** The code of any error, without its message. */

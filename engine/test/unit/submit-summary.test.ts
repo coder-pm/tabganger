@@ -7,6 +7,7 @@ const PAGE = 'https://example.com/page'
 
 const field = (parts: Partial<FieldFacts>): FieldFacts => ({
   name: 'n',
+  names: parts.name ?? 'n',
   id: '',
   label: '',
   type: 'text',
@@ -19,11 +20,11 @@ const field = (parts: Partial<FieldFacts>): FieldFacts => ({
   disabled: false,
   ...parts,
 })
-const facts = (fields: FieldFacts[], parts: Partial<SubmitFacts> = {}): SubmitFacts => ({ target: 'https://example.com/post', method: 'POST', button: null, fields, more: 0, ...parts })
+const facts = (fields: FieldFacts[], parts: Partial<SubmitFacts> = {}): SubmitFacts => ({ target: 'https://example.com/post', method: 'POST', button: null, fields, more: 0, secrets: [], ...parts })
 
-test('the value of a masked field is in no other part of the summary', () => {
+test('the value of a masked field is in no other part of the summary', async () => {
   const secret = 'Zq9 ü+(1)'
-  const summary = submitSummary(
+  const summary = await submitSummary(
     facts(
       [
         field({ type: 'password', name: 'login', label: `Password ${secret}`, value: secret, length: 9 }),
@@ -51,8 +52,8 @@ test('the value of a masked field is in no other part of the summary', () => {
   assert.deepEqual([copy?.masked, copy?.length, hidden?.masked, hidden?.length], [true, 9, true, 13])
 })
 
-test('a short secret leaves the host and longer words alone', () => {
-  const { target, fields } = submitSummary(
+test('a short secret leaves the host and longer words alone', async () => {
+  const { target, fields } = await submitSummary(
     facts([field({ name: 'cvv', value: '12' }), field({ label: 'Code (12)', value: '2012' }), field({ value: '12' })], { target: 'https://12.example.com/2012?c=12&d=%31%32&e=%3112' }),
     PAGE,
     PAGE,
@@ -61,9 +62,9 @@ test('a short secret leaves the host and longer words alone', () => {
   assert.deepEqual(fields.map(({ masked, label, value }) => [masked, label, value]), [[true, '', undefined], [false, 'Code ()', '2012'], [true, '', undefined]])
 })
 
-test('a secret at the place of a cut leaves no half of it', () => {
+test('a secret at the place of a cut leaves no half of it', async () => {
   const secret = 'secret-marker-0123456789'
-  const { fields } = submitSummary(
+  const { fields } = await submitSummary(
     facts([field({ type: 'password', value: secret }), field({ label: 'l'.repeat(190) + secret, value: 'v'.repeat(9_990) + secret })]),
     PAGE,
     PAGE,
@@ -71,15 +72,15 @@ test('a secret at the place of a cut leaves no half of it', () => {
   assert.deepEqual([fields[1]?.label, fields[1]?.value], ['l'.repeat(190), 'v'.repeat(9_990)])
 })
 
-test('every text has a limit', () => {
+test('every text has a limit', async () => {
   const long = 'x'.repeat(100_000)
   const all = facts(Array.from({ length: 500 }, () => field({ name: long, label: long, type: `x-${long}`, value: long })), {
     target: `https://example.com/${long}`,
     button: { label: long, name: long, value: long },
   })
-  const summary = submitSummary(all, `data:text/html,${long}`, `https://example.com/${long}`)
+  const summary = await submitSummary(all, `data:text/html,${long}`, `https://example.com/${long}`)
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 950_000)
-  const { target, frame = '', fields } = submitSummary({ ...all, fields: all.fields.slice(0, 1) }, PAGE, `https://example.com/${long}`)
+  const { target, frame = '', fields } = await submitSummary({ ...all, fields: all.fields.slice(0, 1) }, PAGE, `https://example.com/${long}`)
   assert.deepEqual([target.length, frame.length], [10_000, 2_000])
   assert.deepEqual([fields[0]?.name.length, fields[0]?.label.length, fields[0]?.type.length, fields[0]?.value?.length], [200, 200, 200, 10_000])
 })

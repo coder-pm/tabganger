@@ -1,18 +1,25 @@
+import type { Dir } from 'node:fs'
 import { constants } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-import { lstat, mkdir, open, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, opendir, realpath, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { ApiError } from './api/errors.ts'
 import { isInside } from './capture.ts'
 import { errorFields } from './errors.ts'
 import { randomLetters } from './ids.ts'
 import type { Step } from './jobs.ts'
+import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 
 const COPY_BYTES = 1024 * 1024
 /** What tells whether a file is still the one the user was asked about. */
 const FACTS = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const
 
+/** Entries of the data folder that are looked at at the same time. */
+const CHECKED_AT_ONCE = 64
+const IN_DATA_FOLDER = 'The file is in the data folder of the engine. Files in there are never uploaded. Choose another file.'
+
+type UploadLimits = Pick<Limits, 'uploadBytes' | 'uploadCheckMs' | 'uploadCheckEntries'>
 type Facts = Record<(typeof FACTS)[number], bigint>
 
 /**
@@ -39,7 +46,8 @@ export class UploadFile {
    * Checks the file. An agent could send any file to a page of its own and read it there, so the user is
    * asked about each one after this.
    */
-  static async open(given: string, dataDir: string, maxBytes: number): Promise<UploadFile> {
+  static async open(given: string, dataDir: string, limits: UploadLimits, step: Step): Promise<UploadFile> {
+    const { uploadBytes: maxBytes } = limits
     const path = await realpath(given).catch(() => null)
     if (path === null) throw noFile()
     // Without waiting: a pipe would hold the call until someone writes into it.
@@ -51,16 +59,17 @@ export class UploadFile {
     try {
       const facts = await handle.stat({ bigint: true })
       // The logins are in there.
-      if (await isInside(path, dataDir)) {
-        throw refused('The file is in the data folder of the engine. Files in there are never uploaded. Choose another file.')
-      }
+      if (await isInside(path, dataDir)) throw refused(IN_DATA_FOLDER)
       if (!facts.isFile()) throw refused('The path is not a file. Send the path of one file.')
       // Another name can be one in the data folder. Nothing tells where the other names are.
       if (facts.nlink > 1n) throw refused('The file has more than one name on the disk (hard links). Make a copy of it and upload the copy.')
       if (facts.size > maxBytes) {
         throw refused(`The file is larger than ${Math.floor(maxBytes / 1024 / 1024)} MB. Choose a smaller one.`)
       }
+      // The path can have led somewhere else when it was opened. What is open now can't change any more.
+      if (await holdsFile(dataDir, facts, limits, step)) throw refused(IN_DATA_FOLDER)
       const file = new UploadFile(given, path, handle, facts)
+      // Also refuses a file that the engine has removed from its folder meanwhile.
       if (!(await file.isSame())) throw refused('The file changed while it was checked. Try again.')
       return file
     } catch (error) {
@@ -136,6 +145,58 @@ export class UploadCopies {
       log.warn('a copy of an uploaded file was not removed', { copy: id, ...errorFields(error) })
     }
   }
+}
+
+/** Whether this file is anywhere in the folder, whatever path has led to it. Follows no link. */
+export async function holdsFile(folder: string, { dev, ino }: Pick<Facts, 'dev' | 'ino'>, { uploadCheckMs, uploadCheckEntries }: UploadLimits, step: Step): Promise<boolean> {
+  const end = performance.now() + uploadCheckMs
+  const folders = [folder]
+  let entries = 0
+  const isIt = async (path: string): Promise<boolean> => {
+    const facts = await lstat(path, { bigint: true }).catch(ignoreGone)
+    return facts !== null && facts.isFile() && facts.ino === ino && facts.dev === dev
+  }
+  /** Looks at the next entries. Null when there are no more. */
+  const lookOn = async (place: string, list: Dir): Promise<boolean | null> => {
+    const files: string[] = []
+    while (files.length < CHECKED_AT_ONCE) {
+      const entry = await list.read().catch(ignoreGone)
+      if (!entry) return (await Promise.all(files.map(isIt))).includes(true) || null
+      if (++entries > uploadCheckEntries || performance.now() > end) throw notChecked()
+      const path = join(place, entry.name)
+      if (entry.isDirectory()) folders.push(path)
+      else if (!entry.isSymbolicLink()) files.push(path)
+    }
+    return (await Promise.all(files.map(isIt))).includes(true)
+  }
+  for (let place = folders.pop(); place !== undefined; place = folders.pop()) {
+    const [here, list] = [place, await opendir(place, { bufferSize: CHECKED_AT_ONCE }).catch(ignoreGone)]
+    if (!list) continue
+    let looking: Promise<boolean | null> = Promise.resolve(false)
+    try {
+      for (let found: boolean | null = false; found !== null; ) {
+        found = await step(() => (looking = lookOn(here, list)))
+        if (found) return true
+      }
+    } finally {
+      // The call can have ended in the middle of it.
+      await looking.catch(() => {})
+      await list.close()
+    }
+  }
+  return false
+}
+
+/** What the browser removes while the folder is read is not the file that is open. */
+function ignoreGone(error: unknown): null {
+  if (error instanceof ApiError) throw error
+  if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null
+  log.warn('the data folder could not be read for an upload', errorFields(error))
+  throw notChecked()
+}
+
+function notChecked(): ApiError {
+  return refused('The engine could not check whether the file is in its data folder, so it was not uploaded. Try again later or ask the user to upload the file.')
 }
 
 function noFile(): ApiError {

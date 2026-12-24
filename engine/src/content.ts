@@ -1,18 +1,17 @@
 import type { Frame, Page } from 'patchright'
 import { askPage } from './ask-page.ts'
 import { cut } from './cut.ts'
-import { hiding } from './hide.ts'
+import { FrameWaits } from './frame-waits.ts'
+import { Hiding } from './hide.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { callPage } from './page-call.ts'
 import type { Field } from './secrets.ts'
 import { hideSecrets, isSecret, secretTexts, secretValues } from './secrets.ts'
 import type { PageElement, SnapshotNode } from './snapshot.ts'
+import { Slices } from './slices.ts'
 import { elementsOf, leaveOutFrames, snapshotText } from './snapshot.ts'
-import { within } from './time.ts'
 
-/** How long a frame other than the main one may take to answer. */
-const FRAME_LIMIT_MS = 2_000
 const TRIES = 3
 
 export interface PageContent {
@@ -30,31 +29,37 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
   const moved = new Set<Frame>()
   const note = (frame: Frame): void => void moved.add(frame)
   page.on('framenavigated', note)
+  const waits = new FrameWaits(page.mainFrame())
   try {
-    const before = await step(() => fieldsOf(page))
+    const before = await step(() => fieldsOf(page, waits))
     const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
     // Longer than what is shown, so that a secret at the end is there as a whole.
     const spare = secretTexts([...before.values()].flat()).reduce((most, { length }) => Math.max(most, length), 0)
     const read = textLength + spare
-    const facts = `({ title: String(document.title), text: (document.body?.innerText ?? '').slice(0, ${read + 1}) })`
+    // Read through the prototype, so that no element with such a name can take the place of one.
+    const facts = `(() => {
+      const [title, body] = ['title', 'body'].map((name) => Reflect.get(Document.prototype, name, document))
+      return { title, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
+    })()`
     const { title, text } = await step(() => askPage<{ title: string; text: string }>(page, facts))
-    const after = await step(() => fieldsOf(page))
+    const after = await step(() => fieldsOf(page, waits))
 
     // Between the two answers a frame can have got another page, whose secrets only one of them has.
     const isSeen = (frame: Frame): boolean => (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
     if (!isSeen(page.mainFrame())) throw new Error('the page did not say which fields it has')
-    const seen = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame))))
+    const seen = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
     // The fields of a frame that is left out are not in the snapshot. Their values can be elsewhere.
     const known = (found: Map<Frame, Field[]>): Field[] =>
       [...found].flatMap(([frame, fields]) => (isSeen(frame) ? fields : fields.map((field) => ({ ...field, rendered: false }))))
     const [first, last] = [known(before), known(after)]
-    const shown = hideSecrets(leaveOutFrames(nodes, seen), last, first)
-    const clean = hiding(secretTexts([...first, ...last])).hideInLines(text)
+    const slices = new Slices(step)
+    const shown = await hideSecrets(leaveOutFrames(nodes, seen), last, first, slices)
+    const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInLines(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean
     return {
       url: page.url(),
-      title: hiding(secretValues([...first, ...last])).hide(title),
+      title: await new Hiding(secretValues([...first, ...last]), slices).hide(title),
       text: cut(whole, textLength),
       truncated: isCut || whole.length > textLength,
       snapshot: snapshotText(shown),
@@ -66,26 +71,26 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
 }
 
 /** Makes every frame remember which of its elements are password fields now. */
-export async function rememberPasswords(page: Page): Promise<void> {
-  await askFrames(page, (frame) => callPage(frame, 'remember'))
+export async function rememberPasswords(page: Page, waits: FrameWaits): Promise<void> {
+  await askFrames(page, waits, (frame) => callPage(frame, 'remember'))
 }
 
 /** Whether a frame that answers has a secret field. A selector can't reach the others, because it looks only in the main one. */
-export async function hasSecretField(page: Page): Promise<boolean> {
-  const found = await fieldsOf(page)
+export async function hasSecretField(page: Page, waits: FrameWaits): Promise<boolean> {
+  const found = await fieldsOf(page, waits)
   if (!found.has(page.mainFrame())) throw new Error('the page did not say which fields it has')
   return [...found.values()].flat().some(isSecret)
 }
 
-function fieldsOf(page: Page): Promise<Map<Frame, Field[]>> {
-  return askFrames(page, (frame) => callPage(frame, 'fields'))
+function fieldsOf(page: Page, waits: FrameWaits): Promise<Map<Frame, Field[]>> {
+  return askFrames(page, waits, (frame) => callPage(frame, 'fields'))
 }
 
 /**
  * The answers of the frames. One that goes away or takes too long has none. The main frame is waited for
  * and asked again when it changes at that moment.
  */
-async function askFrames<T>(page: Page, ask: (frame: Frame) => Promise<T>): Promise<Map<Frame, T>> {
+async function askFrames<T>(page: Page, waits: FrameWaits, ask: (frame: Frame) => Promise<T>): Promise<Map<Frame, T>> {
   const answers = new Map<Frame, T>()
   await Promise.all(
     page.frames().map(async (frame) => {
@@ -95,7 +100,7 @@ async function askFrames<T>(page: Page, ask: (frame: Frame) => Promise<T>): Prom
         const asking = ask(frame).then((answer) => {
           if (!isLate) answers.set(frame, answer)
         })
-        await (isMain ? asking : within(asking, FRAME_LIMIT_MS)).catch(() => {})
+        await waits.answers(frame, asking).catch(() => {})
         if (!isMain) isLate = true
       }
     }),
@@ -104,7 +109,7 @@ async function askFrames<T>(page: Page, ask: (frame: Frame) => Promise<T>): Prom
 }
 
 /** The refs of the elements that these frames are in. */
-async function refsOf(frames: Frame[]): Promise<Set<string>> {
+async function refsOf(frames: Frame[], waits: FrameWaits): Promise<Set<string>> {
   const refs = new Set<string>()
   await Promise.all(
     frames.map(async (frame) => {
@@ -114,7 +119,7 @@ async function refsOf(frames: Frame[]): Promise<Set<string>> {
         await element.dispose()
       })
       // Without its ref the frame is left out.
-      await within(finding, FRAME_LIMIT_MS).catch(() => {})
+      await waits.answers(frame, finding).catch(() => {})
     }),
   )
   return refs

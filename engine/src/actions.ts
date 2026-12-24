@@ -16,7 +16,7 @@ import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { callPage } from './page-call.ts'
 import type { Pointer } from './pointer.ts'
-import { testsValue } from './selectors.ts'
+import { mayTestValue } from './selectors.ts'
 import type { Submits } from './submits.ts'
 import { within } from './time.ts'
 import { UploadFile } from './upload.ts'
@@ -175,16 +175,18 @@ export async function known(error: unknown, type: string, step: Step): Promise<A
 
 /** The part of an element in the page that the functions here use. */
 interface PageNode {
-  localName: string
   type?: string
   value?: string
   checked?: boolean
-  textContent: string
-  isContentEditable: boolean
   disabled?: boolean
   validity?: { badInput: boolean }
   options: Iterable<{ value: string; label: string; matches(selector: string): boolean }>
 }
+
+/** In the page. An element can be a form, whose fields take the place of its own properties. */
+declare const Node: { prototype: object }
+declare const Element: { prototype: object }
+declare const HTMLElement: { prototype: object }
 
 /** Inputs without a text to type. A date or a colour is picked in a window of the browser. */
 const NO_TEXT = ['button', 'checkbox', 'color', 'date', 'datetime-local', 'file', 'image', 'month', 'radio', 'range', 'reset', 'submit', 'time', 'week']
@@ -228,7 +230,7 @@ export class Runner<T> {
   /** What the action does can make the text of a password field visible. */
   async #remember(): Promise<void> {
     const end = Date.now() + REMEMBER_MS
-    const remembering = rememberPasswords(this.#page)
+    const remembering = rememberPasswords(this.#page, this.#tools.submits.waits)
     // A page that is on its way to another one does not answer.
     await this.#step(async () => {
       while (!(await within(remembering, POLL_MS))) if (this.#tools.happenings.leaving || Date.now() > end) return
@@ -265,8 +267,10 @@ export class Runner<T> {
   async kindOf(element: ElementHandle): Promise<FieldKind> {
     const kind = await this.hand.with(element, () =>
       element.evaluate((node: PageNode) => {
-        if (node.localName === 'textarea' || node.isContentEditable) return 'lines'
-        return node.localName === 'input' ? (node.type ?? 'text') : node.localName === 'select' ? 'select' : null
+        const name = Reflect.get(Element.prototype, 'localName', node) as string
+        const isHtml = Reflect.get(Element.prototype, 'namespaceURI', node) === 'http://www.w3.org/1999/xhtml'
+        if (name === 'textarea' || (isHtml && Reflect.get(HTMLElement.prototype, 'isContentEditable', node))) return 'lines'
+        return name === 'input' ? (node.type ?? 'text') : name === 'select' ? 'select' : null
       }),
     )
     if (kind === null || kind === 'lines' || kind === 'select' || kind === 'checkbox' || kind === 'radio') return kind
@@ -292,7 +296,7 @@ export class Runner<T> {
     await this.hand.focus(element)
     // Stays in the page, because it can be a secret.
     const before = this.#tools.keep(
-      await this.hand.with(element, () => element.evaluateHandle((node: PageNode, clear) => (clear ? '' : node.value), clear)),
+      await this.hand.with(element, () => element.evaluateHandle((node: PageNode, clear) => (clear || Reflect.get(Element.prototype, 'localName', node) === 'form' ? '' : node.value), clear)),
     )
     if (!clear) await this.hand.pressKeyIn(element, 'TextEnd')
     else if (await this.#hasText(element)) {
@@ -304,7 +308,11 @@ export class Runner<T> {
     if (this.#tools.happenings.leaving) return
     const holdsText = await this.#step(() =>
       element
-        .evaluate((node: PageNode, [before, text]) => node.value === undefined || node.value === String(before) + text, [before, lines] as const)
+        .evaluate(
+          (node: PageNode, [before, text]) =>
+            Reflect.get(Element.prototype, 'localName', node) === 'form' || node.value === undefined || node.value === String(before) + text,
+          [before, lines] as const,
+        )
         .catch(() => true),
     )
     if (!holdsText) return true
@@ -315,8 +323,9 @@ export class Runner<T> {
     const fits = await this.hand.with(element, () =>
       element.evaluate(
         (node: PageNode, [text, clear, number]) => {
+          if (Reflect.get(Element.prototype, 'localName', node) !== 'input' || node.type !== 'number') return true
           const whole = (clear ? '' : (node.value ?? '')) + text
-          return node.localName !== 'input' || node.type !== 'number' || whole === '' || new RegExp(number).test(whole)
+          return whole === '' || new RegExp(number).test(whole)
         },
         [text, clear, NUMBER] as const,
       ),
@@ -326,7 +335,11 @@ export class Runner<T> {
 
   #hasText(element: ElementHandle): Promise<boolean> {
     return this.hand.with(element, () =>
-      element.evaluate((node: PageNode) => (node.value ?? node.textContent) !== '' || Boolean(node.validity?.badInput)),
+      element.evaluate((node: PageNode) => {
+        const isForm = Reflect.get(Element.prototype, 'localName', node) === 'form'
+        const text = (isForm ? undefined : node.value) ?? (Reflect.get(Node.prototype, 'textContent', node) as string)
+        return text !== '' || (!isForm && Boolean(node.validity?.badInput))
+      }),
     )
   }
 
@@ -338,7 +351,7 @@ export class Runner<T> {
   async findOption({ value, label }: Pick<Of<'select'>, 'value' | 'label'>, element: ElementHandle): Promise<number> {
     const options = await this.hand.with(element, () =>
       element.evaluate((node: PageNode) =>
-        node.localName === 'select' ? [...node.options].map((option) => ({ value: option.value, label: option.label, disabled: option.matches(':disabled') })) : null,
+        Reflect.get(Element.prototype, 'localName', node) === 'select' ? [...node.options].map((option) => ({ value: option.value, label: option.label, disabled: option.matches(':disabled') })) : null,
       ),
     )
     if (!options) {
@@ -360,7 +373,7 @@ export class Runner<T> {
     if (!(await this.hand.with(element, () => callPage(frame, 'takesFile', element)))) {
       throw new ApiError('bad_request', 'The element is not a file input that takes a file now. Choose an enabled input of the type "file".')
     }
-    const opening = UploadFile.open(path, dataDir, limits.uploadBytes)
+    const opening = UploadFile.open(path, dataDir, limits, this.#step)
     try {
       await this.#attach(await this.#step(() => opening), element, frame)
     } finally {
@@ -395,7 +408,7 @@ export class Runner<T> {
   }
 
   /**
-   * Returns whether the file was in the input when the page was told about it. What the page does with
+   * Returns whether the file was in the input when the page was told about it, or is there now. What the page does with
    * the input after that is its own business: many empty or replace it as soon as they have the file.
    */
   async #putFile(copy: string, element: ElementHandle, frame: Frame): Promise<boolean> {
@@ -407,7 +420,9 @@ export class Runner<T> {
     } finally {
       await within(callPage(frame, 'unwatchFile').catch(() => {}), WATCH_END_MS)
     }
-    const file = await this.#step(() => Promise.race([watched, sleep(WATCH_END_MS, null, { ref: false })]))
+    const seen = await this.#step(() => Promise.race([watched, sleep(WATCH_END_MS, null, { ref: false })]))
+    // A listener of the page can keep the event to itself. Then the input is asked.
+    const file = seen ?? (await this.#step(() => callPage(frame, 'fileIn', element).catch(() => null)))
     return file !== null && file.connected && file.count === 1 && file.name.normalize() === basename(copy).normalize()
   }
 
@@ -456,7 +471,7 @@ export class Runner<T> {
           `The selector matches ${all} elements. Use a ref from the content or a selector that matches only one.`,
         )
       }
-      const found = await this.#step(() => this.#page.evaluateHandle(`document.querySelector(${JSON.stringify(selector)})`))
+      const found = await this.#step(() => this.#page.evaluateHandle(`Document.prototype.querySelector.call(document, ${JSON.stringify(selector)})`))
       const element = this.#tools.keep(found).asElement()
       if (!element) throw elementGone()
       return element
@@ -471,10 +486,10 @@ export class Runner<T> {
 
   /** A selector that is found or not found would tell what a secret field holds. */
   async #mustNotTell(selector: string): Promise<void> {
-    if (!testsValue(selector) || !(await this.#step(() => hasSecretField(this.#page)))) return
+    if (!mayTestValue(selector) || !(await this.#step(() => hasSecretField(this.#page, this.#tools.submits.waits)))) return
     throw new ApiError(
       'bad_request',
-      'This page has a secret field, so a selector can not test the attribute "value" here. Pick the element by its ref, by its name or by another attribute.',
+      'The selector has the word "value" in it, which is not allowed on a page with a secret field, so use a ref or another selector.',
     )
   }
 
@@ -482,11 +497,11 @@ export class Runner<T> {
     const found = await this.#page.evaluate<{ all: number; visible: number } | null>(`(() => {
       let all
       try {
-        all = [...document.querySelectorAll(${JSON.stringify(selector)})]
+        all = [...Document.prototype.querySelectorAll.call(document, ${JSON.stringify(selector)})]
       } catch {
         return null
       }
-      const visible = all.filter((one) => one.checkVisibility({ visibilityProperty: true }) && one.getClientRects().length > 0)
+      const visible = all.filter((one) => Element.prototype.checkVisibility.call(one, { visibilityProperty: true }) && Element.prototype.getClientRects.call(one).length > 0)
       return { all: all.length, visible: visible.length }
     })()`)
     if (!found) throw new ApiError('bad_request', 'The selector is not valid CSS. Correct it or use a ref from the content.')

@@ -233,11 +233,16 @@ test('a frame that does not say which fields it has is left out', async (t) => {
     let left = count
     frame.evaluate = ((...args: unknown[]) => (left-- > 0 ? new Promise(() => {}) : evaluate(...args))) as typeof frame.evaluate
   }
-  silence(1)
+  // One that was silent once is not waited for again.
+  for (const count of [1, 2]) {
+    silence(count)
+    const start = performance.now()
+    // The test itself has put them into the address.
+    const content = { ...(await acting.content()), url: '' }
+    assert.ok(performance.now() - start < 3_500)
+    assert.ok(!JSON.stringify(content).includes('marker'), content.snapshot)
+    assert.match(content.snapshot, /Around[^]*- note: A frame did not answer in time and was left out\./)
+  }
+  silence(0)
   assert.match((await acting.content()).snapshot, /inside-marker/)
-  silence(2)
-  // The test itself has put them into the address.
-  const content = { ...(await acting.content()), url: '' }
-  assert.ok(!JSON.stringify(content).includes('marker'), content.snapshot)
-  assert.match(content.snapshot, /Around[^]*- note: A frame did not answer in time and was left out\./)
 })

@@ -153,6 +153,8 @@ test('the limits are the ones in the documentation', () => {
       textLength: number(/main frame\. It is cut after ([\d,]+) characters/g),
       waitMs: number(/`ms` is a whole number from 0 to (\d+)/g),
       uploadBytes: number(/regular file of (\d+) MB at most/g) * 1024 * 1024,
+      uploadCheckMs: number(/looks through its data folder for up to (\d+) seconds/g) * 1_000,
+      uploadCheckEntries: number(/seconds and ([\d,]+) entries/g),
       readyMs: number(/waits up to (\d+) seconds for its element/g) * 1_000,
       arriveMs: number(/waits up to (\d+) seconds for a page or a tab/g) * 1_000,
       maxJobMs: number(/`timeoutMs` is a whole number from 1 to (\d+)/g),

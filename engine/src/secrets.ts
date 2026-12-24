@@ -1,4 +1,5 @@
-import { hiding } from './hide.ts'
+import { Hiding, MAX_SECRETS } from './hide.ts'
+import { Slices } from './slices.ts'
 import type { SnapshotNode } from './snapshot.ts'
 
 /** What the page says about one of its elements that can show a value. */
@@ -30,6 +31,8 @@ const SECRET_AUTOCOMPLETE = /^(current-password|new-password|one-time-code|cc-.+
 /** These show no typed value. A hidden input is never in a snapshot. */
 const NO_TEXT = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'])
 
+const TOO_MANY = `This page has more than ${MAX_SECRETS} different secret values, so the names, texts and addresses of its elements are left out.`
+
 /** Roles whose value the snapshot shows. */
 export const VALUE_ROLES = ['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider']
 
@@ -51,6 +54,20 @@ function hasPin(name: string): boolean {
   return words.some((word) => word.toLowerCase() === 'pin')
 }
 
+/** The same for a field in the question about a submit. Nobody sees what is in a hidden field, so there the name alone decides. */
+export function isSecretInForm(field: Parameters<typeof isSecret>[0]): boolean {
+  return isSecret(field) || (field.type === 'hidden' && hasSecretName(field))
+}
+
+/** An expression that gives `isSecretInForm` in a page, so that there is only one rule. */
+export const SECRET_RULE = `(() => {
+  const SECRET_NAME = ${String(SECRET_NAME)}
+  const SECRET_AUTOCOMPLETE = ${String(SECRET_AUTOCOMPLETE)}
+  const NO_TEXT = new Set(${JSON.stringify([...NO_TEXT])})
+  ${[hasPin, hasSecretName, isSecret, isSecretInForm].map(String).join('\n  ')}
+  return isSecretInForm
+})()`
+
 /** The values that must not be shown. For a select it is the chosen one. */
 export function secretValues(fields: Field[]): string[] {
   return fields.filter(isSecret).flatMap(({ type, value, parts = [] }) => (type === '' ? [value, ...parts] : [value]))
@@ -70,7 +87,7 @@ export function secretTexts(fields: Field[]): string[] {
  * not secret either time. If a secret field that is rendered has no ref in the snapshot, no value stays.
  * One that is not rendered is not in the snapshot.
  */
-export function hideSecrets(nodes: SnapshotNode[], fields: Field[], before: Field[] = []): SnapshotNode[] {
+export async function hideSecrets(nodes: SnapshotNode[], fields: Field[], before: Field[] = [], slices = new Slices()): Promise<SnapshotNode[]> {
   const refs = refsIn(nodes)
   const secrets = fields.filter(isSecret)
   const unmatched = secrets.some(({ ref, rendered }) => rendered && (ref === null || !refs.has(ref)))
@@ -78,10 +95,12 @@ export function hideSecrets(nodes: SnapshotNode[], fields: Field[], before: Fiel
   const secretRefs = new Set(all.filter(isSecret).map(({ ref }) => ref))
   const open = new Set(unmatched ? [] : fields.map(({ ref }) => ref).filter((ref) => !secretRefs.has(ref)))
   // The name of a check box, a button or a row can have the value of a field inside of it.
-  const { hide, hideInUrl } = hiding(secretValues(all))
+  const hiding = new Hiding(secretValues(all), slices, MAX_SECRETS)
+  if (hiding.isTooMuch) return [{ role: 'note', text: TOO_MANY }, ...nodes.map(withoutTexts)]
   const inputs = new Set(all.filter(({ type }) => type !== '').map(({ ref }) => ref))
 
-  const visit = (node: SnapshotNode, isChoice = false): SnapshotNode => {
+  const visit = async (node: SnapshotNode, isChoice = false): Promise<SnapshotNode> => {
+    if (slices.isOver) await slices.next()
     const { text, children, name, url, baseURI, placeholder, ...rest } = node
     const ref = node.ref ?? null
     const isSecretNode = ref !== null && secretRefs.has(ref)
@@ -92,17 +111,32 @@ export function hideSecrets(nodes: SnapshotNode[], fields: Field[], before: Fiel
     // What is in an editable element is its value.
     const isEmptied = isSecretNode && !inputs.has(ref)
     const shown: SnapshotNode = { ...rest }
-    if (name !== undefined) shown.name = isChoice ? name : hide(name)
-    if (url !== undefined) shown.url = hideInUrl(url)
-    if (baseURI !== undefined) shown.baseURI = hideInUrl(baseURI)
-    if (placeholder !== undefined) shown.placeholder = hide(placeholder)
+    if (name !== undefined) shown.name = isChoice ? name : await hiding.hide(name)
+    if (url !== undefined) shown.url = await hiding.hideInUrl(url)
+    if (baseURI !== undefined) shown.baseURI = await hiding.hideInUrl(baseURI)
+    if (placeholder !== undefined) shown.placeholder = await hiding.hide(placeholder)
     if (isEmptied) return shown
     // The value of another field stays whole or goes.
-    if (text !== undefined && (!showsValue || (open.has(ref) && hide(text) === text))) shown.text = hide(text)
-    if (children !== undefined) shown.children = children.map((child) => (typeof child === 'string' ? hide(child) : visit(child, isSecretList)))
+    if (text !== undefined) {
+      const left = await hiding.hide(text)
+      if (!showsValue || (open.has(ref) && left === text)) shown.text = left
+    }
+    if (children !== undefined) {
+      shown.children = []
+      for (const child of children) shown.children.push(typeof child === 'string' ? await hiding.hide(child) : await visit(child, isSecretList))
+    }
     return shown
   }
-  return nodes.map((node) => visit(node))
+  const shownNodes: SnapshotNode[] = []
+  for (const node of nodes) shownNodes.push(await visit(node))
+  return shownNodes
+}
+
+function withoutTexts(node: SnapshotNode): SnapshotNode {
+  const left = { ...node }
+  for (const key of ['name', 'text', 'url', 'baseURI', 'placeholder'] as const) delete left[key]
+  if (node.children) left.children = node.children.filter((child) => typeof child !== 'string').map(withoutTexts)
+  return left
 }
 
 function refsIn(nodes: Array<SnapshotNode | string>, refs = new Set<string>()): Set<string> {

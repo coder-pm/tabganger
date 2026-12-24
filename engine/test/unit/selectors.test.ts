@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { testsValue } from '../../src/selectors.ts'
+import { mayTestValue } from '../../src/selectors.ts'
 
 const testing = [
   '[value]',
@@ -43,9 +43,15 @@ const testing = [
   ':is("\n, [value="a"])',
   ':is(#url("), [value="b"], "), [value="a"])',
   '[title="\\""][value="a"]',
-]
-const harmless = [
-  'input[name=q]',
+  // What a reader of CSS gets wrong when it is not the browser itself.
+  '#pw:is([url(x")], [value^="s"])',
+  "#pw:is('\\41\n', [value^=\"s\"])",
+  '#pw:is(\0url(x")"), [value^="s"])',
+  '[va\\\nlue="a"]',
+  '[\\76\r\nalue="a"]',
+  '[\\76\falue="a"]',
+  '[\\76\talue="a"]',
+  // These have the word in them and test no value. They are refused too.
   '#value',
   '.value',
   'value',
@@ -60,14 +66,23 @@ const harmless = [
   '[value|name]',
   '#\\[value\\]',
   'a/* [value] */b',
+]
+const harmless = [
   '[ \\v\n]',
+  'input[name=q]',
+  '#go',
+  'a[href^="/x"]',
+  '[name="val"] + [id="ue"]',
+  '#va-lue',
+  '[\\76 alu]',
+  '[\\110000 valu]',
   'input:checked',
   '',
   '\\',
   '[',
 ]
 
-test('a selector that tests the attribute "value" is told from others', () => {
-  for (const selector of testing) assert.equal(testsValue(selector), true, JSON.stringify(selector))
-  for (const selector of harmless) assert.equal(testsValue(selector), false, JSON.stringify(selector))
+test('a selector with the word "value" in it is told from others, however it is written', () => {
+  for (const selector of testing) assert.equal(mayTestValue(selector), true, JSON.stringify(selector))
+  for (const selector of harmless) assert.equal(mayTestValue(selector), false, JSON.stringify(selector))
 })

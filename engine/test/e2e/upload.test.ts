@@ -11,6 +11,7 @@ import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
+import { swapping } from '../helpers/swap.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 
@@ -453,3 +454,43 @@ for (const approve of ['allow', 'deny'] as const) {
     assert.equal(await attached(page), approve === 'allow' ? 1 : 0)
   })
 }
+
+test('nobody is asked about a file of the data folder while a folder on its path is swapped', async (t) => {
+  const { acting, upload } = await setup(t)
+  const { size } = statSync(join(acting.dataDir, 'profiles.json'))
+  const path = swapping(t, tempDir(t), acting.dataDir, 'profiles.json')
+  const tabs = [acting.tabId]
+  while (tabs.length < 4) tabs.push((await acting.agent.openTab('work', `${acting.site.url}/upload`)).id)
+  const end = performance.now() + 6_000
+  let calls = 0
+  let answered = 0
+  const answering = setInterval(() => {
+    for (const question of acting.questions.slice(answered)) void acting.answer(question, false).catch(() => {})
+    answered = acting.questions.length
+  }, 5)
+  await Promise.all(tabs.map(async (id) => {
+    for (; performance.now() < end; calls++) await acting.agent.call('POST', `/tabs/${id}/actions`, { body: { actions: [{ ...upload, path }] } })
+  }))
+  clearInterval(answering)
+  t.diagnostic(`${calls} calls, ${acting.questions.length} questions`)
+  assert.notEqual(size, 'harmless'.length)
+  for (const { summary } of acting.questions) assert.equal(summary.size, 'harmless'.length)
+})
+
+test('an upload is a success when the page keeps the news about it to itself', async (t) => {
+  const { acting, upload } = await setup(t)
+  const page = await acting.open('/upload')
+  await page.evaluate(`addEventListener('input', (event) => event.stopImmediatePropagation(), true)`)
+  const call = acting.act([upload])
+  await acting.answer(await acting.question(), true)
+  await call
+  // The private copy is still there for the page.
+  assert.equal(await page.evaluate(`document.getElementById('file').files[0].text()`), 'hello world')
+
+  // One that takes the file out again has not got it.
+  await acting.open('/upload')
+  await acting.page.evaluate(`addEventListener('input', (event) => { event.stopImmediatePropagation(); document.getElementById('file').value = '' }, true)`)
+  const failure = acting.fails(409, 'approval_stale', [upload])
+  await acting.answer(await acting.question(1), true)
+  await failure
+})

@@ -9,9 +9,11 @@ import type { Job, Step } from './jobs.ts'
 import { needsShift } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
+import { callPage } from './page-call.ts'
 import type { Pointer } from './pointer.ts'
 import type { Hit, Submits } from './submits.ts'
 import { stale } from './submits.ts'
+import { within } from './time.ts'
 
 /** A tab that closes fails the browser calls a moment before the news arrives. */
 export const NEWS_MS = 250
@@ -23,6 +25,8 @@ const KEY_COST_MS = 2
 /** Shorter pauses than this are kept on average. The timer is not exact enough for each of them. */
 const EXACT_PAUSE_MS = 20
 const POLL_MS = 10
+/** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
+const MOVE_LIMIT_MS = 500
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -42,14 +46,14 @@ const NOT_READY: Record<State, string> = {
 
 /** The part of an element in the page that the functions here use. */
 interface PageNode {
-  isConnected: boolean
-  isContentEditable: boolean
-  ownerDocument: { defaultView: { getComputedStyle(node: PageNode): { borderLeftWidth: string; borderTopWidth: string } } }
-  getRootNode(): { activeElement: PageNode | null }
-  contains(node: PageNode): boolean
   getBoundingClientRect(): Point & Size
   getClientRects(): Iterable<Point & Size>
 }
+
+/** In the page. An element can be a form, whose fields take the place of its own functions and properties. */
+declare const Node: { prototype: object }
+declare const Element: { prototype: PageNode }
+declare const getComputedStyle: (node: PageNode) => { borderLeftWidth: string; borderTopWidth: string }
 
 /** Where a click goes. All places are in CSS pixels. */
 export interface ClickSpot {
@@ -103,6 +107,16 @@ export class Hand {
   }
 
   async click(element: ElementHandle): Promise<void> {
+    try {
+      await this.#click(element)
+    } catch (error) {
+      // Once the page has sent the allowed form by itself, nothing is allowed any more and the button is not
+      // pressed. The page can also have changed or left because of that.
+      if (!(await this.#submits.hasPassed())) throw error
+    }
+  }
+
+  async #click(element: ElementHandle): Promise<void> {
     await this.ready(element, 'enabled')
     const frame = await this.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
@@ -138,7 +152,7 @@ export class Hand {
     if (!now || Math.abs(now.x - box.x) >= 1 || Math.abs(now.y - box.y) >= 1) return null
     const inside = await this.with(element, () =>
       element.evaluate((node: PageNode) => {
-        const { x, y } = node.getBoundingClientRect()
+        const { x, y } = Element.prototype.getBoundingClientRect.call(node)
         return { x, y }
       }),
     )
@@ -159,7 +173,13 @@ export class Hand {
       const hit = await this.#submits.focused(key)
       if (this.#mustAsk(hit)) {
         await this.#submits.approve(hit)
-        if (!(await this.#submits.focused(key)).allowed) throw stale()
+        try {
+          if (!(await this.#submits.focused(key)).allowed) throw stale()
+        } catch (error) {
+          // As for a click.
+          if (await this.#submits.hasPassed()) return
+          throw error
+        }
       }
     }
     const { keyboard } = this.#page
@@ -230,12 +250,10 @@ export class Hand {
   /** Gives the element the focus if a click has not done that. */
   async focus(element: ElementHandle): Promise<void> {
     const focused = (): Promise<boolean> =>
-      this.with(element, () =>
-        element.evaluate((node: PageNode) => {
-          const active = node.getRootNode().activeElement
-          return active === node || Boolean(node.isContentEditable && active?.isContentEditable && active.contains(node))
-        }),
-      )
+      this.with(element, async () => {
+        const frame = await element.ownerFrame()
+        return frame !== null && callPage(frame, 'hasFocus', element)
+      })
     if (await focused()) return
     await this.with(element, () => this.#submits.input(() => element.focus()))
     if (!(await focused())) {
@@ -322,7 +340,7 @@ export class Hand {
       if (error instanceof ApiError) throw error
       // While the tab waits for another page, this one does not answer the question below.
       if (isTimeoutError(error) && this.#isLeaving()) throw error
-      const connected = await this.#step(() => element.evaluate((node: PageNode) => node.isConnected).catch(() => false))
+      const connected = await this.#step(() => element.evaluate((node: PageNode) => Reflect.get(Node.prototype, 'isConnected', node) as boolean).catch(() => false))
       if (connected) throw error
       // A tab that closes looks the same for a moment.
       await this.#step(() => sleep(NEWS_MS))
@@ -341,12 +359,12 @@ export class Hand {
     if (!box) return null
     const { border, parts } = await this.with(element, () =>
       element.evaluate((node: PageNode) => {
-        const outer = node.getBoundingClientRect()
-        const style = node.ownerDocument.defaultView.getComputedStyle(node)
+        const outer = Element.prototype.getBoundingClientRect.call(node)
+        const style = getComputedStyle(node)
         return {
           border: { x: parseInt(style.borderLeftWidth) || 0, y: parseInt(style.borderTopWidth) || 0 },
           // A link that goes over several lines has one part on each.
-          parts: [...node.getClientRects()].map(({ x, y, width, height }) => ({ x: x - outer.x, y: y - outer.y, width, height })),
+          parts: [...Element.prototype.getClientRects.call(node)].map(({ x, y, width, height }) => ({ x: x - outer.x, y: y - outer.y, width, height })),
         }
       }),
     )
@@ -393,9 +411,19 @@ export class Hand {
     const { at } = this.#pointer
     // From outside, the mouse comes in over an edge.
     const from = at && at.x < window.width && at.y < window.height ? at : this.#edge(window)
-    for (const point of mousePath(from, to, window, this.#random).slice(at === from ? 1 : 0)) {
+    const path = mousePath(from, to, window, this.#random).slice(at === from ? 1 : 0)
+    let patience = MOVE_LIMIT_MS
+    for (const [n, point] of path.entries()) {
       const due = performance.now() + between(8, 20, this.#random) * this.#limits.pace
-      await this.#step(() => this.#submits.input(() => this.#pointer.move(point)))
+      await this.#step(() =>
+        this.#submits.input(async () => {
+          const moved = this.#pointer.move(point)
+          // The page at the end of the way has to know. A frame on the way can hang.
+          if (n === path.length - 1) return moved
+          moved.catch(() => {})
+          if (!(await within(moved, patience))) patience = 0
+        }),
+      )
       await this.#pause(due - performance.now())
     }
   }

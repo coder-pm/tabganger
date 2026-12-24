@@ -1,7 +1,8 @@
 import { cut } from './cut.ts'
-import { hiding } from './hide.ts'
+import { Hiding, MAX_SECRETS } from './hide.ts'
 import type { SubmitFacts } from './page-tools.ts'
-import { hasSecretName, isSecret } from './secrets.ts'
+import { isSecretInForm } from './secrets.ts'
+import { Slices } from './slices.ts'
 import { shownAddress } from './urls.ts'
 
 const MAX_VALUE = 10_000
@@ -39,7 +40,7 @@ export interface SubmitSummary {
   moreFields?: number
   /** The address of the frame with the form, when it is not the page itself. */
   frame?: string
-  /** Values are shorter than usual, because the message would be too long. */
+  /** Values are shorter than usual, because the message would be too long, or not there, because there are too many secrets. */
   cut?: true
 }
 
@@ -47,47 +48,55 @@ export interface SubmitSummary {
  * `page` and `frame` are the addresses of the page and of the frame with the form. The value of a secret
  * field is in no part of the summary.
  */
-export function submitSummary(facts: SubmitFacts, page: string, frame: string): SubmitSummary {
-  const clean = withoutSecrets(facts, shownAddress(frame))
+export async function submitSummary(facts: SubmitFacts, page: string, frame: string, slices = new Slices()): Promise<SubmitSummary> {
+  const clean = await withoutSecrets(facts, shownAddress(frame), slices)
   for (let limit = MAX_VALUE; ; limit = Math.floor(limit / 2)) {
+    if (slices.isOver) await slices.next()
     const summary = shortened(clean, frame !== page, limit)
     if (limit === 0 || Buffer.byteLength(JSON.stringify(summary)) <= MAX_BYTES) return summary
   }
 }
 
-type CleanFacts = Omit<SubmitFacts, 'fields' | 'target'> & {
+type CleanFacts = Omit<SubmitFacts, 'fields' | 'target' | 'secrets'> & {
   target: string
   frame: string
   fields: Array<SubmitFacts['fields'][number] & { masked: boolean }>
+  isCut: boolean
 }
 
-function withoutSecrets({ target, button, fields, ...rest }: SubmitFacts, frame: string): CleanFacts {
-  // Nobody sees what is in a hidden field, so there the name alone decides.
-  const masked = fields.map((field) => isSecret(field) || (field.type === 'hidden' && hasSecretName(field)))
-  const values = new Set(fields.flatMap(({ value, values = [] }, n) => (masked[n] ? [value ?? '', ...values] : [])).filter((value) => value !== ''))
-  const { hide, hideInLines, hideInUrl } = hiding([...values])
+/** With too many secret values to look for, every field counts as secret and no text is left. The host stays. */
+async function withoutSecrets({ target, button, fields, secrets, ...rest }: SubmitFacts, frame: string, slices: Slices): Promise<CleanFacts> {
+  const masked = fields.map((field) => isSecretInForm({ ...field, name: field.names }))
+  const values = new Set([...secrets, ...fields.flatMap(({ value, values = [] }, n) => (masked[n] ? [value ?? '', ...values] : []))].filter((value) => value !== ''))
+  const hiding = new Hiding(values, slices, MAX_SECRETS)
+  const all = async <T, R>(list: T[], work: (one: T, n: number) => Promise<R>): Promise<R[]> => {
+    const done: R[] = []
+    for (const [n, one] of list.entries()) done.push(await work(one, n))
+    return done
+  }
   return {
     ...rest,
-    target: hideInUrl(target ?? frame),
-    frame: hideInUrl(frame),
-    button: button && { label: hide(button.label), name: hide(button.name), value: hideInLines(button.value) },
-    fields: fields.map((field, n) => {
+    isCut: hiding.isTooMuch,
+    target: await hiding.hideInUrl(target ?? frame),
+    frame: await hiding.hideInUrl(frame),
+    button: button && { label: await hiding.hide(button.label), name: await hiding.hide(button.name), value: await hiding.hideInLines(button.value) },
+    fields: await all(fields, async (field, n) => {
       const { name, label, value, values: list, files } = field
       return {
         ...field,
-        name: hide(name),
-        label: hide(label),
-        value: value === null ? null : hideInLines(value),
-        ...(list ? { values: list.map(hideInLines) } : {}),
-        ...(files ? { files: files.map(({ name, size }) => ({ name: hide(name), size })) } : {}),
+        name: await hiding.hide(name),
+        label: await hiding.hide(label),
+        value: value === null ? null : await hiding.hideInLines(value),
+        ...(list ? { values: await all(list, (one) => hiding.hideInLines(one)) } : {}),
+        ...(files ? { files: await all(files, async ({ name, size }) => ({ name: await hiding.hide(name), size })) } : {}),
         // A copy of a secret is one too.
-        masked: masked[n] === true || (value !== null && values.has(value)),
+        masked: hiding.isTooMuch || masked[n] === true || (value !== null && values.has(value)),
       }
     }),
   }
 }
 
-function shortened({ target, frame, method, button, fields, more }: CleanFacts, isInFrame: boolean, limit: number): SubmitSummary {
+function shortened({ target, frame, method, button, fields, more, isCut }: CleanFacts, isInFrame: boolean, limit: number): SubmitSummary {
   const value = (text: string): string => cut(text, limit)
   const label = (text: string): string => cut(text, Math.min(limit, MAX_LABEL))
   return {
@@ -112,6 +121,6 @@ function shortened({ target, frame, method, button, fields, more }: CleanFacts, 
     }),
     ...(more > 0 ? { moreFields: more } : {}),
     ...(isInFrame ? { frame } : {}),
-    ...(limit < MAX_VALUE ? { cut: true as const } : {}),
+    ...(isCut || limit < MAX_VALUE ? { cut: true as const } : {}),
   }
 }

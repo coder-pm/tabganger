@@ -214,6 +214,8 @@ For an editable element that is no input, its `aria-label` counts as a name too.
 
 Such a value is also taken out of the names, texts, placeholders and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, but the host always stays. If another field holds the value, that field is shown without its value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
 
+If the secret fields of a page have more than 500 different values, the names, texts, placeholders and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role and their `ref`. `text` and `title` are cleaned as always.
+
 A frame that does not tell the engine within 2 seconds which fields it has is left out of `snapshot` and `elements`. A `note` in its place says so. Read the content again to get it. The engine does not know the secrets of such a frame, so it can't take them out of the rest of the page.
 
 The rule goes by these signs. A field for a secret without any of them shows its value. If the page writes a secret in another form, for example with spaces between the digits, it stays. The address of the page in `url` stays as it is. So do the titles, addresses and dialog messages in other answers. Captures are not masked.
@@ -260,7 +262,7 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 - If the page does not have the element, the call gets 404 `element_not_found` at once. Read the content again. For an element that comes later, put a `wait` before the action.
 - If a selector matches more than one element, the call gets 400 `bad_request` with their number.
-- If the page has a [secret field](#values-that-are-left-out), a selector that tests the attribute `value`, such as `[value="b"]`, gets 400 `bad_request`. Whether it matches would tell what the field holds. This also goes for a `value` inside of `:is()`, `:not()`, `:where()` or `:has()` and for a secret field in a frame or an open shadow root. Pick the element by its `ref`, by its name or by another attribute.
+- If the page has a [secret field](#values-that-are-left-out), a selector with the word `value` anywhere in it, such as `[value="b"]`, gets 400 `bad_request`. Whether such a selector matches can tell what the field holds. The engine does not look at the place of the word, so `#value`, `.value-box` and `[data-value]` are refused there too. Upper case and CSS escapes make no difference. The same goes for a secret field in a frame or an open shadow root. Use the `ref` or another selector.
 - A click on a file input or its label gets 400 `bad_request`, because it would open a window of the system. Use `upload`. If a script of the page opens that window, it gets no file.
 - An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element.
 
@@ -316,6 +318,8 @@ If an action fails, `error.index` has its position in the list, starting with 0.
 
 `path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there. A file with more than one name on the disk (a hard link) is refused with 400 `bad_request`, because the other name can be in that folder. Make a copy of it and upload the copy.
 
+A path can lead to another file from one moment to the next. The engine therefore looks through its data folder for up to 20 seconds and 2,000,000 entries and compares every file with the one it has opened. If the file is one of them, the call gets 400 `bad_request` with the message that it is in the data folder. If the engine can't finish the check, the call gets 400 `bad_request` with the message that the engine could not check the file. Nobody is asked in either case.
+
 An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. For a file input in a frame it shows the address of the frame too. If that is not a web address, such as `data:` or `blob:`, it shows only the scheme. A path is cut after 4,096 characters and an address after 2,000. The time the user takes does not count towards `timeoutMs`.
 
 After the user allowed it, the engine puts a private copy of the file into the input. The site gets exactly the bytes that the user was asked about, under the same file name, even if the file changes before the form is sent. The copy is in the data folder and only you can read it. It is removed when the tab closes and when the engine starts or stops.
@@ -325,7 +329,7 @@ The call gets 409 `approval_stale` when
 - the file changed, moved or was replaced while the user was asked
 - the address of the page or of the frame changed
 - the file input is gone, disabled, in another frame or no file input any more
-- the page took the file input away before the file reached it. The answer is the same when a listener that the page has put on its window empties the input before the engine can look. In both cases a script may have seen the file. Read the content before you try again.
+- the page took the file input away before the file reached it. The answer is the same when a listener that the page has put on its window empties the input before the engine can look. If such a listener only keeps the news from the engine and the file is still in the input, the upload is a success. In the first two cases a script may have seen the file. Read the content before you try again.
 
 In the first three cases nothing was uploaded. The input has to hold the file at the moment the browser tells the page about it. What the page does after that does not change the answer. Many pages empty or replace the input as soon as they have the file.
 
@@ -403,6 +407,7 @@ Of a file it shows the name and the size. It shows up to 500 fields and says how
 
 - A value is cut after 10,000 characters and its real length is shown. The address the form goes to has the same limit.
 - A name, a label or a type is cut after 200 characters.
+- If the secret fields of the form have more than 500 different values, all fields are shown as masked and the names and labels are left out. Of the address the form goes to only the start up to the host stays.
 - The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown.
 
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
@@ -411,9 +416,15 @@ The call waits for the answer. That time does not count towards `timeoutMs`.
 
 - If the user says no, the call gets 403 `approval_denied`.
 - If there is no answer in 120 seconds, the call gets 408 `approval_timeout`.
-- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends.
+- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends.
 
-In all three cases that form was not sent. An answer is good for one submit. If the page changes a value while the button is pressed or sends the form again, the user is asked again.
+- If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
+
+In all these cases that form was not sent. Another form of the same call can have been sent before. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
+
+A page can send the form by itself after the user has allowed it, for example when the mouse comes over the button. Then the engine does not press the button and `submitted` is `true`.
+
+An answer is good for one submit. If the page changes a value while the button is pressed or sends the form again, the user is asked again.
 
 If a call ends with an error or its client disconnects, the engine still stops the forms that the page sends in the next half second after the last input. They are dropped and nobody is asked. The next call on the tab waits until that time is over.
 
@@ -428,11 +439,19 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script makes a form in a new shadow root or writes the page anew and sends the form within a tenth of a second. The engine looks for new places with forms about every 75 milliseconds. On a page with tens of thousands of elements the gap can be longer.
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open
+- a page that waits for its next page sends a form after the call had already used up its time. The engine can't reach such a page. It holds forms there until the time that the call had left when it was last reached is over. The clock of a call stands still while the user is asked. If the user then takes longer than that time to answer a question about another tab of the call, the page can send its form.
 
 A page can also change what is sent after the user allowed it. The engine checks the form again when the submit handlers of the page have run. It does not see
 
 - data that the page adds or changes in a `formdata` listener, while the browser puts the data together
 - a change by a submit listener that then hides the event from all other listeners
+- a change of the character set (`accept-charset`) or of the text direction (`dirname`)
+
+When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand, at most until the time of the call is over. The tab stays open.
+
+The mouse does not wait for a frame of another site that hangs. A turn of the wheel over such a frame does, so the action `scroll` can run out of time there.
+
+A form with a field that has the name of a built-in function, such as `getAttribute` or `parentNode`, can make actions and the content fail. Nothing is sent then without a question and no secret is shown.
 
 So the question protects against an agent that sends a form by mistake. It does not protect against a page that wants to send something. An agent should still ask its user before it presses a button such as "Buy" or "Post".
 
@@ -572,7 +591,7 @@ The answer to a question is one line with the `requestId` from the request:
 {"type":"approval.resolve","id":"1","requestId":"<requestId of the question>","allow":true}
 ```
 
-For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload or a form can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does a call for actions or a form on a tab with an open question. Wait for the answer to the first one.
+For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload or a form can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does every call on a tab with an open question, except the one that closes it. This also covers a tab that a call has opened when the question is about its page. Wait for the answer to the first one.
 
 A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
@@ -597,7 +616,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -614,8 +633,8 @@ Every error has this shape:
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
 | 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |
-| 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked |
-| 409 | `approval_pending` | the user is already being asked about this profile or tab |
+| 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked, or a form was gone before that |
+| 409 | `approval_pending` | the user is already being asked about this profile, this tab or its page |
 | 409 | `page_changed` | the tab went to another page during a capture or while text was typed |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |

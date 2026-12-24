@@ -1,5 +1,7 @@
 import type { CDPSession, Frame, Page } from 'patchright'
-import { callPage, install } from './page-call.ts'
+import type { FrameWaits } from './frame-waits.ts'
+import { LOOK_MS } from './frame-waits.ts'
+import { callIfThere, callPage, install } from './page-call.ts'
 import type { PageTools } from './page-tools.ts'
 import { TOOLS_KEY } from './page-tools.ts'
 import { within } from './time.ts'
@@ -7,10 +9,10 @@ import { within } from './time.ts'
 /** Two rounds are never further apart than 100 ms, with the time that the page needs to answer. */
 const BEAT_MS = 75
 const TRIES = 3
-/** A frame other than the main one that does not answer in this time is not waited for. */
-export const FRAME_LIMIT_MS = 2_000
 const END_LIMIT_MS = 3_000
-export const LOOK_MS = 100
+const SEARCH_LIMIT_MS = 2_000
+/** With more new places than this at once, nobody looks at each of them. */
+const MANY_HITS = 100
 
 let calls = 0
 
@@ -18,6 +20,22 @@ interface Options {
   page: Page
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
+  /** The moment until which the call can still go on, as known now. */
+  until: () => number
+  waits: FrameWaits
+}
+
+/** What the last search in a frame and the frames inside of it has found. */
+interface Finds {
+  /** Forms that the guard does not know of although it has looked for them. */
+  surplus: number
+  /** Every place that has been looked at and whether it is a form. */
+  hits: Map<number, boolean>
+}
+
+/** Takes the guard of every call so far out of these frames. For pages that come back when no call runs. */
+export function takeGuardsOut(frames: Frame[]): void {
+  for (const frame of frames) callIfThere(frame, 'disarm', calls).catch(() => {})
 }
 
 /**
@@ -34,67 +52,75 @@ export class Guard {
   readonly #arming = new Set<Frame>()
   /** The sessions for the search. Null for a frame that is a part of the session around it. */
   readonly #sessions = new Map<Frame, CDPSession | null>()
-  /** The search that is under way. Never rejects. */
-  #searching: Promise<void> | null = null
-  /** What the search finds too many without a form in a closed shadow root. */
-  #surplus = 0
+  readonly #opening = new Map<Frame, Promise<CDPSession | null>>()
+  /** The searches that are under way, each by the frame of its session. None of them rejects. */
+  readonly #searching = new Map<Frame, Promise<void>>()
+  readonly #finds = new Map<Frame, Finds>()
+  readonly #until: () => number
+  readonly #waits: FrameWaits
   readonly #beat: NodeJS.Timeout
   #over = false
 
-  constructor({ page, isLeaving }: Options) {
+  constructor({ page, isLeaving, until, waits }: Options) {
     this.#page = page
     this.isLeaving = isLeaving
+    this.#until = until
+    this.#waits = waits
     page.on('framenavigated', this.#arrived)
     this.#beat = setInterval(this.#round, BEAT_MS)
     this.#round()
   }
 
-  /** Resolves when every frame has the guard as the page is now. Rejects when the main one does not take it. */
+  /**
+   * Resolves when every frame has the guard as the page is now. Rejects when one that answers does not
+   * take it.
+   */
   async arm(): Promise<void> {
-    const main = this.#page.mainFrame()
+    const { isLeaving } = this
     await Promise.all(
       this.#page.frames().map(async (frame) => {
         const armed = this.#armFrame(frame)
         // While the page leaves, it does not answer and still has the guard.
-        if (!(await this.answers(armed, frame === main ? Infinity : FRAME_LIMIT_MS))) return
+        if (!(await this.#waits.answers(frame, armed, { isLeaving }))) return
         if (!(await armed)) throw new Error('a frame did not take the guard')
       }),
     )
-    // One that is under way may have begun too early.
-    if (this.#searching) await this.answers(this.#searching, FRAME_LIMIT_MS)
-    await this.answers(this.#search(true), FRAME_LIMIT_MS)
+    // Those that are under way may have begun too early.
+    await this.#searched()
+    this.#search(true)
+    await this.#searched()
   }
 
-  /** Waits for the page. Returns false when it is not worth waiting any longer. */
-  async answers(work: Promise<unknown>, limitMs = Infinity): Promise<boolean> {
-    const end = Date.now() + limitMs
-    while (!(await within(work, LOOK_MS))) if (this.isLeaving() || Date.now() > end) return false
-    return true
-  }
-
-  /** Takes the guard out. Resolves to false when the page did not answer, so that it may still have it. */
-  async end(): Promise<boolean> {
+  /**
+   * Takes the guard out. A frame that does not answer now does it as soon as it answers again. Until then
+   * its guard stops by itself, because nobody moves its end on any more.
+   */
+  async end(): Promise<void> {
     this.#over = true
     clearInterval(this.#beat)
     this.#page.off('framenavigated', this.#arrived)
-    const ended = Promise.allSettled([...this.#forms.keys()].map((frame) => callPage(frame, 'disarm', this.#call)))
-    // While the tab leaves, the browser keeps this for later: it runs when the page stays after all.
-    const isDone = (await this.answers(ended, END_LIMIT_MS)) || this.isLeaving() || this.#page.isClosed()
+    const { isLeaving } = this
+    await Promise.all(
+      [...this.#forms.keys()].map((frame) => {
+        const ended = callPage(frame, 'disarm', this.#call).catch(() => {})
+        return this.#waits.answers(frame, ended, { limitMs: END_LIMIT_MS, isLeaving })
+      }),
+    )
     const closed = Promise.allSettled([...this.#sessions.values()].map(async (session) => session?.detach()))
     await within(closed, LOOK_MS)
-    return isDone
   }
 
   readonly #arrived = (frame: Frame): void => {
     // It can belong to another process now. The main frame keeps its session wherever the tab goes.
     if (frame !== this.#page.mainFrame()) this.#drop(frame)
+    this.#finds.delete(frame)
     void this.#armFrame(frame)
   }
 
   /** Leaves out what has not answered since the last round. */
   readonly #round = (): void => {
     for (const frame of this.#page.frames()) if (!this.#arming.has(frame)) void this.#armFrame(frame)
-    if (!this.#searching) void this.#search()
+    this.#search()
   }
 
   /** Never rejects. Returns false when the frame is there and has no guard. */
@@ -106,7 +132,7 @@ export class Guard {
         if (this.#over) return true
         try {
           if (!this.#forms.has(frame)) this.#forms.set(frame, 0)
-          this.#forms.set(frame, await callPage(frame, 'arm', this.#call))
+          this.#forms.set(frame, await callPage(frame, 'arm', this.#call, this.#until()))
           return true
         } catch {
           // The frame is changing, so it is asked again, or it is gone.
@@ -125,68 +151,108 @@ export class Guard {
 
   // Closed shadow roots
 
-  #search(isThorough = false): Promise<void> {
-    const searching = this.#findClosed(isThorough)
-      // The page is changing or gone. The next round tries again.
-      .catch(() => {})
-      .finally(() => {
-        if (this.#searching === searching) this.#searching = null
-      })
-    this.#searching = searching
-    return searching
+  /**
+   * Begins a search in every frame with a session of its own where none is under way. A frame that hangs
+   * holds only its own.
+   */
+  #search(isThorough = false): void {
+    for (const root of this.#page.frames()) {
+      if (this.#searching.has(root)) continue
+      const searching = this.#sessionOf(root)
+        .then((session) => (session && !this.#over ? this.#findClosed(root, session, isThorough) : undefined))
+        // The page is changing or gone. The next round tries again.
+        .catch(() => this.#drop(root))
+        .finally(() => this.#searching.delete(root))
+      this.#searching.set(root, searching)
+    }
+  }
+
+  /** Waits for the searches that are under way. */
+  async #searched(): Promise<void> {
+    const { isLeaving } = this
+    await Promise.all([...this.#searching].map(([frame, searching]) => this.#waits.answers(frame, searching, { limitMs: SEARCH_LIMIT_MS, isLeaving })))
   }
 
   /**
-   * No script can see a closed shadow root. The browser counts the forms in all of them, which is fast
-   * also in a large page. Only when there are more than the guard knows of, the slow way is taken.
+   * No script can see a closed shadow root. The browser finds the forms in all of them, which is fast
+   * also in a large page. Only when there are more than the guard knows of or others than before, the
+   * slow way is taken.
    */
-  async #findClosed(isThorough: boolean): Promise<void> {
-    const surplus = await this.#countSurplus()
-    if (surplus <= this.#surplus && !isThorough) {
-      this.#surplus = surplus
-      return
-    }
+  async #findClosed(root: Frame, session: CDPSession, isThorough: boolean): Promise<void> {
+    const before = this.#finds.get(root)?.surplus ?? 0
+    const { surplus, isNew } = await this.#lookIn(root, session)
+    if (surplus <= before && !isNew && !isThorough) return
     await Promise.all(
-      this.#page.frames().map(async (frame) => {
+      this.#framesOf(root).map(async (frame) => {
         await install(frame)
         if (this.#over) return
         const known = await frame.$$eval(
           'form',
-          (forms, [key, call]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, forms),
-          [TOOLS_KEY, this.#call] as const,
+          (forms, [key, call, until]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, until, forms),
+          [TOOLS_KEY, this.#call, this.#until()] as const,
         )
         this.#forms.set(frame, known ?? 0)
       }),
     )
-    // The search also finds the word in a text.
-    this.#surplus = await this.#countSurplus()
+    await this.#lookIn(root, session)
   }
 
-  async #countSurplus(): Promise<number> {
-    const frames = this.#page.frames()
-    const found = await Promise.all(frames.map((frame) => this.#count(frame)))
-    const known = frames.map((frame) => this.#forms.get(frame) ?? 0)
-    const sum = (numbers: number[]): number => numbers.reduce((all, one) => all + one, 0)
-    return sum(found) - sum(known)
-  }
-
-  async #count(frame: Frame): Promise<number> {
-    const session = await this.#sessionOf(frame)
-    if (!session) return 0
-    try {
-      const { searchId, resultCount } = await session.send('DOM.performSearch', { query: '<form>' })
+  /** How many forms are there that the guard does not know of and whether one of them is new. */
+  async #lookIn(root: Frame, session: CDPSession): Promise<{ surplus: number; isNew: boolean }> {
+    const finds = this.#finds.get(root) ?? { surplus: 0, hits: new Map<number, boolean>() }
+    this.#finds.set(root, finds)
+    const known = (): number => this.#framesOf(root).reduce((sum, frame) => sum + (this.#forms.get(frame) ?? 0), 0)
+    const { searchId, resultCount } = await session.send('DOM.performSearch', { query: '<form>' })
+    if (resultCount <= known()) {
       await session.send('DOM.discardSearchResults', { searchId })
-      return resultCount
-    } catch (error) {
-      // The next round begins with a new one.
-      this.#drop(frame)
-      throw error
+      finds.surplus = 0
+      return { surplus: 0, isNew: false }
     }
+    // The search also finds the word in a text and in an attribute.
+    const nodes = await this.#nodesOf(session, finds, searchId, resultCount)
+    const unknown = nodes.filter((node) => !finds.hits.has(node))
+    if (unknown.length > MANY_HITS) for (const node of unknown) finds.hits.set(node, true)
+    else await Promise.all(unknown.map(async (node) => finds.hits.set(node, await isForm(session, node))))
+    const isOne = (node: number): boolean => finds.hits.get(node) === true
+    finds.surplus = nodes.filter(isOne).length - known()
+    return { surplus: finds.surplus, isNew: finds.surplus > 0 && unknown.some(isOne) }
   }
 
-  async #sessionOf(frame: Frame): Promise<CDPSession | null> {
+  /** The numbers that the browser gives the nodes. A node keeps its number while its page is there. */
+  async #nodesOf(session: CDPSession, { hits }: Finds, searchId: string, resultCount: number): Promise<number[]> {
+    const read = async (searchId: string, toIndex: number): Promise<number[]> => {
+      const { nodeIds } = toIndex === 0 ? { nodeIds: [] } : await session.send('DOM.getSearchResults', { searchId, fromIndex: 0, toIndex })
+      await session.send('DOM.discardSearchResults', { searchId })
+      return nodeIds
+    }
+    const nodes = await read(searchId, resultCount)
+    if (!nodes.includes(0)) return nodes
+    // The browser numbers no node before someone has asked for the document.
+    await session.send('DOM.getDocument', { depth: 0 })
+    hits.clear()
+    const again = await session.send('DOM.performSearch', { query: '<form>' })
+    return read(again.searchId, again.resultCount)
+  }
+
+  /** The frame and those inside of it that its session covers. */
+  #framesOf(root: Frame): Frame[] {
+    return this.#page.frames().filter((frame) => {
+      let one: Frame | null = frame
+      // Of one whose session is not there yet nobody knows whether it hangs.
+      while (one && this.#sessions.get(one) === null) one = one.parentFrame()
+      return one === root
+    })
+  }
+
+  #sessionOf(frame: Frame): Promise<CDPSession | null> {
     const known = this.#sessions.get(frame)
-    if (known !== undefined) return known
+    if (known !== undefined) return Promise.resolve(known)
+    const opening = this.#opening.get(frame) ?? this.#openSession(frame).finally(() => this.#opening.delete(frame))
+    this.#opening.set(frame, opening)
+    return opening
+  }
+
+  async #openSession(frame: Frame): Promise<CDPSession | null> {
     const context = this.#page.context()
     const isMain = frame === this.#page.mainFrame()
     // Only a frame of another site has a session of its own.
@@ -196,13 +262,25 @@ export class Guard {
       return null
     }
     this.#sessions.set(frame, session)
-    await session?.send('DOM.enable')
+    // Not waited for: a frame that hangs does not answer. What is asked next comes after it.
+    session?.send('DOM.enable').catch(() => {})
     return session
   }
 
   #drop(frame: Frame): void {
     const session = this.#sessions.get(frame)
     this.#sessions.delete(frame)
+    this.#finds.delete(frame)
     session?.detach().catch(() => {})
+  }
+}
+
+async function isForm(session: CDPSession, nodeId: number): Promise<boolean> {
+  try {
+    const { node } = await session.send('DOM.describeNode', { nodeId })
+    return node.nodeType === 1 && node.nodeName.toLowerCase() === 'form'
+  } catch {
+    // It is gone.
+    return false
   }
 }

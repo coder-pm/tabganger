@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { JSHandle, Page } from 'patchright'
+import type { Frame, JSHandle, Page } from 'patchright'
 import type { Action, ActionResult, ActionTools, UploadSummary } from './actions.ts'
 import { runActions } from './actions.ts'
 import type { ActivityAction, ActivityEntry, CloseReason } from './activity.ts'
@@ -15,6 +15,7 @@ import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
 import type { FormCall, FormResult } from './form.ts'
 import { runForm } from './form.ts'
+import { takeGuardsOut } from './guard.ts'
 import { keepDrawing } from './hand.ts'
 import { Handoffs } from './handoff.ts'
 import type { Happened } from './happenings.ts'
@@ -45,7 +46,7 @@ const HANDLES_LIMIT_MS = 1_000
 const KEEPS_TAB = new Set<ApiErrorCode>(['login_required', 'challenge_required', 'page_changed'])
 
 const PAGE_FACTS = `({
-  title: String(document.title),
+  title: Reflect.get(Document.prototype, 'title', document),
   status: performance.getEntriesByType('navigation')[0]?.responseStatus,
 })`
 
@@ -85,6 +86,8 @@ export type TabQuestion = {
   url: string
 } & ({ kind: 'upload'; summary: UploadSummary } | { kind: 'submit'; summary: SubmitSummary })
 
+type AskedQuestion = Pick<TabQuestion, 'kind' | 'summary' | 'url'>
+
 export interface OpenPage {
   session: BrowserSession
   page: Page
@@ -103,7 +106,9 @@ interface Tab {
   happenings: Happenings<Tab> | null
   /** What guards the forms of this tab: a call on it, or one on the tab that has opened it. */
   submits: Submits | null
-  /** Settles when the user has answered the open question about this tab. Never rejects. */
+  /** A page of it can still have the guard of a call that is over. */
+  wasGuarded: boolean
+  /** Settles when the user has answered the open question of a call on this tab or about its page. Never rejects. */
   asking: Promise<unknown> | null
   /** Calls that run or wait. The tab is not idle while there is one. */
   calls: number
@@ -332,9 +337,6 @@ export class Tabs {
     caller: AbortSignal,
     work: (tab: Tab, tools: ActionTools<Tab>) => Promise<T>,
   ): Promise<T> {
-    const { asking } = this.#get(tabId)
-    // A question whose client has just gone away is over in a moment.
-    if (asking && !(await within(asking, CLOSED_SIGN_MS))) throw tabPending().with({ tabId })
     return this.#onTab(null, tabId, timeoutMs, caller, async (tab, step, job, signal, later) => {
       const { page } = tab
       const patience = { leftMs: challengeMs }
@@ -346,11 +348,7 @@ export class Tabs {
       page.on('filechooser', leaveEmpty)
       const handles: JSHandle[] = []
       const end = async (): Promise<void> => {
-        // A guard that stays would stop the forms that the user sends.
-        for (const silent of (await tab.submits?.end()) ?? []) {
-          log.warn('a page did not answer at the end of a call and is closed', { profileId: tab.profileId })
-          for (const other of this.#of(tab.profileId)) if (other.page === silent) await this.#closeQuietly(other, 'error')
-        }
+        await tab.submits?.end()
         for (const other of this.#of(tab.profileId)) if (other !== tab && other.submits === tab.submits) other.submits = null
         tab.submits = null
         tab.happenings = null
@@ -359,17 +357,23 @@ export class Tabs {
       }
       try {
         const answer = await this.#cleanEnd(tab, step, signal, (step) => {
-          const ask = (question: Pick<TabQuestion, 'kind' | 'summary' | 'url'>): Promise<void> => this.#ask(tab, question, step, signal)
+          let askedUntil = 0
+          const ask = async (question: AskedQuestion, about = page, end = signal): Promise<void> => {
+            askedUntil = Date.now() + this.#limits.approvalMs
+            await this.#ask(tab, about, question, step, end).finally(() => (askedUntil = 0))
+          }
           const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
             step,
             job,
             submitMs: this.#limits.submitMs,
-            ask: (summary, url) => ask({ kind: 'submit', summary, url }),
+            ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
+            questionMs: () => Math.max(0, askedUntil - Date.now()),
             isLeaving: () => happenings.leaving,
           })
           tab.submits = submits
+          tab.wasGuarded = true
           return this.#awake(tab, step, () =>
             work(tab, {
               pointer: tab.pointer,
@@ -404,7 +408,8 @@ export class Tabs {
         })
         await end()
         return answer
-      } catch (error) {
+      } catch (cause) {
+        const error = (await tab.submits?.hasSent()) ? toApiError(cause).afterSubmit() : cause
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
         if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
         // The page can still send a form because of the last input. The guard waits for that, the caller
@@ -418,14 +423,17 @@ export class Tabs {
     })
   }
 
-  async #ask(tab: Tab, question: Pick<TabQuestion, 'kind' | 'summary' | 'url'>, step: Step, signal: AbortSignal): Promise<void> {
+  /** `about` is the page of the question. Its tab can be one that the call on this tab has opened. */
+  async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal): Promise<void> {
     const { id: tabId, profileId } = tab
     const answer = this.#askUser({ tabId, profileId, ...question } as TabQuestion, signal)
-    tab.asking = answer.catch(() => {})
+    const tabs = this.#of(profileId).filter((one) => one === tab || one.page === about)
+    const asking = answer.catch(() => {})
+    for (const one of tabs) one.asking = asking
     try {
       await step(() => answer)
     } finally {
-      tab.asking = null
+      for (const one of tabs) if (one.asking === asking) one.asking = null
     }
   }
 
@@ -491,6 +499,8 @@ export class Tabs {
     const tab = this.#get(tabId)
     const job = new Job(caller, timeoutMs)
     try {
+      // A question whose client has just gone away is over in a moment.
+      if (tab.asking && !(await within(tab.asking, CLOSED_SIGN_MS))) throw tabPending()
       const result = await this.#run(tab, job, (step, signal, later) => work(tab, step, job, signal, later))
       if (action) this.#noteTab(tab, action)
       return result
@@ -522,6 +532,7 @@ export class Tabs {
         other.happenings?.opened(tab)
         other.submits?.adopt(tab.page)
         tab.submits = other.submits
+        tab.wasGuarded = other.submits !== null
       }
       return
     }
@@ -589,6 +600,7 @@ export class Tabs {
       isForCapture,
       happenings: null,
       submits: null,
+      wasGuarded: false,
       asking: null,
       calls: 0,
       idle: undefined,
@@ -604,9 +616,18 @@ export class Tabs {
       void this.#closeQuietly(tab, 'error')
     })
     page.on('framenavigated', (frame) => {
+      this.#freePage(tab, frame)
       if (frame === page.mainFrame() && frame.url().startsWith('chrome-error:')) tab.errorPages++
     })
     return tab
+  }
+
+  /**
+   * Takes the guard of an earlier call out of a page that comes back. The browser keeps pages for the way
+   * back as they were and a page can hide from the guard that it leaves.
+   */
+  #freePage({ page, submits, wasGuarded }: Tab, frame: Frame): void {
+    if (wasGuarded && !submits?.guards(page)) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])
   }
 
   /** Returns false when the tab was gone already. */

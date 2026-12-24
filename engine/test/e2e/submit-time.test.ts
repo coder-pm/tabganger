@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Acting } from '../helpers/acting.ts'
+import { startActing } from '../helpers/acting.ts'
+import { captureLog } from '../helpers/log.ts'
+import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
+
+const click = (selector: string): object => ({ type: 'click', selector })
+const wait = (ms: number): object => ({ type: 'wait', ms })
+const FORM = `<form id="f" method="post" action="/posted"><input id="t" name="t" value="1"><button id="s" name="act" value="save">Save</button></form>`
+const GO = `<button id="go" type="button">Go</button>`
+const scripted = (html: string, script: string): string => given(`${html}<script>const by = (id) => document.getElementById(id);${script}</script>`)
+const onGo = (script: string): string => `by('go').onclick = () => { ${script} };`
+const start = (t: TestContext): Promise<Acting> => startActing(t, { submitMs: 500 })
+
+async function isAskedAndNotSent(acting: Acting, actions: object[]): Promise<void> {
+  const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+  const denied = acting.fails(403, 'approval_denied', actions)
+  await acting.answer(await acting.question(asked), false)
+  await denied
+  await sleep(200)
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 1, posts])
+}
+
+test('frames of another site that hang cost neither the time of a call nor the tab', async (t) => {
+  const log = captureLog(t)
+  const frames = (count: number): string =>
+    `for (let n = 0; n < ${count}; n++) { const frame = document.createElement('iframe'); frame.src = 'http://localhost:' + location.port + '/loop?ms=1500&n=' + n; document.body.append(frame) }`
+  for (const count of [1, 5]) {
+    await t.test(`${count} of them`, async (t) => {
+      // A browser of its own, because all pages of a site can share the process that hangs.
+      const acting = await start(t)
+      await acting.open(scripted(FORM + GO, `${frames(count)} ${onGo('')}`))
+      await sleep(2_500)
+      const begin = performance.now()
+      await acting.act([click('#go'), click('#go'), click('#go')])
+      const took = performance.now() - begin
+      t.diagnostic(`${count} frames: ${Math.round(took)} ms`)
+      assert.ok(took < 12_000, `${took} ms`)
+      assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+      // The page itself is still guarded and the user can send its form later.
+      await isAskedAndNotSent(acting, [click('#s')])
+      const posts = acting.site.posts.length
+      await acting.page.click('#s')
+      await waitFor('the post of the user', () => acting.site.posts.length === posts + 1)
+    })
+  }
+  assert.ok(!log().includes('did not answer at the end'))
+})
+
+test('a form is held also when a navigation is pending for longer than ten seconds', async (t) => {
+  const acting = await start(t)
+  await acting.open(scripted(FORM + GO, onGo(`location = '/slow?ms=25000'; setTimeout(() => by('f').requestSubmit(by('s')), 11000)`)))
+  await acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [click('#go'), wait(13_000)] } })
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('the user can send a form in a page that comes back and hid that it left', async (t) => {
+  const acting = await start(t)
+  for (const events of [['pagehide'], ['pagehide', 'beforeunload', 'pageshow', 'visibilitychange']]) {
+    await t.test(events.join(), async () => {
+      const page = await acting.open(
+        scripted(`${FORM}<a id="link" href="/">Leave</a>`, `for (const name of ${JSON.stringify(events)}) addEventListener(name, (event) => event.stopImmediatePropagation(), true)`),
+      )
+      await page.evaluate('globalThis.kept = true')
+      await acting.act([click('#link')])
+      await page.goBack()
+      assert.equal(await page.evaluate('globalThis.kept'), true)
+      const posts = acting.site.posts.length
+      await page.click('#s')
+      await waitFor('the post of the user', () => acting.site.posts.length === posts + 1, 2_000)
+    })
+  }
+})
+
+test('the guard in a frame that nobody can reach stops with the time of the call', async (t) => {
+  const acting = await start(t)
+  // The loop begins in the call and ends after it.
+  const loop = given(`${FORM}<script>onmessage = () => { const end = Date.now() + 9000; while (Date.now() < end); document.title = 'free' }</script>`)
+  const page = await acting.open(
+    scripted(GO, `const frame = document.createElement('iframe'); frame.src = 'http://localhost:' + location.port + ${JSON.stringify(loop)}; document.body.append(frame); ${onGo(`frame.contentWindow.postMessage('', '*')`)}`),
+  )
+  await waitFor('the frame', () => page.frames().length === 2)
+  await sleep(500)
+  await acting.act([click('#go')], { timeoutMs: 14_000 })
+  const frame = page.frames()[1]
+  assert.ok(frame)
+  await frame.click('#s')
+  await waitFor('the post of the user', () => acting.site.posts.length === 1, 3_000)
+})
+
+test('the guard in a page that waits for the next one stops with the time of the call', async (t) => {
+  const acting = await start(t)
+  // Nothing from outside gets into such a page, so its own script sends the form in place of the user.
+  await acting.open(scripted(FORM + GO, onGo(`location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 15500)`)))
+  await acting.act([click('#go')], { timeoutMs: 14_000 })
+  assert.deepEqual(acting.site.posts, [])
+  await waitFor('the post', () => acting.site.posts.length === 1, 5_000)
+})
+
+test('a closed shadow root is found when the word for a form goes away with it', async (t) => {
+  const acting = await start(t)
+  const makeRoot = `const root = by('host').attachShadow({ mode: 'closed' }); root.innerHTML = ${JSON.stringify(FORM)}; setTimeout(() => root.querySelector('form').requestSubmit(), 600)`
+  for (const [what, before, gone] of [
+    ['a text', '<p id="old">&lt;form&gt;</p>', `by('old').remove()`],
+    ['an attribute', '<p id="old" title="&lt;form&gt;">Old</p>', `by('old').remove()`],
+    ['another closed root', '<div id="old"></div>', `by('old').remove()`],
+  ] as const) {
+    await t.test(what, async () => {
+      const other = what === 'another closed root' ? `by('old').attachShadow({ mode: 'closed' }).innerHTML = '<form></form>';` : ''
+      await acting.open(scripted(`${before}<div id="host"></div>${GO}`, `${other} ${onGo(`setTimeout(() => { ${gone}; ${makeRoot} }, 1000)`)}`))
+      // It comes in the middle of the wait, when nothing else makes the engine look everywhere.
+      await isAskedAndNotSent(acting, [click('#go'), wait(2_500)])
+    })
+  }
+})

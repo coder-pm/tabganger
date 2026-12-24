@@ -51,7 +51,7 @@ test('a selector that tests a value is refused on a page with a secret field', a
   for (const selector of VARIANTS) {
     assert.ok((await page.evaluate<number>(`document.querySelectorAll(${JSON.stringify(selector)}).length`)) > 0, selector)
     const { message } = await acting.fails(400, 'bad_request', [{ type: 'scroll', selector }])
-    assert.match(message, /secret field.*by its ref, by its name/, selector)
+    assert.match(message, /has the word "value" in it.*secret field.*use a ref or another selector/, selector)
   }
   const [selector] = VARIANTS
   // Every call that takes one.

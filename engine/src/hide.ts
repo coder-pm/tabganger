@@ -1,45 +1,132 @@
+import type { Slices } from './slices.ts'
+
 /** Shorter values are only looked for where no letter and no digit is beside them. A "1" is part of too many texts. */
 const SHORT_VALUE = 4
+/** With more different values than this, the texts beside them are left out. To look for each one in all of them takes too long. */
+export const MAX_SECRETS = 500
 
 /** The scheme and the host. The user judges an address by these, so they always stay. */
 const ORIGIN = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)([^/?#]*@)?([^/?#]*)/i
+/** How many characters are read before the clock is. */
+const READ_AT_ONCE = 1_024
 
-export interface Hiding {
-  /** Takes the values out of a text. One that had any gets single spaces and no line breaks. */
-  hide: (text: string) => string
-  /** The same for a text that keeps its lines. */
-  hideInLines: (text: string) => string
-  /** Takes them out of the path, the query and the fragment of an address, also percent-encoded. */
-  hideInUrl: (url: string) => string
+type IsLetter = (text: string, at: number, isBefore: boolean) => boolean
+
+interface Bytes {
+  /** Every byte as one character. A form writes a space as "+", so both are a space here. */
+  bytes: string
+  /** Where each byte begins in the text it comes from. One within a character has the end of that. */
+  starts: number[]
 }
 
-/** What takes these values out of texts. */
-export function hiding(secrets: string[]): Hiding {
-  // The snapshot of a page has single spaces, its fields may have more.
-  const values = [...new Set(secrets.flatMap((value) => [value, oneLine(value)]))].filter((value) => value.trim() !== '').sort((a, b) => b.length - a.length)
-  if (values.length === 0) return { hide: same, hideInLines: same, hideInUrl: same }
-  const long = values.filter((value) => value.length >= SHORT_VALUE)
-  const short = values.filter((value) => value.length < SHORT_VALUE).map((value) => value.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'))
-  const alone = short.length === 0 ? null : new RegExp(`(?<![\\p{L}\\p{N}])(?:${short.join('|')})(?![\\p{L}\\p{N}])`, 'gu')
-  const hideInLines = (text: string): string => {
-    const left = long.reduce((left, value) => left.replaceAll(value, ''), text)
-    return alone ? left.replace(alone, '') : left
+/** Takes secret values out of texts, in slices. */
+export class Hiding {
+  /** There are more values than the limit. No text is shown then. */
+  readonly isTooMuch: boolean
+  readonly #slices: Slices
+  readonly #long: string[]
+  readonly #short: string[]
+  #encoded: Promise<{ long: string[]; short: string[] }> | null = null
+
+  constructor(secrets: Iterable<string>, slices: Slices, limit = Infinity) {
+    const known = [...new Set(secrets)].filter((value) => value.trim() !== '')
+    // The snapshot of a page has single spaces, its fields may have more.
+    const values = [...new Set(known.flatMap((value) => [value, oneLine(value)]))]
+    this.isTooMuch = known.length > limit
+    this.#slices = slices
+    this.#long = values.filter((value) => value.length >= SHORT_VALUE)
+    this.#short = values.filter((value) => value.length < SHORT_VALUE)
   }
-  const encoded = values.map((value) => ({ bytes: bytesOf(value).map(({ byte }) => byte).join(''), isShort: value.length < SHORT_VALUE }))
-  const hideInPart = (part: string): string => {
-    const left = hideInLines(part)
-    return /[%+]/.test(left) ? hideEncoded(left, encoded) : left
+
+  /** Takes the values out of a text. One that had any gets single spaces and no line breaks. */
+  async hide(text: string): Promise<string> {
+    const left = await this.hideInLines(text)
+    return left === text ? text : oneLine(left)
   }
-  return {
-    hideInLines,
-    hide: (text) => {
-      const left = hideInLines(text)
-      return left === text ? text : oneLine(left)
-    },
-    hideInUrl: (url) => {
-      const [start = '', scheme = '', user = '', host = ''] = ORIGIN.exec(url) ?? []
-      return scheme + hideInPart(user) + host + hideInPart(url.slice(start.length))
-    },
+
+  /** The same for a text that keeps its lines. */
+  async hideInLines(text: string): Promise<string> {
+    if (this.isTooMuch) return ''
+    let left = text
+    for (;;) {
+      const gone = await this.#find(left, this.#long)
+      if (!gone) break
+      // What was on both sides of a value can be one too.
+      left = without(left, gone)
+    }
+    const gone = await this.#find(left, [], this.#short)
+    return gone ? without(left, gone) : left
+  }
+
+  /** Takes them out of the path, the query and the fragment of an address, also percent-encoded. */
+  async hideInUrl(url: string): Promise<string> {
+    const [start = '', scheme = '', user = '', host = ''] = ORIGIN.exec(url) ?? []
+    return scheme + (await this.#hideInPart(user)) + host + (await this.#hideInPart(url.slice(start.length)))
+  }
+
+  async #hideInPart(part: string): Promise<string> {
+    const left = await this.hideInLines(part)
+    if (!/[%+]/.test(left) || this.#long.length + this.#short.length === 0) return left
+    this.#encoded ??= this.#encode()
+    const { long, short } = await this.#encoded
+    // The bytes that the text stands for, so it does not matter which of them are encoded and how.
+    const { bytes, starts } = await this.#bytesOf(left, true)
+    const gone = await this.#find(bytes, long, short, isLetterByte)
+    return gone ? without(left, gone, starts) : left
+  }
+
+  async #encode(): Promise<{ long: string[]; short: string[] }> {
+    const encode = async (values: string[]): Promise<string[]> => {
+      const all: string[] = []
+      for (const value of values) all.push((await this.#bytesOf(value, false)).bytes)
+      return all
+    }
+    return { long: await encode(this.#long), short: await encode(this.#short) }
+  }
+
+  /** Marks where the values are, or returns null when none is there. A short one counts only between two others than letters. */
+  async #find(text: string, long: string[], short: string[] = [], isLetter: IsLetter = isLetterAt): Promise<Uint8Array | null> {
+    let gone: Uint8Array | null = null
+    for (const values of [long, short]) {
+      for (const value of values) {
+        let [from, to] = [-1, -1]
+        for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+          if (this.#slices.isOver) await this.#slices.next()
+          if (values === short && (isLetter(text, at - 1, true) || isLetter(text, at + value.length, false))) continue
+          gone ??= new Uint8Array(text.length)
+          if (at > to) {
+            if (from >= 0) gone.fill(1, from, to)
+            from = at
+          }
+          to = at + value.length
+        }
+        if (from >= 0) gone?.fill(1, from, to)
+        if (this.#slices.isOver) await this.#slices.next()
+      }
+    }
+    return gone
+  }
+
+  async #bytesOf(text: string, isEncoded: boolean): Promise<Bytes> {
+    const [parts, starts]: [string[], number[]] = [[], []]
+    for (let at = 0; at < text.length; ) {
+      const codes: number[] = []
+      for (const end = at + READ_AT_ONCE; at < end && at < text.length; ) {
+        const code = text.codePointAt(at) ?? 0
+        const isByte = isEncoded && code === 0x25 && /^[0-9a-f]{2}$/i.test(text.slice(at + 1, at + 3))
+        const next = at + (isByte ? 3 : code > 0xffff ? 2 : 1)
+        const bytes = isByte ? [parseInt(text.slice(at + 1, next), 16)] : code < 0x80 ? [code] : [...Buffer.from(String.fromCodePoint(code))]
+        for (const [n, byte] of bytes.entries()) {
+          codes.push(byte === 0x2b ? 0x20 : byte)
+          starts.push(n === 0 ? at : next)
+        }
+        at = next
+      }
+      parts.push(String.fromCharCode(...codes))
+      if (this.#slices.isOver) await this.#slices.next()
+    }
+    starts.push(text.length)
+    return { bytes: parts.join(''), starts }
   }
 }
 
@@ -47,35 +134,28 @@ export function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-function same(text: string): string {
-  return text
-}
-
-/** Looks for the bytes that the text stands for, so it does not matter which of them are encoded and how. */
-function hideEncoded(text: string, values: Array<{ bytes: string; isShort: boolean }>): string {
-  const bytes = bytesOf(text, true)
-  const whole = bytes.map(({ byte }) => byte).join('')
-  const gone = new Set<number>()
-  for (const { bytes: value, isShort } of values) {
-    for (let at = whole.indexOf(value); at >= 0; at = whole.indexOf(value, at + 1)) {
-      const isPart = isWord(whole[at - 1]) || isWord(whole[at + value.length])
-      if (!isShort || !isPart) for (let n = at; n < at + value.length; n++) gone.add(n)
-    }
+/** The text without what is marked. `starts` says where in the text each mark belongs. */
+function without(text: string, gone: Uint8Array, starts?: number[]): string {
+  const place = (at: number): number => starts?.[at] ?? at
+  const parts: string[] = []
+  for (let from = 0; from < gone.length; ) {
+    const start = gone.indexOf(1, from)
+    const end = start < 0 ? -1 : gone.indexOf(0, start)
+    parts.push(text.slice(place(from), start < 0 ? text.length : place(start)))
+    if (start < 0) break
+    from = end < 0 ? gone.length : end
   }
-  return gone.size === 0 ? text : bytes.map(({ source }, n) => (gone.has(n) ? '' : source)).join('')
+  return parts.join('')
 }
 
-/** Every byte of the text as one character, next to what it was written as. A form writes a space as "+". */
-function bytesOf(text: string, isEncoded = false): Array<{ byte: string; source: string }> {
-  return (text.match(isEncoded ? /%[0-9a-f]{2}|[^]/giu : /[^]/gu) ?? []).flatMap((source) => {
-    const isByte = isEncoded && source.length === 3 && source.startsWith('%')
-    const bytes = isByte ? [parseInt(source.slice(1), 16)] : [...Buffer.from(source)]
-    // The source goes with the first byte of a character.
-    return bytes.map((byte, n) => ({ byte: byte === 0x2b ? ' ' : String.fromCharCode(byte), source: n === 0 ? source : '' }))
-  })
+/** Whether a letter or a digit is at this place. `isBefore`: the place is the end of a character. */
+function isLetterAt(text: string, at: number, isBefore: boolean): boolean {
+  const isLow = isBefore && /[\udc00-\udfff]/.test(text[at] ?? '')
+  const code = text.codePointAt(isLow ? at - 1 : at)
+  return at >= 0 && code !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(code))
 }
 
 /** All bytes of a character outside of ASCII count as a letter. */
-function isWord(byte = ' '): boolean {
-  return /[a-z0-9\u0080-\u00ff]/i.test(byte)
+function isLetterByte(bytes: string, at: number): boolean {
+  return /[a-z0-9\u0080-\u00ff]/i.test(bytes[at] ?? ' ')
 }

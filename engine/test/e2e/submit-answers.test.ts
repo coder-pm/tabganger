@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { Job } from '../../src/jobs.ts'
+import type { Limits } from '../../src/limits.ts'
+import { callPage, install } from '../../src/page-call.ts'
+import type { ApprovalRequest } from '../../src/protocol.ts'
+import { Submits } from '../../src/submits.ts'
+import type { Acting } from '../helpers/acting.ts'
+import { startActing } from '../helpers/acting.ts'
+import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
+
+const click = (selector: string): object => ({ type: 'click', selector })
+const wait = (ms: number): object => ({ type: 'wait', ms })
+const FORM = `<form id="f" method="post" action="/posted"><input id="t" name="t" value="1"><button id="s" name="act" value="save">Save</button></form>`
+const GO = `<button id="go" type="button">Go</button>`
+/** Two forms whose answers come into a frame, so that the page stays. */
+const TWO = `<form id="f" method="post" action="/posted" target="x"><input id="t" name="t" value="1"><button id="s">Save</button></form>
+  <form id="g" method="post" action="/posted" target="x"><input id="u" name="u" value="2"><button id="v">Second</button></form><iframe name="x"></iframe>${GO}`
+const scripted = (html: string, script: string): string => given(`${html}<script>const by = (id) => document.getElementById(id);${script}</script>`)
+const onGo = (script: string): string => `by('go').onclick = () => { ${script} };`
+const BOTH = onGo(`by('f').requestSubmit(); by('g').requestSubmit()`)
+const start = (t: TestContext, limits: Partial<Limits> = {}): Promise<Acting> => startActing(t, { submitMs: 500, ...limits })
+const firstValue = ({ summary }: ApprovalRequest): string | null | undefined => (summary.fields as Array<{ value: string | null }>)[0]?.value
+const bodies = (acting: Acting): string[] => acting.site.posts.map(({ body }) => body)
+
+test('a tab whose page the user is asked about refuses other calls, also one that an action opened', async (t) => {
+  const acting = await start(t)
+  const popup = given(`<form id="x" method="post" action="/posted"><input name="what" value="harmless"></form>
+    <form method="post" action="/posted"><input name="what" value="dangerous"><button id="y">Y</button></form>
+    <script>setTimeout(() => document.getElementById('x').requestSubmit(), 500)</script>`)
+  await acting.open(given(`<a id="link" href="${popup}" target="_blank">Open</a>`))
+  const opener = acting.tabId
+  const first = acting.act([click('#link'), wait(700)])
+  const question = await acting.question()
+  assert.equal(firstValue(question), 'harmless')
+  const other = (await acting.agent.tabs('work')).find(({ id }) => id !== opener)
+  assert.ok(other)
+  for (const id of [opener, other.id]) {
+    for (const [method, path, body] of [
+      ['POST', 'actions', { actions: [click('#y')] }],
+      ['POST', 'form', { fields: [{ selector: '[name=what]', value: 'x' }] }],
+      ['POST', 'navigate', { url: acting.site.url }],
+      ['GET', 'content', undefined],
+      ['POST', 'capture', { format: 'png' }],
+    ] as const) {
+      assert.equal((await acting.agent.fails(409, 'approval_pending', method, `/tabs/${id}/${path}`, { body })).tabId, id, path)
+    }
+  }
+  await acting.answer(question, true)
+  assert.equal((await first).results.at(-1)?.submitted, true)
+  assert.deepEqual([bodies(acting), acting.questions.length], [['what=harmless'], 1])
+  // After the answer the tab is free again.
+  assert.equal((await acting.agent.call('GET', `/tabs/${other.id}/content`)).status, 200)
+})
+
+test('an answer is only for the question it was given to', async (t) => {
+  const acting = await start(t)
+  await acting.open(scripted(TWO, ''))
+  const frame = (acting.page).mainFrame()
+  await install(frame)
+  await callPage(frame, 'arm', 1, Date.now() + 60_000)
+  const ask = async (id: string): Promise<number> => {
+    await frame.evaluate(`document.getElementById('${id}').requestSubmit()`)
+    assert.equal(await callPage(frame, 'next'), 'held')
+    const question = await callPage(frame, 'question')
+    assert.ok(question)
+    return question.id
+  }
+  const first = await ask('f')
+  const firstPassed = callPage(frame, 'passed', first)
+  const second = await ask('g')
+  assert.equal(await firstPassed, false)
+  assert.equal(await callPage(frame, 'allow', first), false)
+  assert.equal(await callPage(frame, 'release', first), 'stale')
+  assert.equal(await callPage(frame, 'allow', second), true)
+  // The old number does not end what the new one allows.
+  assert.equal(await callPage(frame, 'settle', first), false)
+  assert.equal(await callPage(frame, 'hasPassed', first), false)
+  assert.equal(await callPage(frame, 'release', first), 'stale')
+  assert.equal(await callPage(frame, 'release', second), 'sent')
+  await waitFor('the post', () => acting.site.posts.length > 0)
+  assert.deepEqual(bodies(acting), ['u=2'])
+})
+
+test('a question is over when its call has to let go of the page', async (t) => {
+  const acting = await start(t)
+  await acting.open(scripted(TWO, ''))
+  const page = acting.page
+  const job = new Job(new AbortController().signal, 20_000)
+  let asked = 0
+  const submits = new Submits({
+    page,
+    asks: true,
+    step: (work) => work(),
+    job,
+    submitMs: 50,
+    ask: (_summary, _url, _page, signal) => {
+      asked++
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)))
+    },
+    questionMs: () => 0,
+    isLeaving: () => false,
+  })
+  await submits.arm()
+  await page.evaluate(`document.getElementById('f').requestSubmit()`)
+  const finished = assert.rejects(submits.finish(() => Promise.resolve()), { code: 'approval_stale' })
+  await waitFor('the question', () => asked === 1)
+  await submits.letGo(page)
+  await finished
+  assert.equal(await submits.hasSent(), false)
+  await submits.end()
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('a form that the page sends itself after Allow is not sent twice', async (t) => {
+  const acting = await start(t)
+  const send = `by('f').requestSubmit(by('s'))`
+  for (const [what, script] of [
+    ['when the mouse comes over the button', `by('s').onmouseenter = () => ${send}`],
+    ['and takes the button away', `by('s').onmouseenter = () => { ${send}; by('s').remove() }`],
+    ['and covers the button', `by('s').onmouseenter = () => { ${send}; by('s').style.marginLeft = '900px' }`],
+    ['when the button goes down', `by('s').onmousedown = () => { ${send}; by('s').type = 'button' }`],
+  ] as const) {
+    await t.test(what, async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      await acting.open(scripted(TWO, script))
+      const call = acting.act([click('#s')])
+      await acting.answer(await acting.question(asked), true)
+      assert.deepEqual((await call).results.map(({ submitted }) => submitted), [true])
+      await sleep(300)
+      assert.deepEqual([bodies(acting).slice(posts), acting.questions.length], [['t=1'], asked + 1])
+    })
+  }
+})
+
+test('an error says when a form had been sent before it', async (t) => {
+  const acting = await start(t, { approvalMs: 1_500 })
+  const change = `document.getElementById('u').value = 'changed'`
+  const cases: Array<[string, string, object[], number, string, ((question: ApprovalRequest, page: { evaluate(script: string): Promise<unknown> }) => Promise<unknown>) | null]> = [
+    ['the next form changed', BOTH, [click('#go')], 409, 'approval_stale', async (question, page) => {
+      await page.evaluate(change)
+      await acting.answer(question, true)
+    }],
+    ['the next form was denied', BOTH, [click('#go')], 403, 'approval_denied', (question) => acting.answer(question, false)],
+    ['nobody answered about the next form', BOTH, [click('#go')], 408, 'approval_timeout', () => Promise.resolve()],
+    ['the handler of the first sends the next', `by('f').onsubmit = () => { setTimeout(() => by('g').requestSubmit(), 100) }`, [click('#s')], 409, 'approval_stale', async (question, page) => {
+      await page.evaluate(change)
+      await acting.answer(question, true)
+    }],
+    ['the next form is gone', onGo(`by('f').requestSubmit(); by('g').requestSubmit(); by('g').remove()`), [click('#go')], 409, 'approval_stale', null],
+    ['a later action finds nothing', '', [click('#s'), click('#none')], 404, 'element_not_found', null],
+    ['the time is over', '', [click('#s'), wait(9_000)], 504, 'timeout', null],
+  ]
+  for (const [what, script, actions, status, code, answer] of cases) {
+    await t.test(what, async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      const page = await acting.open(scripted(TWO, script))
+      const failure = acting.fails(status, code, actions, { timeoutMs: 5_000 })
+      await acting.answer(await acting.question(asked), true)
+      if (answer) await answer(await acting.question(asked + 1), page)
+      assert.equal((await failure).submitted, true)
+      assert.deepEqual(bodies(acting).slice(posts), ['t=1'])
+    })
+  }
+  await t.test('not when nothing was sent', async () => {
+    const asked = acting.questions.length
+    await acting.open(scripted(TWO, ''))
+    const failure = acting.fails(403, 'approval_denied', [click('#s')])
+    await acting.answer(await acting.question(asked), false)
+    assert.equal((await failure).submitted, undefined)
+  })
+})
+
+test('a call that ends while a slow site answers a form says that it was sent', async (t) => {
+  const acting = await start(t)
+  await acting.open(given(`<form action="/slow"><input name="ms" value="8000"><button id="s">Save</button></form>`))
+  const failure = acting.fails(504, 'timeout', [click('#s')], { timeoutMs: 3_000 })
+  await acting.answer(await acting.question(), true)
+  assert.equal((await failure).submitted, true)
+  assert.equal(acting.site.asked.filter((path) => path === '/slow').length, 1)
+})
+
+test('a held form that the page takes away before the question is an error', async (t) => {
+  const acting = await start(t)
+  for (const [what, script] of [
+    ['made anew', `by('f').replaceWith(by('f').cloneNode(true))`],
+    ['removed', `by('f').remove()`],
+    ['moved to another document', `document.querySelector('iframe').contentDocument.body.append(by('f'))`],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.open(scripted(`${FORM}<iframe></iframe>${GO}`, onGo(`by('f').requestSubmit(by('s')); ${script}`)))
+      const { message, submitted } = await acting.fails(409, 'approval_stale', [click('#go')])
+      assert.match(message, /^The page tried to send a form and changed it before the user could be asked, so this form was not sent\./)
+      assert.equal(submitted, undefined)
+    })
+  }
+  await sleep(100)
+  assert.deepEqual([acting.site.posts, acting.questions], [[], []])
+})
+
+test('the way a form is sent may not change after the question', async (t) => {
+  const acting = await start(t)
+  for (const change of [`by('f').enctype = 'text/plain'`, `by('f').target = 'x'`, `by('s').formEnctype = 'text/plain'`, `by('s').formTarget = '_blank'`]) {
+    for (const [how, action] of [['asked first', click('#s')], ['held', click('#go')]] as const) {
+      await t.test(`${change}, ${how}`, async () => {
+        const asked = acting.questions.length
+        const page = await acting.open(scripted(FORM + GO, onGo(`by('f').requestSubmit(by('s'))`)))
+        const failure = acting.fails(409, 'approval_stale', [action])
+        const question = await acting.question(asked)
+        await page.evaluate(`{ const by = (id) => document.getElementById(id); ${change} }`)
+        await acting.answer(question, true)
+        await failure
+      })
+    }
+  }
+  // Also when it changes in the moment of the click.
+  await t.test('while the button is pressed', async () => {
+    const asked = acting.questions.length
+    await acting.open(scripted(FORM, `by('s').onclick = () => { by('f').enctype = 'text/plain' }`))
+    const failure = acting.fails(403, 'approval_denied', [click('#s')])
+    await acting.answer(await acting.question(asked), true)
+    await acting.answer(await acting.question(asked + 1), false)
+    await failure
+  })
+  await sleep(100)
+  assert.deepEqual(acting.site.posts, [])
+})

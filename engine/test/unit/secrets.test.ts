@@ -46,8 +46,8 @@ const PAGE: SnapshotNode[] = [
 const user = field({ ref: 'e1', value: 'ada' })
 const password = field({ ref: 'e2', type: 'password', value: 'pw: "x" 1' })
 
-test('the value of a secret field leaves its element and the names around it', () => {
-  const shown = hideSecrets(PAGE, [user, password])
+test('the value of a secret field leaves its element and the names around it', async () => {
+  const shown = await hideSecrets(PAGE, [user, password])
   assert.equal(
     snapshotText(shown),
     [
@@ -66,36 +66,36 @@ test('the value of a secret field leaves its element and the names around it', (
   ])
 })
 
-test('a secret field without a ref in the snapshot hides every value', () => {
+test('a secret field without a ref in the snapshot hides every value', async () => {
   for (const ref of [null, 'e99']) {
-    const text = snapshotText(hideSecrets(PAGE, [user, password, field({ type: 'password', ref })]))
+    const text = snapshotText(await hideSecrets(PAGE, [user, password, field({ type: 'password', ref })]))
     assert.ok(!text.includes('ada') && text.includes('"User"'))
   }
 })
 
-test('a secret field that is not drawn takes only its own value away', () => {
+test('a secret field that is not drawn takes only its own value away', async () => {
   const closed = field({ type: 'password', value: 'Show', rendered: false })
-  const text = snapshotText(hideSecrets(PAGE, [user, password, closed]))
+  const text = snapshotText(await hideSecrets(PAGE, [user, password, closed]))
   assert.ok(text.includes('ada') && !text.includes('Show'), text)
 })
 
-test('a value is not shown when nobody saw its field', () => {
-  assert.ok(!snapshotText(hideSecrets(PAGE, [password])).includes('ada'))
+test('a value is not shown when nobody saw its field', async () => {
+  assert.ok(!snapshotText(await hideSecrets(PAGE, [password])).includes('ada'))
   // The field was there right before the snapshot and is gone right after it.
-  const text = snapshotText(hideSecrets(PAGE, [user], [user, password]))
+  const text = snapshotText(await hideSecrets(PAGE, [user], [user, password]))
   assert.ok(!text.includes('pw:') && text.includes('ada'))
   // An input with another role.
   const odd: SnapshotNode[] = [{ role: 'group', ref: 'e5', text: 'pw-value' }]
-  assert.equal(snapshotText(hideSecrets(odd, [field({ ref: 'e5', type: 'password', value: '' })])), '- group [ref=e5]')
+  assert.equal(snapshotText(await hideSecrets(odd, [field({ ref: 'e5', type: 'password', value: '' })])), '- group [ref=e5]')
 })
 
-test('a short value is taken out only where it is a word of its own', () => {
+test('a short value is taken out only where it is a word of its own', async () => {
   const nodes: SnapshotNode[] = [
     { role: 'checkbox', name: 'Use code 12', ref: 'e1' },
     { role: 'link', name: 'Route 128', ref: 'e2' },
     { role: 'textbox', ref: 'e3', text: '12' },
   ]
-  const text = snapshotText(hideSecrets(nodes, [field({ ref: 'e3', name: 'cvv', value: '12' })]))
+  const text = snapshotText(await hideSecrets(nodes, [field({ ref: 'e3', name: 'cvv', value: '12' })]))
   assert.equal(text, '- checkbox "Use code" [ref=e1]\n- link "Route 128" [ref=e2]\n- textbox [ref=e3]')
 })
 
@@ -110,7 +110,7 @@ test('a text that means something else in YAML is quoted', () => {
   assert.equal(snapshotText([{ role: 'button', name: "Tom's: x", ref: 'e1' }]), `- 'button "Tom''s: x" [ref=e1]'`)
 })
 
-test('a value is taken out of placeholders and addresses, however it is encoded', () => {
+test('a value is taken out of placeholders and addresses, however it is encoded', async () => {
   const secret = 'Zq9 ü+(1)'
   const nodes: SnapshotNode[] = [
     { role: 'textbox', ref: 'e1', placeholder: `Not ${secret}` },
@@ -118,7 +118,7 @@ test('a value is taken out of placeholders and addresses, however it is encoded'
     { role: 'link', name: 'B', url: `https://example.com/${encodeURIComponent(secret)}/z?q=${new URLSearchParams([['', secret]]).toString().slice(1)}&r=%5aq9%20%c3%bc%2B%281%29`, ref: 'e3' },
     { role: 'iframe', baseURI: `https://example.com/?${encodeURI(secret)}` },
   ]
-  const shown = hideSecrets(nodes, [field({ ref: 'e9', type: 'password', value: secret, rendered: false })])
+  const shown = await hideSecrets(nodes, [field({ ref: 'e9', type: 'password', value: secret, rendered: false })])
   assert.deepEqual(shown, [
     { role: 'textbox', ref: 'e1', placeholder: 'Not' },
     { role: 'link', name: 'A', url: '/y#', ref: 'e2' },
@@ -127,35 +127,35 @@ test('a value is taken out of placeholders and addresses, however it is encoded'
   ])
 })
 
-test('the host of an address stays and a name in front of it does not', () => {
+test('the host of an address stays and a name in front of it does not', async () => {
   const nodes: SnapshotNode[] = [{ role: 'link', url: 'https://ada:example@example.com/example' }]
-  assert.deepEqual(hideSecrets(nodes, [field({ type: 'password', value: 'example', rendered: false })]), [{ role: 'link', url: 'https://ada:@example.com/' }])
+  assert.deepEqual(await hideSecrets(nodes, [field({ type: 'password', value: 'example', rendered: false })]), [{ role: 'link', url: 'https://ada:@example.com/' }])
 })
 
-test('a short value is taken out next to a punctuation mark and not out of a longer word', () => {
+test('a short value is taken out next to a punctuation mark and not out of a longer word', async () => {
   const texts = ['Use code (731)', 'PIN:731', '731.', '731', 'Room 7312', 'a731', '731é']
   const nodes = texts.map((name): SnapshotNode => ({ role: 'button', name }))
   assert.deepEqual(
-    hideSecrets(nodes, [field({ type: 'password', value: '731', rendered: false })]).map(({ name }) => name),
+    (await hideSecrets(nodes, [field({ type: 'password', value: '731', rendered: false })])).map(({ name }) => name),
     ['Use code ()', 'PIN:', '.', '', 'Room 7312', 'a731', '731é'],
   )
 })
 
-test('a field that was secret before the snapshot or that repeats a secret has no value', () => {
+test('a field that was secret before the snapshot or that repeats a secret has no value', async () => {
   const [before, after] = [field({ ref: 'e2', type: 'password', value: 'old' }), field({ ref: 'e2', value: 'pw: "x" 1' })]
-  const text = snapshotText(hideSecrets(PAGE.slice(0, 2), [user, after], [user, before]))
+  const text = snapshotText(await hideSecrets(PAGE.slice(0, 2), [user, after], [user, before]))
   assert.ok(text.includes('ada') && !text.includes('pw:'), text)
   const copy: SnapshotNode[] = [{ role: 'textbox', ref: 'e1', text: 'my pw-value' }]
-  assert.equal(snapshotText(hideSecrets(copy, [field({ ref: 'e1', value: 'my pw-value' }), field({ type: 'password', value: 'pw-value', rendered: false })])), '- textbox [ref=e1]')
+  assert.equal(snapshotText(await hideSecrets(copy, [field({ ref: 'e1', value: 'my pw-value' }), field({ type: 'password', value: 'pw-value', rendered: false })])), '- textbox [ref=e1]')
 })
 
-test('nothing in a secret editable element is shown', () => {
+test('nothing in a secret editable element is shown', async () => {
   const nodes: SnapshotNode[] = [
     { role: 'generic', ref: 'e1', children: ['one', { role: 'strong', text: 'two' }] },
     { role: 'paragraph', text: 'only two' },
   ]
   const editable = field({ ref: 'e1', type: '', id: 'password', value: 'onetwo', parts: ['one', 'two'] })
-  assert.equal(snapshotText(hideSecrets(nodes, [editable])), '- generic [ref=e1]\n- paragraph: only')
+  assert.equal(snapshotText(await hideSecrets(nodes, [editable])), '- generic [ref=e1]\n- paragraph: only')
 })
 
 test('a frame that was not seen is replaced by a note', () => {

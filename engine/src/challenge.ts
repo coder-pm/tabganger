@@ -60,24 +60,29 @@ interface PageNode {
   checkVisibility(options: { visibilityProperty: boolean }): boolean
 }
 
+/** In the page. The element can be a form, whose fields take the place of its own functions. */
+declare const Element: { prototype: PageNode }
+
 /** Runs in the page. */
 function placeOf(element: PageNode): Omit<FrameFacts, 'src'> {
-  const { width, height } = element.getBoundingClientRect()
-  const isVisible = width > 0 && height > 0 && element.getClientRects().length > 0 && element.checkVisibility({ visibilityProperty: true })
+  const { width, height } = Element.prototype.getBoundingClientRect.call(element)
+  const isVisible = width > 0 && height > 0 && Element.prototype.getClientRects.call(element).length > 0 && Element.prototype.checkVisibility.call(element, { visibilityProperty: true })
   return { width, height, isVisible }
 }
 
 const PAGE_FACTS = `(() => {
   const placeOf = ${String(placeOf)}
-  const text = String(document.body?.innerText ?? '').replace(/\\s+/g, ' ').trim()
+  // Read like everything on a document, so that no element with such a name can take the place of one.
+  const [title, body, scripts] = ['title', 'body', 'scripts'].map((name) => Reflect.get(Document.prototype, name, document))
+  const text = String(body?.innerText ?? '').replace(/\\s+/g, ' ').trim()
   const lower = text.toLowerCase()
   return {
-    title: String(document.title),
+    title,
     textLength: text.length,
     phrases: ${JSON.stringify([...BLOCKED, ...GENERIC])}.filter((phrase) => lower.includes(phrase)),
-    scripts: [...document.scripts].map(({ src }) => String(src).slice(0, ${MAX_ADDRESS})).filter((src) => src !== ''),
+    scripts: [...scripts].map(({ src }) => String(src).slice(0, ${MAX_ADDRESS})).filter((src) => src !== ''),
     elements: ${JSON.stringify([...CLOUDFLARE_IDS, PERIMETERX_ID])}.flatMap((id) => {
-      const element = document.getElementById(id)
+      const element = Document.prototype.getElementById.call(document, id)
       return element ? [{ id, isVisible: placeOf(element).isVisible }] : []
     }),
   }

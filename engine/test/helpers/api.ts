@@ -21,6 +21,7 @@ export interface Failure {
   tabId: string | undefined
   index: number | undefined
   results: Array<ActionResult<TabView>> | undefined
+  submitted?: true
 }
 
 interface CallOptions {
@@ -81,8 +82,8 @@ export class Agent {
   ): Promise<Failure> {
     const answer = await this.call(method, path, options)
     assertError(answer, status, code)
-    const { message, tabId, index, results } = (answer.body as { error: Partial<Failure> & { message: string } }).error
-    return { message, tabId, index, results }
+    const { message, tabId, index, results, submitted } = (answer.body as { error: Partial<Failure> & { message: string } }).error
+    return { message, tabId, index, results, ...(submitted ? { submitted } : {}) }
   }
 
   async openTab(profile: string, url: string, fields: Record<string, unknown> = {}): Promise<TabView> {
@@ -108,13 +109,18 @@ export class Agent {
 export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: number, code: string): void {
   assert.deepEqual([answer.status, (answer.body as { error: { code: string } }).error.code], [status, code])
   const { error } = answer.body as { error: Record<string, unknown> }
-  const { message, tabId, index, results } = error
+  const { message, tabId, index, results, submitted } = error
   assert.deepEqual(Object.keys(answer.body as object), ['error'])
-  assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
+  assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results, submitted }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
   assert.ok(typeof message === 'string' && message !== '')
   assert.doesNotMatch(message, /[\u2014;!]|, and/, 'the writing rules')
   assert.ok(tabId === undefined || typeof tabId === 'string')
   assert.ok(index === undefined || Number.isInteger(index))
+  assert.ok(submitted === undefined || submitted === true)
+  if (submitted) {
+    assert.match(message, / This call had sent a form before that\. Read the content of the page before you do anything else\.$/)
+    assert.doesNotMatch(message, /[Nn]othing was|again/)
+  }
   assert.ok(results === undefined || (Array.isArray(results) && results.length === index))
 }
 
