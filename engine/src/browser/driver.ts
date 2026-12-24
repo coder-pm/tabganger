@@ -24,6 +24,8 @@ export interface BrowserSession {
   readonly pid: number | null
   /** Brings a window to the front. Opens one if none is left. Rejects when the browser has ended. */
   show(): Promise<void>
+  /** Brings the window to the front with this tab in it. Rejects when the tab does not answer. */
+  showTab(page: Page): Promise<void>
   /** Keeps the window out of the way while an agent works. */
   background(): Promise<void>
   /**

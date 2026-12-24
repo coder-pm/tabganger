@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { isAbsolute } from 'node:path'
+import { CHALLENGE_KINDS } from '../../src/challenge.ts'
 import { APPROVAL_CLOSED_REASONS, BROWSER_STATUSES, ERROR_CODES, FATAL_CODES, PROFILE_STATUSES } from '../../src/protocol.ts'
 
 type Check = (value: unknown, path: string) => void
@@ -28,11 +29,10 @@ const list =
   }
 /** Exactly these fields, none missing and none extra. */
 const object =
-  (fields: Record<string, Check>, extra: string[] = []): Check =>
+  (fields: Record<string, Check>): Check =>
   (value, path) => {
     assert.ok(typeof value === 'object' && value !== null, path)
-    const names = Object.keys(value).filter((name) => !extra.includes(name))
-    assert.deepEqual(names.sort(), Object.keys(fields).sort(), path)
+    assert.deepEqual(Object.keys(value).sort(), Object.keys(fields).sort(), path)
     for (const [name, check] of Object.entries(fields)) {
       check((value as Record<string, unknown>)[name], `${path}.${name}`)
     }
@@ -145,7 +145,7 @@ const MESSAGES: Record<string, Check> = {
     api: object({ listening: flag, port: number, error: nullable(text) }),
     profiles: list(profile),
     attention: list(
-      object({ kind: text, profileId: text, tabId: text, url: text, since: text }, ['challenge']),
+      object({ kind: oneOf('challenge'), challenge: oneOf(...CHALLENGE_KINDS), profileId: text, tabId: text, url: address, since: time }),
     ),
     // What a form holds is in no other message than the question.
     approvals: list(approval({}, { ...SUMMARIES, submit: object({}) })),

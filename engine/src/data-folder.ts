@@ -38,6 +38,8 @@ export function checkDataFolder(paths: DataPaths, tokenFile = paths.tokenFile): 
     paths.lockFile,
     paths.profilesFile,
     paths.profilesTempFile,
+    paths.activityFile,
+    paths.oldActivityFile,
   ]) {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new FatalError(

@@ -2,7 +2,7 @@ import { ApiError } from './api/errors.ts'
 import { cut } from './cut.ts'
 
 const MAX_URL_LENGTH = 8_000
-/** An address in a question is cut after this many characters. */
+/** An address in a question or in the activity log is cut after this many characters. */
 const MAX_SHOWN_ADDRESS = 2_000
 const MAX_SHOWN_SCHEME = 50
 
@@ -63,6 +63,21 @@ export function shownAddress(address: string): string {
   const url = URL.parse(address)
   if (url && isWeb(url)) return cut(url.origin + url.pathname, MAX_SHOWN_ADDRESS)
   return `${cut(url?.protocol ?? '', MAX_SHOWN_SCHEME)} (not a web address)`.trim()
+}
+
+/**
+ * An address as it is in the activity log. The keys of the query stay and its values do not, because a
+ * form can put there what was typed. Undefined when it is no address.
+ */
+export function loggedAddress(address: string): string | undefined {
+  const url = URL.parse(address)
+  if (!url) return undefined
+  if (!isWeb(url)) return cut(url.protocol, MAX_SHOWN_SCHEME)
+  // Only "&" ends a value. Some sites use ";" too, but what comes after it can also be a part of the value.
+  // A part without "=" can be the typed text itself, as in "?two+words", so nothing of it stays either.
+  const parts = url.search.slice(1).split('&')
+  const query = parts.map((part) => (part.includes('=') ? `${part.slice(0, part.indexOf('='))}=…` : part && '…')).join('&')
+  return cut(url.origin + url.pathname + (query && `?${query}`), MAX_SHOWN_ADDRESS)
 }
 
 function isWeb({ protocol }: URL): boolean {

@@ -7,7 +7,7 @@ import type { FormCall } from '../form.ts'
 import { checkForm } from '../form.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
-import type { Tabs, Visit } from '../tabs.ts'
+import type { Tabs, Times, Visit } from '../tabs.ts'
 import { parseWebUrl } from '../urls.ts'
 import { actionSchema } from './action-schema.ts'
 import { ApiError } from './errors.ts'
@@ -45,7 +45,7 @@ export interface ApiHost {
     tabId: string,
     options: CaptureOptions,
     save: boolean,
-    timeoutMs: number,
+    times: Times,
     caller: AbortSignal,
   ): Promise<CapturedFile>
   captureUrl(
@@ -68,6 +68,8 @@ interface VisitBody {
   challengeTimeoutMs?: number
 }
 
+type TimesBody = Pick<VisitBody, 'timeoutMs' | 'challengeTimeoutMs'>
+
 interface CaptureBody {
   format: 'png' | 'pdf'
   fullPage?: boolean
@@ -75,6 +77,7 @@ interface CaptureBody {
   media?: 'screen' | 'print'
   save?: boolean
   timeoutMs?: number
+  challengeTimeoutMs?: number
 }
 
 interface ById {
@@ -87,12 +90,12 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
   // A DELETE needs no body. One with fields in it is a mistake the caller should hear about.
   const nothing = { ...object({}, []), nullable: true }
   const timeoutMs = { type: 'integer', minimum: 1, maximum: limits.maxJobMs }
+  const challengeTimeoutMs = { type: 'integer', minimum: 0, maximum: limits.maxChallengeMs }
   const visitFields = {
     url: { type: 'string' },
     timeoutMs,
     allowLogin: { type: 'boolean' },
-    // Checked but without an effect until the engine can wait for the user to solve a challenge.
-    challengeTimeoutMs: { type: 'integer', minimum: 0, maximum: limits.maxChallengeMs },
+    challengeTimeoutMs,
   }
   const captureFields = {
     format: { enum: ['png', 'pdf'] },
@@ -101,11 +104,12 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     media: { enum: ['screen', 'print'] },
     save: { type: 'boolean' },
     timeoutMs,
+    challengeTimeoutMs,
   }
   const visit = object(visitFields, ['url'])
   const capture = object(captureFields, ['format'])
   const actions = object(
-    { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs },
+    { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs, challengeTimeoutMs },
     ['actions'],
   )
   const text = { type: 'string' }
@@ -120,15 +124,29 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
       },
       submit: { ...object(element, []), type: ['boolean', 'object'] },
       timeoutMs,
+      challengeTimeoutMs,
     },
     ['fields'],
   )
   const captureUrl = object({ ...visitFields, ...captureFields, profile: { type: 'string' } }, ['url', 'format'])
-  const toVisit = ({ url, timeoutMs, allowLogin }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
+  const toTimes = ({ timeoutMs, challengeTimeoutMs }: TimesBody, defaultMs: number): Times => ({
+    timeoutMs: timeoutMs ?? defaultMs,
+    challengeMs: challengeTimeoutMs ?? limits.challengeMs,
+  })
+  const toVisit = ({ url, allowLogin, ...times }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
     url: parseWebUrl(url),
     allowLogin: allowLogin ?? false,
-    timeoutMs: timeoutMs ?? defaultMs,
+    ...toTimes(times, defaultMs),
   })
+  /** The values of a query are texts. */
+  const toChallengeMs = (value: string | undefined): number => {
+    if (value === undefined) return limits.challengeMs
+    if (/^\d+$/.test(value) && Number(value) <= limits.maxChallengeMs) return Number(value)
+    throw new ApiError(
+      'bad_request',
+      `The value of "challengeTimeoutMs" must be a whole number from 0 to ${limits.maxChallengeMs}. Correct it and try again.`,
+    )
+  }
 
   api.get('/status', () => host.status())
 
@@ -179,27 +197,32 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     }),
   )
 
-  api.get<{ Params: ById }>('/tabs/:id/content', (request) =>
-    answer(request, tabs.content(request.params.id, request.caller)),
-  )
-
-  api.post<{ Params: ById; Body: { actions: Action[]; timeoutMs?: number } }>(
-    '/tabs/:id/actions',
-    { schema: { body: actions } },
+  api.get<{ Params: ById; Querystring: { challengeTimeoutMs?: string } }>(
+    '/tabs/:id/content',
+    { schema: { querystring: object({ challengeTimeoutMs: { type: 'string' } }, []) } },
     (request) => {
-      const { actions, timeoutMs = limits.actionMs } = request.body
-      checkActions(actions)
-      return answer(request, tabs.act(request.params.id, actions, timeoutMs, request.caller))
+      const challengeMs = toChallengeMs(request.query.challengeTimeoutMs)
+      return answer(request, tabs.content(request.params.id, challengeMs, request.caller))
     },
   )
 
-  api.post<{ Params: ById; Body: Omit<FormCall, 'submit'> & Partial<FormCall> & { timeoutMs?: number } }>(
+  api.post<{ Params: ById; Body: { actions: Action[] } & TimesBody }>(
+    '/tabs/:id/actions',
+    { schema: { body: actions } },
+    (request) => {
+      const { actions, ...times } = request.body
+      checkActions(actions)
+      return answer(request, tabs.act(request.params.id, actions, toTimes(times, limits.actionMs), request.caller))
+    },
+  )
+
+  api.post<{ Params: ById; Body: Omit<FormCall, 'submit'> & Partial<FormCall> & TimesBody }>(
     '/tabs/:id/form',
     { schema: { body: form } },
     (request) => {
-      const { fields, submit = false, timeoutMs = limits.actionMs } = request.body
+      const { fields, submit = false, ...times } = request.body
       checkForm({ fields, submit })
-      return answer(request, tabs.form(request.params.id, { fields, submit }, timeoutMs, request.caller))
+      return answer(request, tabs.form(request.params.id, { fields, submit }, toTimes(times, limits.actionMs), request.caller))
     },
   )
 
@@ -207,8 +230,8 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     '/tabs/:id/capture',
     { schema: { body: capture } },
     ({ params, body, caller }, reply) => {
-      const { save = false, timeoutMs = limits.captureMs } = body
-      return sendFile(caller, reply, host.captureTab(params.id, toCapture(body), save, timeoutMs, caller))
+      const { save = false } = body
+      return sendFile(caller, reply, host.captureTab(params.id, toCapture(body), save, toTimes(body, limits.captureMs), caller))
     },
   )
 

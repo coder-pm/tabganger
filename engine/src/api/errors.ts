@@ -82,6 +82,13 @@ export function errorBody({ code, message, details: { tabId, index, results } }:
   return { error: { code, message, tabId, index, results } }
 }
 
+/** The code of any error, without its message. */
+export function codeOf(error: unknown): string {
+  // Nobody gets an answer to such a call, so the API has no code for it.
+  if (error instanceof EndedError && error.reason === 'client_gone') return 'client_gone'
+  return error instanceof ApiError || error instanceof EngineError ? error.code : 'internal'
+}
+
 /** What an agent may know about any error. */
 export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error

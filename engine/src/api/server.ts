@@ -226,7 +226,7 @@ function sendError(reply: FastifyReply, error: ApiError): FastifyReply {
 /** Puts the framework's own errors into the words of the API. Its messages can quote the request. */
 function frameworkError(error: FastifyError | Error): ApiError {
   if (!('code' in error) || error instanceof ApiError) return toApiError(error)
-  if (error.validation) return invalidBody(error.validation)
+  if (error.validation) return error.validationContext === 'querystring' ? invalidQuery() : invalidBody(error.validation)
   switch (error.code) {
     case 'FST_ERR_CTP_INVALID_MEDIA_TYPE':
       return new ApiError('unsupported_media_type', 'The body must be JSON. Send it with the Content-Type application/json.')
@@ -244,6 +244,11 @@ function frameworkError(error: FastifyError | Error): ApiError {
     return new ApiError('bad_request', 'The request is not valid. Check it and try again.')
   }
   return toApiError(error)
+}
+
+/** Only its keys can be wrong here. The name of an unknown one is a value of the caller. */
+function invalidQuery(): ApiError {
+  return new ApiError('bad_request', 'The query has a value this call does not take or has one of them twice. Correct it and try again.')
 }
 
 function invalidBody(problems: NonNullable<FastifyError['validation']>): ApiError {

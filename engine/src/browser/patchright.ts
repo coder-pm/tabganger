@@ -223,6 +223,10 @@ export class PatchrightSession implements BrowserSession {
     if (!(await within(this.#unlessGone(this.#showAnyTab()), SHOW_LIMIT_MS))) throw new Error('the browser does not answer')
   }
 
+  async showTab(page: Page): Promise<void> {
+    if (!(await within(this.#unlessGone(page.bringToFront()), SHOW_LIMIT_MS))) throw new Error('the tab does not answer')
+  }
+
   background(): Promise<void> {
     // The window stays where it is. A minimized window may stop drawing, which breaks captures.
     return Promise.resolve()

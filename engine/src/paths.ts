@@ -15,6 +15,10 @@ export interface DataPaths {
   /** Copies of uploaded files, each in a folder of its own. */
   uploadsDir: string
   tokenFile: string
+  /** What was done, for the user to read. */
+  activityFile: string
+  /** The part before it. */
+  oldActivityFile: string
 }
 
 export function dataPaths(dataDir: string): DataPaths {
@@ -30,6 +34,8 @@ export function dataPaths(dataDir: string): DataPaths {
     tmpDir: join(dataDir, 'tmp'),
     uploadsDir: join(dataDir, 'tmp', 'uploads'),
     tokenFile: join(dataDir, 'api-token'),
+    activityFile: join(dataDir, 'activity.log'),
+    oldActivityFile: join(dataDir, 'activity.log.1'),
   }
 }
 

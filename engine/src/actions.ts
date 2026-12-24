@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import { basename, isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
+import type { ActivityAction } from './activity.ts'
 import { ApiError } from './api/errors.ts'
 import { hasSecretField, rememberPasswords } from './content.ts'
 import { cut } from './cut.ts'
@@ -90,6 +91,10 @@ export interface ActionTools<T> {
   keep: <H extends JSHandle>(handle: H) => H
   /** Resolves when the user allows the upload. The address is the one of the page. */
   askUpload: (summary: UploadSummary, url: string) => Promise<void>
+  /** Resolves when the page shows no challenge. Nothing is done in one. */
+  passChallenge: () => Promise<void>
+  /** For the activity log. Without an error it went well. */
+  note: (action: ActivityAction, error?: unknown) => void
 }
 
 /** Fails on the first action whose fields do not fit together, before any of them runs. */
@@ -138,10 +143,15 @@ export async function runActions<T extends object>(actions: Action[], tools: Act
   const results: Array<ActionResult<T>> = []
   for (const [index, action] of actions.entries()) {
     try {
+      // The action before can have led to one.
+      await tools.passChallenge()
       const { submitted, done: differs } = await runner.act(() => runner.run(action), index === actions.length - 1)
       results.push({ type: action.type, ...(submitted ? { submitted } : {}), ...(differs ? { differs } : {}), ...happenings.take() })
+      tools.note(`action.${action.type}`)
     } catch (error) {
-      throw (await known(error, action.type, step)).with({ index, results })
+      const failure = await known(error, action.type, step)
+      tools.note(`action.${action.type}`, failure)
+      throw failure.with({ index, results })
     }
   }
   return results

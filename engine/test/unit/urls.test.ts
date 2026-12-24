@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseWebUrl, sentToSignIn, shownAddress } from '../../src/urls.ts'
+import { loggedAddress, parseWebUrl, sentToSignIn, shownAddress } from '../../src/urls.ts'
 
 test('web addresses pass in the form the browser gets', () => {
   assert.equal(parseWebUrl('https://example.com'), 'https://example.com/')
@@ -84,4 +84,33 @@ test('an address is shown without its query, and only its scheme when it is not 
     assert.equal(shownAddress(address), `${scheme} (not a web address)`)
   }
   assert.equal(shownAddress(''), '(not a web address)')
+})
+
+for (const [address, logged] of [
+  ['https://example.com/a/b', 'https://example.com/a/b'],
+  ['https://ada:secret@example.com:8443/a?q=1#secret', 'https://example.com:8443/a?q=…'],
+  ['https://example.com/?q=secret&page=2', 'https://example.com/?q=…&page=…'],
+  ['https://example.com/?q=a=secret=b&r=1', 'https://example.com/?q=…&r=…'],
+  // A part of the value or a separator of its own. Both ways nothing of it stays.
+  ['https://example.com/?q=a;secret;b=secret', 'https://example.com/?q=…'],
+  ['https://example.com/?q=a%26secret%3Dsecret+secret', 'https://example.com/?q=…'],
+  ['https://example.com/?q=&r=', 'https://example.com/?q=…&r=…'],
+  ['https://example.com/?secret&q=secret&secret&q=secret', 'https://example.com/?…&q=…&…&q=…'],
+  ['https://example.com/?two+secret+words', 'https://example.com/?…'],
+  ['https://example.com/?a%20b=secret', 'https://example.com/?a%20b=…'],
+  ['https://example.com/?q=secret?secret', 'https://example.com/?q=…'],
+  ['https://example.com/?', 'https://example.com/'],
+  ['about:blank', 'about:'],
+  ['data:text/html,secret?a=secret', 'data:'],
+  ['blob:https://example.com/secret', 'blob:'],
+  ['chrome-error://chromewebdata/', 'chrome-error:'],
+  ['', undefined],
+  ['secret', undefined],
+] as const) {
+  test(`in the activity log: ${address || 'nothing'}`, () => assert.equal(loggedAddress(address), logged))
+}
+
+test('a long address is cut in the activity log', () => {
+  assert.equal(loggedAddress(`https://example.com/${'x'.repeat(4_980)}`)?.length, 2_000)
+  assert.equal(loggedAddress(`https://example.com/?q=${'x'.repeat(4_980)}&r=1`), 'https://example.com/?q=…&r=…')
 })

@@ -59,6 +59,7 @@ An unknown option such as `node src/main.ts --help` prints the list of options.
 - `profiles/`, one browser folder per profile, with its cookies and logins
 - `browsers/`, the downloaded Chromium
 - `api-token`, the token of the API, created at the first start and readable only by you
+- `activity.log`, one line for each thing that was done in a profile, readable only by you. [API](api.md#activity-log) says what is in it. `activity.log.1` is the part before it.
 - `engine.lock.db`, which stops a second engine from using the same folder
 - `engine.pid`, the process id of the running engine
 - `tmp/`, partial browser downloads, captures in progress and the browser's own copies of files you download, emptied at each start

@@ -38,6 +38,10 @@ export class FakeSession implements BrowserSession {
     return Promise.resolve()
   }
 
+  showTab(): Promise<void> {
+    return Promise.resolve()
+  }
+
   background(): Promise<void> {
     return Promise.resolve()
   }

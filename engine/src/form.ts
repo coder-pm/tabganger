@@ -41,7 +41,23 @@ export function checkForm({ fields, submit }: FormCall): void {
 }
 
 /** Fills the fields in their order and sends the form if the call says so. */
-export async function runForm<T extends object>({ fields, submit }: FormCall, tools: ActionTools<T>): Promise<FormResult<T>> {
+export async function runForm<T extends object>(call: FormCall, tools: ActionTools<T>): Promise<FormResult<T>> {
+  let part: 'form.fill' | 'form.submit' = 'form.fill'
+  try {
+    await tools.passChallenge()
+    const result = await fillAndSend(call, tools, () => {
+      tools.note(part)
+      part = 'form.submit'
+    })
+    if (result.submitted) tools.note('form.submit')
+    return result
+  } catch (error) {
+    tools.note(part, error)
+    throw error
+  }
+}
+
+async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools: ActionTools<T>, filled: () => void): Promise<FormResult<T>> {
   const { step, happenings, submits } = tools
   const runner = new Runner(tools)
   /** Errors about a field have its position. */
@@ -76,10 +92,11 @@ export async function runForm<T extends object>({ fields, submit }: FormCall, to
   const differs: number[] = []
   for (const [index, field] of found.entries()) {
     const isLast = submit === false && index === found.length - 1
-    const filled = await at(index, () => runner.act(() => fill(runner, field), isLast))
-    if (filled.submitted) submitted = true
-    if (filled.done) differs.push(index)
+    const one = await at(index, () => runner.act(() => fill(runner, field), isLast))
+    if (one.submitted) submitted = true
+    if (one.done) differs.push(index)
   }
+  filled()
   try {
     // With a wrong value the form is not sent. What the page may send now is waited for as at every end.
     if (submit !== false && differs.length > 0) submitted = (await runner.act(() => Promise.resolve(), true)).submitted || submitted

@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path'
+import type { ChallengeKind } from './challenge.ts'
 
 export const PROTOCOL_VERSION = 1
 export const MIN_TOKEN_LENGTH = 32
@@ -92,10 +93,14 @@ export interface BrowserView {
   error: string | null
 }
 
+/** A tab in which the user has to do something. */
 export interface AttentionEntry {
-  kind: string
+  kind: 'challenge'
+  /** Who shows the challenge, for example `cloudflare`. */
+  challenge: ChallengeKind
   profileId: string
   tabId: string
+  /** Origin and path. */
   url: string
   since: string
 }

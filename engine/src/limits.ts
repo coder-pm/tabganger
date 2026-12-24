@@ -16,8 +16,19 @@ export interface Limits {
   actionMs: number
   /** The longest deadline a call may ask for. */
   maxJobMs: number
+  /** How long a challenge may take to pass by itself before the user is needed. */
+  challengeGraceMs: number
+  /** How long a call waits for the user to solve a challenge when it names no time. */
+  challengeMs: number
   /** The longest time a call may ask to wait for the user to solve a challenge. */
   maxChallengeMs: number
+  /** The time between two looks while a call waits for the end of a challenge. */
+  challengeLookMs: number
+  /** The same after the call has ended, and how long that goes on. */
+  challengeLateLookMs: number
+  challengeLateMs: number
+  /** The activity log starts a new file when it is larger than this. */
+  activityMaxBytes: number
   /** Actions in one call. */
   actionsPerCall: number
   /** Fields in one call that fills a form. */
@@ -65,7 +76,13 @@ export const DEFAULT_LIMITS: Limits = {
   captureMs: 60_000,
   actionMs: 60_000,
   maxJobMs: 300_000,
+  challengeGraceMs: 8_000,
+  challengeMs: 120_000,
   maxChallengeMs: 600_000,
+  challengeLookMs: 1_000,
+  challengeLateLookMs: 30_000,
+  challengeLateMs: 15 * 60_000,
+  activityMaxBytes: 5 * 1024 * 1024,
   actionsPerCall: 50,
   fieldsPerForm: 100,
   textLength: 200_000,

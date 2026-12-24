@@ -15,6 +15,8 @@ interface Options {
   send: (message: EngineMessage) => void
   /** Called after the list of open questions has changed. */
   changed: () => void
+  /** Called when the user is asked and when the user has answered. */
+  note: (action: 'approval.asked' | 'approval.allowed' | 'approval.denied', request: ApprovalRequest, tabId: string | undefined) => void
 }
 
 interface OpenQuestion {
@@ -40,7 +42,7 @@ export class Approvals {
 
   /** Resolves when the user allows it. Rejects in every other case. */
   async ask(question: Question, signal: AbortSignal): Promise<void> {
-    const { mode, timeoutMs, send, changed } = this.#options
+    const { mode, timeoutMs, send, changed, note } = this.#options
     signal.throwIfAborted()
     if (mode === 'allow') return
     if (mode === 'deny') throw denied()
@@ -78,6 +80,7 @@ export class Approvals {
     }
     signal.addEventListener('abort', abort, { once: true })
     this.#open.set(requestId, { request, tabId, settle })
+    note('approval.asked', request, tabId)
     send({ type: 'approval.request', ...request })
     changed()
     await promise
@@ -92,6 +95,7 @@ export class Approvals {
       throw new EngineError('approval_not_found', 'This question is no longer open. Nothing was done.')
     }
     question.settle(allow ? null : denied())
+    this.#options.note(allow ? 'approval.allowed' : 'approval.denied', question.request, question.tabId)
     this.#options.changed()
   }
 

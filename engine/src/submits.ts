@@ -105,6 +105,20 @@ export class Submits {
     return isDone
   }
 
+  /**
+   * Takes the guard out of the tab of the call while the user is in it. It would hold the forms that the
+   * user sends. After an error it stays out.
+   */
+  async withoutGuard(work: () => Promise<void>): Promise<void> {
+    const page = this.#page
+    if (!this.#guards.has(page)) return work()
+    // Until then a submit can still come from the last action.
+    await this.#step(() => sleep(this.lingerMs))
+    await this.#step(() => this.letGo(page))
+    await work()
+    this.#guards.set(page, new Guard({ page, isLeaving: this.#isLeaving }))
+  }
+
   /** Does something in the page that can lead to a submit. */
   async input<T>(work: () => Promise<T>): Promise<T> {
     this.#lastInput = performance.now()

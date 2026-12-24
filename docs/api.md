@@ -45,10 +45,10 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /profiles/{id}/tabs` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 201 with `tab` |
 | `DELETE /tabs/{id}` | | 204 |
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
-| `GET /tabs/{id}/content` | | 200 with the content of the page |
-| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs` | 200 with `results`, `url` and `title` |
-| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs` | 200 with `submitted`, `url`, `title` and `differs` if a field differs |
-| `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs` | 200 with the file |
+| `GET /tabs/{id}/content` | optional `challengeTimeoutMs` in the query | 200 with the content of the page |
+| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs` | 200 with `results`, `url` and `title` |
+| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` if a field differs |
+| `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs`, `challengeTimeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
 For a profile, `{id}` is its id or its name. Upper and lower case make no difference in a name. Characters such as a space or a slash must be percent-encoded.
@@ -72,7 +72,7 @@ curl -H "Authorization: Bearer $TOKEN" $API/status
 }
 ```
 
-`browser.status` is `missing`, `installing`, `ready` or `failed`. `progress` goes from 0 to 1 during the download of the browser. `tabs` counts the tabs that agents have open. `attention` is always empty for now.
+`browser.status` is `missing`, `installing`, `ready` or `failed`. `progress` goes from 0 to 1 during the download of the browser. `tabs` counts the tabs that agents have open. `attention` has the tabs in which the user has to do something. See [Challenges](#challenges).
 
 ### Profiles
 
@@ -167,7 +167,7 @@ The fields of the two calls that open a page:
 - `url` starts with `http:` or `https:`, has 8,000 characters at most and holds no user name or password.
 - `timeoutMs` is a whole number from 1 to 300000. The default is 30000.
 - `allowLogin` turns the check for a sign-in page off when it is `true`.
-- `challengeTimeoutMs` is a whole number from 0 to 600000. It has no effect yet.
+- `challengeTimeoutMs` is the time in milliseconds that the call waits for the user to solve a CAPTCHA or another check. See [Challenges](#challenges).
 
 In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. The engine can't answer the print window. A button that calls `print()` blocks the call until its deadline. The call then gets 504 `timeout` and the tab is closed. Downloads are cancelled. The answer to a list of [actions](#actions) has the dialogs and downloads that the actions caused.
 
@@ -463,11 +463,13 @@ The fields of both calls:
 - `save` also writes the file into the capture folder when it is `true`. The default is `false`.
 - `timeoutMs` is a whole number from 1 to 300000. The default is 60000. It covers the whole call: the wait for other calls on the tab, the load of the page, the wait for other captures and the capture. Only the copy for `save` is not in it.
 
+- `challengeTimeoutMs` is described under [Challenges](#challenges).
+
 A field that does not fit the format gets 400 `bad_request`.
 
-`POST /capture` also takes `url`, `allowLogin` and `challengeTimeoutMs` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The engine started alone has no default profile until it gets one with a `settings.update` line on stdin.
+`POST /capture` also takes `url` and `allowLogin` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The engine started alone has no default profile until it gets one with a `settings.update` line on stdin.
 
-If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After 409 `page_changed` the tab stays open too. After any other error it is closed.
+If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After 409 `challenge_required` and `page_changed` the tab stays open too. After any other error it is closed.
 
 ### Pages that change
 
@@ -507,6 +509,55 @@ The check is a rule of thumb. It looks at the address after the redirects. A pat
 
 A site can also ask for a user name and password in a dialog of the browser (HTTP Basic authentication). The API can't fill in that dialog, so the call gets 502 `navigation_failed` with a message that says so.
 
+## Challenges
+
+Some sites show a CAPTCHA or another check before they let a visitor in. The engine never solves such a challenge and never clicks, types or scrolls in a page where it has found one. It hands the page to the user.
+
+The engine looks for a challenge after it has opened a page, before it reads or captures one, before it fills in a form and before each action. If it finds one:
+
+1. The engine waits up to 8 seconds for it to pass. Many checks pass without the user.
+2. If the challenge is still there, the tab gets an entry in `attention`, the browser window comes to the front with this tab in it and the call stays open. The engine looks at the page every second.
+3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone.
+4. If the user does not solve it in the time of the call, the call gets 409 `challenge_required` with the `tabId`. The tab and its entry stay, also after `POST /capture`.
+
+After a `challenge_required` ask the user to solve the challenge in the browser window. Then repeat the call on this tab. After `POST /capture` that is `POST /tabs/{tabId}/capture`. In a list of actions `error.index` names the action that did not run because of the challenge.
+
+`challengeTimeoutMs` is a whole number from 0 to 600000. The default is 120000. With 0 the call does not wait for the user and answers after the 8 seconds. For `GET /tabs/{id}/content` it is a value in the query, as in `/content?challengeTimeoutMs=0`. For all other calls it is a field of the body. The time is for the whole call, also when a list of actions meets several challenges. None of this waiting counts towards `timeoutMs`. Give your HTTP client a time limit that is longer than both together.
+
+After such a call has ended, also because its client went away, the engine looks every 30 seconds for another 15 minutes and at each call on the tab that opens, reads, captures or changes a page. When the challenge is gone, so is the entry. When the 15 minutes are over, the engine removes the entry and closes the tab if `POST /capture` had opened it. The entry also goes away when the tab or its browser closes.
+
+`GET /status` has the entries:
+
+```json
+{
+  "attention": [
+    {
+      "kind": "challenge",
+      "challenge": "cloudflare",
+      "profileId": "p_k3v5x2m4q7ab",
+      "tabId": "t_m4q7abk3v5x2",
+      "url": "https://example.com/",
+      "since": "2026-12-23T21:00:00.000Z"
+    }
+  ]
+}
+```
+
+`url` is the address without its query. `challenge` is one of these:
+
+| Kind | What the engine found |
+|---|---|
+| `cloudflare` | the waiting page of Cloudflare or its check box on a page with little text |
+| `recaptcha` | the open picture task of reCAPTCHA |
+| `hcaptcha` | the open task of hCaptcha |
+| `datadome` | a check from DataDome |
+| `perimeterx` | a check from PerimeterX |
+| `google_sorry` | the page of Google about unusual traffic |
+| `blocked` | a page with little text that says "blocked by network security" |
+| `generic` | a page with little text that asks whether you are a human or a robot |
+
+The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. The badge of reCAPTCHA and a check box in a sign-up form do not count. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
+
 ## What the user must allow
 
 Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. There is no app yet that asks, so the engine started alone has the option `--approve`:
@@ -532,9 +583,9 @@ A question can be answered once. It ends without an answer after 120 seconds, wh
 - A tab closes after 30 minutes without a call on it. Listing the tabs is not a call on them.
 - Calls on one tab run one after another. The time in `timeoutMs` includes the wait for the calls before it and the start of the browser.
 - At most 2 captures take their picture or print at the same time, in all profiles together. The others wait and the wait counts towards their `timeoutMs`.
-- Reading a page has 60 seconds.
+- Reading a page has 60 seconds, without the wait for a [challenge](#challenges).
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`. It also stays open when an action gave up by itself, as described under [Actions](#actions).
-- When the client disconnects, the page stops loading and a capture ends without a file. Actions stop where they are. What they have done stays. If the page does not stop soon, its tab is closed. A tab that the call was about to open is closed.
+- When the client disconnects, the page stops loading and a capture ends without a file. Actions stop where they are. What they have done stays. If the page does not stop soon, its tab is closed. A tab that the call was about to open is closed, unless the user has to solve a [challenge](#challenges) in it.
 - Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
 - When the token changes, every call that is still open gets 401.
 
@@ -562,6 +613,7 @@ Every error has this shape:
 | 408 | `approval_timeout` | the user did not answer in 120 seconds |
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
+| 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |
 | 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked |
 | 409 | `approval_pending` | the user is already being asked about this profile or tab |
 | 409 | `page_changed` | the tab went to another page during a capture or while text was typed |
@@ -582,3 +634,33 @@ The message of `navigation_failed` has the name of the browser's error if there 
 ## Log
 
 The engine writes one line per call to stderr with the method, the pattern of the path, the status and the time in milliseconds. A call whose client went away has the status 499. URLs, titles, names, selectors, typed texts, the fields and buttons of forms, file paths, tokens and headers are not logged.
+
+## Activity log
+
+The file `activity.log` in the data folder says what was done in your profiles. Only you can read it. The engine writes one JSON object per line:
+
+```json
+{"time":"2026-12-23T22:10:04.120Z","profileId":"p_k3v5x2m4q7ab","profile":"work","action":"navigate","url":"https://example.com/search?q=…&page=…","tabId":"t_m4q7abk3v5x2","outcome":"ok"}
+```
+
+- `profile` is the name of the profile at that moment.
+- `url` is the address of the page when the action ended. It is there when there is a page. User name, password and fragment are left out. Each value in the query is replaced by `…` and its key stays. A part of the query without `=` is replaced as a whole. Of an address that is not on the web only the scheme is shown, such as `about:`. An address is cut after 2,000 characters.
+- `outcome` is `ok` or the code of the [error](#errors). A call whose client went away has `client_gone`.
+
+These are the actions:
+
+| Action | When |
+|---|---|
+| `tab.open`, `navigate`, `content`, `capture`, `tab.close` | the calls on a tab. When the engine closes a tab by itself, `reason` is `idle`, `error`, `challenge` or `capture`. The last one is the end of a `POST /capture`. |
+| `action.click` and so on, one for each type | each action of a list, up to the one that failed |
+| `form.fill`, `form.submit` | the fields were filled in, the form was sent |
+| `approval.asked`, `approval.allowed`, `approval.denied` | a question to the user and the answer. `kind` is `submit`, `upload`, `profile.rename` or `profile.delete`. |
+| `challenge.seen`, `challenge.cleared` | a challenge came and went. `challenge` has its kind. |
+| `profile.create`, `profile.rename`, `profile.delete` | the calls for profiles |
+| `browser.open` | the user opened the browser of a profile |
+
+A call that names no known tab or profile and a call with a wrong body have no line.
+
+The log never has typed texts, the values of forms, selectors, refs, pressed keys, the paths of files, cookies, the token, titles, the content of pages or the messages of errors. An upload of the log is refused like that of any other file in the data folder. The path and the keys of an address come from the site and stay as they are.
+
+When the file is larger than 5 MB before a new line, it is renamed to `activity.log.1` and a new one starts. An older `activity.log.1` is deleted then. If the log can't be written, the engine says so once on stderr and goes on with its work.

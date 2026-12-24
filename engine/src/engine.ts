@@ -1,6 +1,8 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { ApiError, EndedError } from './api/errors.ts'
+import type { ActivityEntry } from './activity.ts'
+import { ActivityLog } from './activity.ts'
+import { ApiError, codeOf, EndedError } from './api/errors.ts'
 import type { ApiHost, ApiProfile, ApiStatus, CapturedFile } from './api/routes.ts'
 import { ApiServer } from './api/server.ts'
 import { Approvals } from './approvals.ts'
@@ -21,9 +23,10 @@ import type { Profile } from './profiles.ts'
 import { profileNotFound, ProfileStore } from './profiles.ts'
 import type { BrowserView, Command, EngineMessage, ProfileStatus, ProfileView, StateMessage } from './protocol.ts'
 import { PROTOCOL_VERSION } from './protocol.ts'
-import type { OpenPage, Visit } from './tabs.ts'
+import type { OpenPage, Times, Visit } from './tabs.ts'
 import { Tabs } from './tabs.ts'
 import { within } from './time.ts'
+import { loggedAddress } from './urls.ts'
 
 const LOCK_WAIT_MS = 15_000
 const CLOSE_ALL_LIMIT_MS = 5_000
@@ -90,6 +93,7 @@ export class Engine implements ApiHost {
   /** Deletes that have not settled. A deleted profile leaves the slots before its folder is gone. */
   readonly #deletes = new Set<Promise<void>>()
   readonly #approvals: Approvals
+  readonly #activity: ActivityLog
   readonly #api: ApiServer
   #browser: BrowserView = { status: 'missing', progress: null, error: null }
   #lock: DataLock | null = null
@@ -104,6 +108,7 @@ export class Engine implements ApiHost {
     this.#driver = options.driver
     this.#send = options.send
     this.limits = { ...DEFAULT_LIMITS, ...options.config.limits }
+    this.#activity = new ActivityLog(this.#paths, this.limits.activityMaxBytes)
     this.tabs = new Tabs({
       limits: this.limits,
       dataDir: this.#paths.dataDir,
@@ -115,12 +120,16 @@ export class Engine implements ApiHost {
         const profileName = this.#profiles.get(question.profileId).name
         return this.#approvals.ask({ ...question, profileName, summary: { ...summary } }, signal)
       },
+      changed: () => this.sendState(),
+      note: (entry) => this.#note(entry),
     })
     this.#approvals = new Approvals({
       mode: options.config.approve,
       timeoutMs: this.limits.approvalMs,
       send: options.send,
       changed: () => this.sendState(),
+      note: (action, { kind, profileId, url }, tabId) =>
+        this.#note({ profileId, action, url: url === null ? undefined : loggedAddress(url), tabId, outcome: 'ok', kind }),
     })
     this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port })
   }
@@ -169,7 +178,7 @@ export class Engine implements ApiHost {
       browser: { ...this.#browser },
       api: this.#api.view,
       profiles: this.#views(),
-      attention: [],
+      attention: this.tabs.attention,
       approvals: this.#approvals.requests,
     }
     this.#send(state)
@@ -203,7 +212,7 @@ export class Engine implements ApiHost {
       browser: { status, progress },
       profiles: this.listProfiles().length,
       tabs: this.tabs.count,
-      attention: [],
+      attention: this.tabs.attention,
     }
   }
 
@@ -220,7 +229,9 @@ export class Engine implements ApiHost {
         `There are already ${this.limits.profiles} profiles. Use one of them or delete one, then try again.`,
       )
     }
-    return this.#apiView(this.#create(name))
+    const profile = this.#create(name)
+    this.#note({ profileId: profile.id, action: 'profile.create', outcome: 'ok' })
+    return this.#apiView(profile)
   }
 
   findProfile(idOrName: string): string {
@@ -242,10 +253,10 @@ export class Engine implements ApiHost {
     tabId: string,
     options: CaptureOptions,
     save: boolean,
-    timeoutMs: number,
+    times: Times,
     caller: AbortSignal,
   ): Promise<CapturedFile> {
-    return this.#captured(save, caller, () => this.tabs.capture(tabId, options, timeoutMs, caller))
+    return this.#captured(save, caller, () => this.tabs.capture(tabId, options, times, caller))
   }
 
   captureUrl(
@@ -261,24 +272,51 @@ export class Engine implements ApiHost {
     }))
   }
 
-  async renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile> {
-    const { name: from } = this.#profiles.get(profileId)
-    // A name that can't be used is refused before anyone is asked.
-    const to = this.#profiles.checkName(name, profileId)
-    await this.#approvals.ask(
-      { kind: 'profile.rename', profileId, profileName: from, url: null, summary: { from, to } },
-      caller,
-    )
-    return this.#apiView(this.#rename(profileId, to))
+  renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile> {
+    return this.#noted(profileId, 'profile.rename', async () => {
+      const { name: from } = this.#profiles.get(profileId)
+      // A name that can't be used is refused before anyone is asked.
+      const to = this.#profiles.checkName(name, profileId)
+      await this.#approvals.ask(
+        { kind: 'profile.rename', profileId, profileName: from, url: null, summary: { from, to } },
+        caller,
+      )
+      return this.#apiView(this.#rename(profileId, to))
+    })
   }
 
-  async deleteForAgent(profileId: string, caller: AbortSignal): Promise<void> {
-    const { name, createdAt } = this.#profiles.get(profileId)
-    await this.#approvals.ask(
-      { kind: 'profile.delete', profileId, profileName: name, url: null, summary: { name, createdAt } },
-      caller,
-    )
-    await this.#delete(profileId)
+  deleteForAgent(profileId: string, caller: AbortSignal): Promise<void> {
+    return this.#noted(profileId, 'profile.delete', async () => {
+      const { name, createdAt } = this.#profiles.get(profileId)
+      await this.#approvals.ask(
+        { kind: 'profile.delete', profileId, profileName: name, url: null, summary: { name, createdAt } },
+        caller,
+      )
+      await this.#delete(profileId)
+    })
+  }
+
+  /** Writes a line with the outcome of the work into the activity log. */
+  async #noted<T>(profileId: string, action: ActivityEntry['action'], work: () => Promise<T>): Promise<T> {
+    // After a delete nobody knows the name any more.
+    const before = this.#nameOf(profileId)
+    const note = (outcome: string): void => this.#note({ profileId, action, outcome }, before)
+    try {
+      const result = await work()
+      note('ok')
+      return result
+    } catch (error) {
+      note(codeOf(error))
+      throw error
+    }
+  }
+
+  #note(entry: Omit<ActivityEntry, 'profile'>, before = ''): void {
+    this.#activity.add({ ...entry, profile: this.#nameOf(entry.profileId) ?? before })
+  }
+
+  #nameOf(profileId: string): string | undefined {
+    return this.#store?.all().find(({ id }) => id === profileId)?.name
   }
 
   get #stopping(): boolean {
@@ -312,6 +350,7 @@ export class Engine implements ApiHost {
       const store = await ProfileStore.load(paths)
       rmSync(paths.tmpDir, { recursive: true, force: true })
       mkdirSync(paths.tmpDir, { mode: 0o700 })
+      this.#activity.protect()
       await this.#checkBrowser()
       signal.throwIfAborted()
       checkDefaultProfile(store, this.#config.defaultProfile)
@@ -327,6 +366,7 @@ export class Engine implements ApiHost {
 
   async #stop(): Promise<boolean> {
     this.#abort.abort(shuttingDown())
+    this.tabs.stop()
     this.#api.refuseAll(new EndedError('shutdown', 'shutting_down', SHUTTING_DOWN))
     await this.#starting?.catch(() => {})
     await this.#api.close()
@@ -343,6 +383,7 @@ export class Engine implements ApiHost {
       clean = await within(done, KILL_WAIT_MS)
     }
     if (this.#lock) this.#removeUploads()
+    await this.#activity.stop()
     // If something still uses the folder, the lock stays until the process is gone.
     if (clean) this.#lock?.release()
     return clean
@@ -374,7 +415,8 @@ export class Engine implements ApiHost {
         await this.#delete(command.profileId)
         return {}
       case 'profile.open':
-        await this.#open(command.profileId)
+        this.#slot(command.profileId)
+        await this.#noted(command.profileId, 'browser.open', () => this.#open(command.profileId))
         return {}
       case 'profile.close': {
         const slot = this.#slot(command.profileId)

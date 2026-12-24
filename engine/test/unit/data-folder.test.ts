@@ -48,7 +48,7 @@ test('files that can be there before the first start do not make a folder foreig
 })
 
 const FOLDERS = ['profiles', 'tmp', 'browsers']
-const FILES = ['managed', 'engine.pid', 'engine.lock.db', 'profiles.json', 'profiles.json.tmp']
+const FILES = ['managed', 'engine.pid', 'engine.lock.db', 'profiles.json', 'profiles.json.tmp', 'activity.log', 'activity.log.1']
 for (const name of [...FOLDERS, ...FILES]) {
   test(`a link named ${name} is refused and its target stays as it was`, async (t) => {
     const root = tempDir(t)
