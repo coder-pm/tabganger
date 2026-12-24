@@ -22,6 +22,11 @@ const COMBINATIONS = new Set(['Shift+Tab', 'Meta+A', 'Control+A'])
 
 const PRINTABLE = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u
 
+/** Whether a character needs the Shift key. Goes by a US keyboard, like the browser library. */
+export function needsShift(character: string): boolean {
+  return /^[A-Z~!@#$%^&*()_+{}|:"<>?]$/.test(character)
+}
+
 /**
  * The one name of a key that an agent may press, or null. Everything that is not on the list is
  * refused. Paste would read the clipboard of the user, which often holds a password.

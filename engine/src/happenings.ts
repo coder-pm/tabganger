@@ -27,6 +27,7 @@ export class Happenings<T> {
   /** The request for the page that comes next. */
   #next: Request | null = null
   #arrived = false
+  #navigations = 0
 
   constructor(page: Page, isOpening: () => boolean) {
     this.#page = page
@@ -49,6 +50,11 @@ export class Happenings<T> {
   /** The tab is on its way to another page. */
   get leaving(): boolean {
     return this.#next !== null
+  }
+
+  /** How often a frame has gone to another page or another place of its page. */
+  get navigations(): number {
+    return this.#navigations
   }
 
   opened(tab: T): void {
@@ -100,6 +106,7 @@ export class Happenings<T> {
   }
 
   readonly #navigated = (frame: Frame): void => {
+    this.#navigations++
     if (frame !== this.#page.mainFrame()) return
     if (this.#next) this.#arrived = true
     this.#next = null

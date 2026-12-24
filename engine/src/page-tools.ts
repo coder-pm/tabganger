@@ -9,6 +9,8 @@ export interface FieldFacts {
   value: string | null
   /** The length before the cut. */
   length: number
+  /** For a list with several choices, the value of each one. */
+  values?: string[]
   hidden: boolean
   disabled: boolean
   /** For check boxes and radio buttons. */
@@ -40,33 +42,55 @@ export interface Found {
   point?: { x: number; y: number }
 }
 
+/** The field with the focus when the wheel can change it, or the frame to look in for it. */
+export interface WheelField {
+  isFrame: boolean
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
 /** The functions that `PAGE_TOOLS` puts into a frame. */
 export interface PageTools {
+  address(): string
   at(x: number, y: number): Found
   focused(key: string): Found
   inner(): unknown
+  wheelField(): WheelField | null
   /** Whether the elements belong to one form. */
   oneForm(nodes: unknown[]): boolean
   /** The button that Enter presses in the form of this element. Null when there is none or it can't be seen. */
   defaultButton(node: unknown): unknown
   /** Takes any element as the button that sends the form of the first one. */
   button(node: unknown, pressed: unknown): Found & { foreign: boolean }
-  /** Whether the browser would refuse to send the form of this element, because a field is not valid. */
-  isInvalid(node: unknown, pressed: unknown): boolean
+  /** Watches for a submit of the form of this element that reaches the page. Stops nothing. */
+  expect(node: unknown, isGuarded: boolean): void
+  /** Resolves to true when it came and to false when `unexpect` was called before. */
+  expected(): Promise<boolean>
+  unexpect(): void
   /** What the submit that was found last would send. Remembers it for `allow`. */
   question(): SubmitFacts | null
   /** Lets the submit through once. Returns false when anything differs from what the question showed. */
   allow(): boolean
-  arm(): void
-  /** Also guards the shadow roots of these forms. */
-  watch(forms: unknown[]): void
-  /** Ends what the user has allowed. Returns whether it was used. */
+  /** Resolves to true when the page got what was allowed last and to false when that is over before. */
+  passed(): Promise<boolean>
+  /**
+   * Puts the guard in for the call with this number, unless that call is over. Also guards the shadow
+   * roots of the forms. Returns how many forms it knows of.
+   */
+  arm(call: number, forms?: unknown[]): number
+  /** Ends what the user has allowed. Returns whether it was stopped, because the page had changed it. */
   settle(): boolean
   /** Takes the next submit that was held, if there is one. */
   next(): boolean
-  /** Sends the form that was held. Returns false when the browser refused, for example an empty field. */
-  release(): boolean
-  disarm(): void
+  /**
+   * Sends the form that was held. `refused`: the browser did not send it, for example because of an
+   * empty field. `stale`: it is not what the user has allowed any more.
+   */
+  release(): 'sent' | 'refused' | 'stale'
+  /** Takes the guard of this call and of those before it out. */
+  disarm(call: number): void
 }
 
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
@@ -77,10 +101,12 @@ const SHOWN_LABEL = 200
 const SHOWN_FIELDS = 500
 /** How long the guard still holds after the page began to leave and nobody could reach it any more. */
 const LEAVING_MS = 10_000
+/** The inputs whose value the wheel changes when they have the focus. */
+const WHEEL_TYPES = ['number', 'range', 'date', 'datetime-local', 'month', 'time', 'week']
 
 /**
- * Finds out what an action is about to send and holds what nobody has allowed. An expression for the
- * world apart from the scripts of the page. Nothing in the page changes.
+ * Finds out what an action is about to send and holds what nobody has allowed. An expression that puts
+ * the functions into the world apart from the scripts of the page. Nothing in the page changes.
  *
  * A form gives its own fields as properties: with a field called "action", `form.action` is that field.
  * Element ids do the same to `document` and to some functions of the window. Everything about those is
@@ -88,7 +114,7 @@ const LEAVING_MS = 10_000
  */
 export const PAGE_TOOLS = String.raw`(() => {
   const key = Symbol.for('${TOOLS_KEY}')
-  if (globalThis[key]) return globalThis[key]
+  if (globalThis[key]) return
 
   const reader = (type, name) => {
     const { get } = Object.getOwnPropertyDescriptor(type.prototype, name)
@@ -98,42 +124,64 @@ export const PAGE_TOOLS = String.raw`(() => {
   const actionOf = reader(HTMLFormElement, 'action')
   const formMethodOf = reader(HTMLFormElement, 'method')
   const novalidateOf = reader(HTMLFormElement, 'noValidate')
+  const nodeTypeOf = reader(Node, 'nodeType')
+  const nameOf = reader(Element, 'localName')
+  const namespaceOf = reader(Element, 'namespaceURI')
+  const documentOf = reader(Node, 'ownerDocument')
   const parentOf = reader(Node, 'parentNode')
   const isConnected = reader(Node, 'isConnected')
   const slotOf = reader(Element, 'assignedSlot')
   const shadowOf = reader(Element, 'shadowRoot')
   const activeOf = reader(Document, 'activeElement')
   const isEditable = reader(HTMLElement, 'isContentEditable')
-  const all = (selector) => Document.prototype.querySelectorAll.call(document, selector)
+  const all = (tree, selector) => (tree === document ? Document : DocumentFragment).prototype.querySelectorAll.call(tree, selector)
   const rootOf = (node) => Node.prototype.getRootNode.call(node)
-  const listen = (target, type, listener) => EventTarget.prototype.addEventListener.call(target, type, listener, true)
-  const ignore = (target, type, listener) => EventTarget.prototype.removeEventListener.call(target, type, listener, true)
+  const listen = (target, type, listener, capture = true) => EventTarget.prototype.addEventListener.call(target, type, listener, capture)
+  const ignore = (target, type, listener, capture = true) => EventTarget.prototype.removeEventListener.call(target, type, listener, capture)
 
-  // Elements
+  // Elements. Their kind is told by the name: one that has moved here from another frame keeps the
+  // classes of that frame, so instanceof says no.
 
+  const isElement = (node) => {
+    try {
+      return nodeTypeOf(node) === 1
+    } catch {
+      return false
+    }
+  }
+  const isHtml = (node) => isElement(node) && namespaceOf(node) === 'http://www.w3.org/1999/xhtml'
+  const isA = (node, ...names) => isHtml(node) && names.includes(nameOf(node))
+  const getHost = reader(ShadowRoot, 'host')
+  /** The element that a shadow root belongs to. Null for every other node. */
+  const hostOf = (node) => {
+    try {
+      return getHost(node)
+    } catch {
+      return null
+    }
+  }
   /** The next element on the way of an event, also out of a slot and out of a shadow root. */
   const above = (node) => {
     const parent = slotOf(node) ?? parentOf(node)
-    if (parent instanceof ShadowRoot) return parent.host
-    return parent instanceof Element ? parent : null
+    return isElement(parent) ? parent : hostOf(parent)
   }
   /** The control that a click on the node presses. */
   const controlOf = (node) => {
     for (let one = node; one; one = above(one)) {
-      if (one instanceof HTMLButtonElement || one instanceof HTMLInputElement) return one
-      if (one instanceof HTMLLabelElement && one.control) return one.control
+      if (isA(one, 'button', 'input')) return one
+      if (isA(one, 'label') && one.control) return one.control
     }
     return null
   }
-  const isFrame = (node) => [HTMLIFrameElement, HTMLFrameElement, HTMLObjectElement, HTMLEmbedElement].some((type) => node instanceof type)
+  const isFrame = (node) => isA(node, 'iframe', 'frame', 'object', 'embed')
   // The properties and not the attributes: an unknown type of a button means submit.
-  const isSubmit = (node) =>
-    (node instanceof HTMLButtonElement || node instanceof HTMLInputElement) && ['submit', 'image'].includes(node.type) && node.form !== null
-  const isTyped = (node) => node instanceof HTMLTextAreaElement || (node instanceof HTMLElement && (isEditable(node) || Boolean(node.editContext)))
+  const isSubmit = (node) => isA(node, 'button', 'input') && ['submit', 'image'].includes(node.type) && node.form !== null
+  const isTyped = (node) => isA(node, 'textarea') || (isHtml(node) && (isEditable(node) || Boolean(node.editContext)))
+  const isForm = (node) => isA(node, 'form')
   const formOf = (node) => {
-    if (node instanceof HTMLFormElement) return node
-    if (node.form instanceof HTMLFormElement) return node.form
-    for (let one = above(node); one; one = above(one)) if (one instanceof HTMLFormElement) return one
+    if (isForm(node)) return node
+    if (isForm(node.form)) return node.form
+    for (let one = above(node); one; one = above(one)) if (isForm(one)) return one
     return null
   }
   /** The first in the order of the page, also when it is disabled. Enter then does nothing. */
@@ -152,8 +200,8 @@ export const PAGE_TOOLS = String.raw`(() => {
     const texts = []
     const visit = (node) => {
       for (const child of node.childNodes) {
-        if (child instanceof Text) texts.push(child.data)
-        else if (child instanceof HTMLElement && !child.matches('select, textarea, script, style, [contenteditable]')) visit(child)
+        if (nodeTypeOf(child) === 3) texts.push(child.data)
+        else if (isHtml(child) && !child.matches('select, textarea, script, style, [contenteditable]')) visit(child)
       }
     }
     visit(label)
@@ -162,7 +210,7 @@ export const PAGE_TOOLS = String.raw`(() => {
   const labelOf = (field) =>
     [...(field.labels ?? [])].map(textOf).filter((text) => text !== '').join(', ') || oneLine(attribute(field, 'aria-label') || attribute(field, 'placeholder'))
   const visibleText = (button) => {
-    if (button instanceof HTMLInputElement) return ''
+    if (isA(button, 'input')) return ''
     const slotted = [...button.querySelectorAll('slot')].flatMap((slot) => slot.assignedNodes())
     return oneLine([button.innerText ?? '', ...slotted.map((node) => node.textContent)].join(' '))
   }
@@ -175,25 +223,25 @@ export const PAGE_TOOLS = String.raw`(() => {
   const dataOf = (field) => {
     const name = attribute(field, 'name')
     const disabled = field.matches(':disabled')
-    if (field instanceof HTMLInputElement) {
+    if (isA(field, 'input')) {
       const { type, value } = field
       if (type === 'checkbox' || type === 'radio') return { name, type, value, disabled, checked: field.checked }
       if (type !== 'file') return { name, type, value, disabled }
       const files = [...field.files].map(({ name, size, lastModified }) => ({ name, size, lastModified }))
       return { name, type, value: files.map((file) => file.name).join(', '), disabled, files }
     }
-    if (field instanceof HTMLTextAreaElement) return { name, type: 'textarea', value: field.value, disabled }
-    if (field instanceof HTMLSelectElement) {
+    if (isA(field, 'textarea')) return { name, type: 'textarea', value: field.value, disabled }
+    if (isA(field, 'select')) {
       const chosen = [...field.selectedOptions].filter((option) => !option.matches(':disabled')).map((option) => option.value)
-      return { name, type: field.type, value: chosen.join(', '), disabled }
+      return { name, type: field.type, value: chosen.join(', '), ...(field.multiple ? { values: chosen } : {}), disabled }
     }
     if (isTyped(field)) return { name, type: 'editable', value: field.innerText, disabled }
     // An element that the page has made itself. Only the page knows its value.
     return { name, type: field.localName, value: null, disabled }
   }
   const isField = (node) => {
-    if (node instanceof HTMLInputElement) return !['submit', 'button', 'reset', 'image'].includes(node.type)
-    return node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement || node.localName.includes('-')
+    if (isA(node, 'input')) return !['submit', 'button', 'reset', 'image'].includes(node.type)
+    return isA(node, 'select', 'textarea') || node.localName.includes('-')
   }
   /** The fields of the form and the one that has the focus, which can be outside of any form. */
   const fieldsOf = ({ form, field }) => {
@@ -214,80 +262,159 @@ export const PAGE_TOOLS = String.raw`(() => {
     button: describeButton(one.button),
     fields: fieldsOf(one).map(describe),
   })
-  const everything = (one) => JSON.stringify([location.href, describeAll(one)])
+  /** The browser leaves a disabled button out and does not send with one of another type. */
+  const stateOf = (button) => button && [button.matches(':disabled'), button.type]
+  const everything = (one) => JSON.stringify([location.href, describeAll(one), stateOf(one.button)])
   /** Only what reaches the site. A page may change the label of a button while it is pressed. */
-  const sentBy = ({ form, submitter, field }) =>
-    JSON.stringify([
+  const sentBy = ({ form, submitter, field }) => {
+    const name = submitter && attribute(submitter, 'name')
+    return JSON.stringify([
       form && targetOf(form, submitter),
       form && methodOf(form, submitter),
-      submitter && [attribute(submitter, 'name'), submitter.value],
+      name && !submitter.matches(':disabled') ? [name, submitter.value] : null,
       fieldsOf({ form, field: form ? null : field }).map(dataOf),
     ])
+  }
 
   // The guard
 
   /**
    * A submit is { form, button, submitter, field, sends }. The button is the one that is shown and the
-   * submitter the one that the event of the browser will name. The field has the focus.
+   * submitter the one that the event of the browser will name. The field has the focus. One that was
+   * held also has the state of its button at that moment.
    */
   const same = (a, b) => a.form === b.form && a.button === b.button && a.submitter === b.submitter && a.field === b.field
-  let armed = false
+  /** The number of the last call that is over. */
+  let ended = 0
   let lapses = Infinity
   let found = null
   let frame = null
   let shown = null
   let allowed = null
-  let used = false
+  let pass = null
+  let changed = false
+  let expecting = null
   let held = []
-  let roots = new Set()
+  const roots = new Set()
   const seen = new WeakSet()
+  /** Takes the listeners on the way of the last submit away. */
+  let clearWay = () => {}
+
+  const stop = (event) => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  const hold = (form, submitter) => {
+    const one = { form, button: submitter, submitter, field: null, sends: true, state: JSON.stringify(stateOf(submitter)) }
+    if (!held.some((other) => same(one, other))) held.push(one)
+  }
+  const reached = (form) => {
+    if (expecting?.form === form) expecting.resolve(true)
+  }
 
   const onSubmit = (event) => {
     // An event that a script has made can pass both the window and a shadow root.
     if (seen.has(event) || Date.now() > lapses) return
     seen.add(event)
-    const [form] = event.composedPath()
-    if (!(form instanceof HTMLFormElement)) return
-    const submitter = event.submitter ?? null
-    if (methodOf(form, submitter) === 'DIALOG') return
-    if (allowed && allowed.form === form && allowed.submitter === submitter && allowed.sent === sentBy({ form, submitter })) {
-      allowed = null
-      used = true
+    const way = event.composedPath()
+    const [form] = way
+    if (!isForm(form)) {
+      // The browser sends this event only to forms, so this is one that was not recognized.
+      if (event.isTrusted) stop(event)
       return
     }
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    const one = { form, button: submitter, submitter, field: null, sends: true }
-    if (!held.some((other) => same(one, other))) held.push(one)
+    const submitter = event.submitter ?? null
+    const closes = () => methodOf(form, submitter) === 'DIALOG'
+    const isDialog = closes()
+    const { sent } = allowed ?? {}
+    if (!isDialog) {
+      if (!allowed || allowed.form !== form || allowed.submitter !== submitter || sent !== sentBy({ form, submitter })) {
+        stop(event)
+        hold(form, submitter)
+        return
+      }
+      allowed = null
+      pass.resolve(true)
+    }
+    reached(form)
+    // The browser sends what is in the form after the handlers of the page have run, so it is checked
+    // again where the way of the event ends. That is its last station or the one with a handler that
+    // lets the event go no further.
+    const after = (now) => {
+      if (now !== event || event.defaultPrevented) return
+      const isEnd = event.cancelBubble || (event.currentTarget === way.at(-1) && event.eventPhase !== Event.CAPTURING_PHASE)
+      if (!isEnd) {
+        // To stay behind a handler that the page has just added.
+        clearWay()
+        each(listen)
+        return
+      }
+      if (isDialog ? closes() : sent === sentBy({ form, submitter })) return
+      stop(event)
+      if (isDialog) hold(form, submitter)
+      else changed = true
+    }
+    const each = (work) => way.forEach((node) => [true, false].forEach((capture) => work(node, 'submit', after, capture)))
+    clearWay()
+    each(listen)
+    clearWay = () => each(ignore)
   }
+  /** For a call that asks nobody. */
+  const onSeen = (event) => reached(event.composedPath()[0])
   const onLeave = () => {
     if (lapses === Infinity) lapses = Date.now() + ${LEAVING_MS}
   }
-  const addRoot = (root) => {
-    listen(root, 'submit', onSubmit)
-    roots.add(root)
-  }
-  /** The event of a form in a shadow root does not come out of it. */
-  const addRoots = (tree) => {
-    for (const element of tree === document ? all('*') : tree.querySelectorAll('*')) {
-      const root = shadowOf(element)
-      if (!root) continue
-      addRoot(root)
-      addRoots(root)
+  /** Repeated all the time, because frames are written anew and shadow roots come and go. */
+  const arm = (forms) => {
+    lapses = Infinity
+    listen(window, 'submit', onSubmit)
+    // A page that the browser keeps for the way back would come back with the guard in it.
+    listen(window, 'pagehide', takeOut)
+    listen(window, 'beforeunload', onLeave)
+    // The event of a form in a shadow root does not come out of it.
+    const trees = new Set([document, ...roots, ...forms.map(rootOf).filter(hostOf)])
+    let known = 0
+    // Also goes on to those that are added on the way.
+    for (const tree of trees) {
+      if (tree !== document) {
+        if (!isConnected(tree)) {
+          ignore(tree, 'submit', onSubmit)
+          roots.delete(tree)
+          continue
+        }
+        listen(tree, 'submit', onSubmit)
+        roots.add(tree)
+      }
+      known += all(tree, 'form').length
+      for (const element of all(tree, '*')) {
+        const root = shadowOf(element)
+        if (root) trees.add(root)
+      }
     }
+    return known
   }
-  const disarm = () => {
-    armed = false
+  const takeOut = () => {
     ignore(window, 'submit', onSubmit)
-    ignore(window, 'pagehide', disarm)
+    ignore(window, 'pagehide', takeOut)
     ignore(window, 'beforeunload', onLeave)
     for (const root of roots) ignore(root, 'submit', onSubmit)
-    roots = new Set()
+    roots.clear()
+    clearWay()
     held = []
     found = shown = allowed = null
-    used = false
+    changed = false
+    pass?.resolve(false)
+    unexpect()
+  }
+  const unexpect = () => {
+    if (!expecting) return
+    for (const target of [window, rootOf(expecting.form)]) ignore(target, 'submit', onSeen)
+    expecting.resolve(false)
   }
 
+  /** In the page itself: a script can take a node out or put it into another frame. */
+  const isHere = (node) => node === null || (isConnected(node) && documentOf(node) === document)
+  const isAsHeld = ({ state, submitter }) => state === undefined || state === JSON.stringify(stateOf(submitter))
   const answer = (one) => {
     // A form with the method "dialog" closes its dialog and sends nothing.
     found = one?.form && one.sends && methodOf(one.form, one.submitter) === 'DIALOG' ? null : one
@@ -295,7 +422,20 @@ export const PAGE_TOOLS = String.raw`(() => {
   }
   const pressing = (control) => ({ form: control.form, button: control, submitter: control, field: null, sends: true })
 
-  return (globalThis[key] = {
+  const focusedNode = () => {
+    let node = activeOf(document)
+    for (let inside = node && shadowOf(node)?.activeElement; inside; inside = shadowOf(node)?.activeElement) node = inside
+    return node
+  }
+  /** Where the page inside of a frame begins. */
+  const originOf = (node) => {
+    const { left, top } = node.getBoundingClientRect()
+    const { paddingLeft, paddingTop } = getComputedStyle(node)
+    return { left: left + node.clientLeft + parseFloat(paddingLeft), top: top + node.clientTop + parseFloat(paddingTop) }
+  }
+
+  globalThis[key] = {
+    address: () => location.href,
     at(x, y) {
       let node = Document.prototype.elementFromPoint.call(document, x, y)
       for (let root = node && shadowOf(node); root; root = shadowOf(node)) {
@@ -305,18 +445,15 @@ export const PAGE_TOOLS = String.raw`(() => {
       }
       if (node && isFrame(node)) {
         frame = node
-        const { left, top } = node.getBoundingClientRect()
-        const { paddingLeft, paddingTop } = getComputedStyle(node)
-        const point = { x: x - left - node.clientLeft - parseFloat(paddingLeft), y: y - top - node.clientTop - parseFloat(paddingTop) }
-        return { kind: 'frame', allowed: false, sends: false, point }
+        const { left, top } = originOf(node)
+        return { kind: 'frame', allowed: false, sends: false, point: { x: x - left, y: y - top } }
       }
       const control = controlOf(node)
       if (control?.type === 'file' && !control.matches(':disabled')) return { kind: 'file', allowed: false, sends: false }
       return answer(isSubmit(control) && !control.matches(':disabled') ? pressing(control) : null)
     },
     focused(name) {
-      let node = activeOf(document)
-      for (let inside = node && shadowOf(node)?.activeElement; inside; inside = shadowOf(node)?.activeElement) node = inside
+      const node = focusedNode()
       if (!node) return answer(null)
       if (isFrame(node)) {
         frame = node
@@ -325,14 +462,25 @@ export const PAGE_TOOLS = String.raw`(() => {
       if (isSubmit(node)) return answer(node.matches(':disabled') ? null : pressing(node))
       if (name !== 'Enter') return answer(null)
       if (isTyped(node)) return answer({ form: formOf(node), button: null, submitter: null, field: node, sends: false })
-      const isInput = node instanceof HTMLInputElement && !['button', 'reset', 'submit', 'image', 'file'].includes(node.type)
-      if (!isInput && !(node instanceof HTMLSelectElement)) return answer(null)
+      const isInput = isA(node, 'input') && !['button', 'reset', 'submit', 'image', 'file'].includes(node.type)
+      if (!isInput && !isA(node, 'select')) return answer(null)
       const { form } = node
       const first = form && firstSubmit(form)
       const button = first && !first.matches(':disabled') ? first : null
       return answer({ form, button, submitter: button, field: node, sends: isInput && form !== null && button === first })
     },
     inner: () => frame,
+    wheelField() {
+      const node = focusedNode()
+      if (node && isFrame(node)) {
+        frame = node
+        return { isFrame: true, ...originOf(node), right: 0, bottom: 0 }
+      }
+      const isTurned = isA(node, 'select') || (isA(node, 'input') && ${JSON.stringify(WHEEL_TYPES)}.includes(node.type))
+      if (!isTurned) return null
+      const { left, top, right, bottom } = node.getBoundingClientRect()
+      return { isFrame: false, left, top, right, bottom }
+    },
     oneForm(nodes) {
       const [form, ...others] = nodes.map(formOf)
       return form !== null && others.every((other) => other === form)
@@ -344,69 +492,72 @@ export const PAGE_TOOLS = String.raw`(() => {
     button(node, pressed) {
       const form = formOf(node)
       const control = controlOf(pressed)
-      if (isSubmit(control)) return { ...answer(pressing(control)), foreign: control.form !== form }
-      return { ...answer({ form, button: control ?? pressed, submitter: null, field: null, sends: false }), foreign: false }
+      const foreign = formOf(control ?? pressed) !== form
+      if (isSubmit(control)) return { ...answer(pressing(control)), foreign }
+      return { ...answer({ form, button: control ?? pressed, submitter: null, field: null, sends: false }), foreign }
     },
-    isInvalid(node, pressed) {
-      const form = formOf(node)
-      const button = pressed && controlOf(pressed)
-      return !novalidateOf(form) && !button?.formNoValidate && HTMLFormElement.prototype.matches.call(form, ':invalid')
+    expect(node, isGuarded) {
+      expecting = { form: formOf(node), ...Promise.withResolvers() }
+      // The guard itself tells what it lets through.
+      if (!isGuarded) for (const target of [window, rootOf(expecting.form)]) listen(target, 'submit', onSeen)
     },
+    expected: () => expecting.promise,
+    unexpect,
     question() {
       if (!found) return null
       shown = everything(found)
       const { fields, ...rest } = describeAll(found)
       const start = (text, limit) => text.slice(0, limit + 1)
-      const cut = ({ name, value, label, files, ...field }) => ({
+      const cut = ({ name, value, values, label, files, ...field }) => ({
         ...field,
         name: start(name, ${SHOWN_LABEL}),
         label: start(label, ${SHOWN_LABEL}),
         value: value === null ? null : start(value, ${SHOWN_VALUE}),
         length: value === null ? 0 : value.length,
+        ...(values ? { values: values.slice(0, ${SHOWN_VALUE}).map((one) => start(one, ${SHOWN_VALUE})) } : {}),
         ...(files ? { files: files.map(({ name, size }) => ({ name, size })) } : {}),
       })
       return { ...rest, fields: fields.slice(0, ${SHOWN_FIELDS}).map(cut), more: Math.max(0, fields.length - ${SHOWN_FIELDS}) }
     },
     allow() {
-      const isThere = found && [found.form, found.button, found.field].every((node) => node === null || isConnected(node))
-      if (!isThere || shown !== everything(found)) return false
+      const isThere = found && [found.form, found.button, found.field].every(isHere)
+      if (!isThere || shown !== everything(found) || !isAsHeld(found)) return false
+      pass = Promise.withResolvers()
       allowed = { ...found, sent: sentBy(found) }
       return true
     },
-    arm() {
-      armed = true
-      lapses = Infinity
-      listen(window, 'submit', onSubmit)
-      // A page that the browser keeps for the way back would come back with the guard in it.
-      listen(window, 'pagehide', disarm)
-      listen(window, 'beforeunload', onLeave)
-      addRoots(document)
-    },
-    watch(forms) {
-      if (!armed) return
-      for (const form of forms) if (rootOf(form) instanceof ShadowRoot) addRoot(rootOf(form))
-    },
+    passed: () => pass.promise,
+    arm: (call, forms = []) => (call > ended ? arm(forms) : 0),
     settle() {
-      const was = used
+      const was = changed
       allowed = null
-      used = false
+      changed = false
+      clearWay()
+      pass?.resolve(false)
       return was
     },
     next() {
       while (held.length > 0) {
         found = held.shift()
-        if (isConnected(found.form)) return true
+        if (isHere(found.form)) return true
       }
       return false
     },
     release() {
-      used = false
-      HTMLFormElement.prototype.requestSubmit.call(found.form, found.submitter)
-      const was = used
-      allowed = null
-      used = false
-      return was
+      try {
+        if (!isAsHeld(found)) return 'stale'
+        HTMLFormElement.prototype.requestSubmit.call(found.form, found.submitter)
+        return changed ? 'stale' : allowed ? 'refused' : 'sent'
+      } catch {
+        // The button does not send this form any more.
+        return 'stale'
+      } finally {
+        this.settle()
+      }
     },
-    disarm,
-  })
+    disarm(call) {
+      ended = Math.max(ended, call)
+      takeOut()
+    },
+  }
 })()`

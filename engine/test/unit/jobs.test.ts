@@ -26,6 +26,22 @@ test('jobs run one after another in their order, also after a failed one', async
   assert.deepEqual(seen, ['a starts', 'a ends', 'b starts', 'b ends', 'c starts', 'c ends'])
 })
 
+test('the next job waits for what a job leaves for later and its caller does not', async () => {
+  const queue = new JobQueue()
+  const [first, second] = [new Job(caller(), 5_000), new Job(caller(), 5_000)]
+  const seen: string[] = []
+  const failed = queue.run(first, (_step, _signal, later) => {
+    later(sleep(50).then(() => seen.push('the rest ends')))
+    return Promise.reject(new Error('failed'))
+  })
+  const next = queue.run(second, () => Promise.resolve(seen.push('the next starts')))
+  await assert.rejects(failed)
+  assert.deepEqual(seen, [])
+  await next
+  assert.deepEqual(seen, ['the rest ends', 'the next starts'])
+  for (const job of [first, second]) job.end()
+})
+
 test('the time in the queue counts and a job that never started leaves the running one alone', async () => {
   const queue = new JobQueue()
   const first = new Job(caller(), 5_000)

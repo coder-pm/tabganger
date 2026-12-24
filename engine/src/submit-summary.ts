@@ -15,6 +15,8 @@ export interface SummaryField {
   type: string
   /** Not there for a secret and for a value that only the page knows. */
   value?: string
+  /** The chosen values one by one, for a list with several choices. `value` has them as one text. */
+  values?: string[]
   /** The length of the whole value. */
   length: number
   masked: boolean
@@ -55,13 +57,14 @@ function shortened({ target, method, button, fields, more }: SubmitFacts, page: 
     method,
     submitter: button && { label: label(button.label), name: label(button.name), value: value(button.value) },
     fields: fields.map((field) => {
-      const { type, length, hidden, disabled, checked, files } = field
+      const { type, length, values, hidden, disabled, checked, files } = field
       const masked = isSecret(field)
       return {
         name: label(field.name),
         label: label(field.label),
         type,
         ...(masked || field.value === null ? {} : { value: value(field.value) }),
+        ...(masked || !values ? {} : { values: values.slice(0, limit).map(value) }),
         length,
         masked,
         hidden,

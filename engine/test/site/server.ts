@@ -93,6 +93,13 @@ const ROUTES: Record<string, Handler> = {
     const [, name = '', content = ''] = /filename="([^"]*)"[^]*?\r\n\r\n([^]*)\r\n--/.exec(body) ?? []
     page(response, 'Uploaded', `<p id="file">${escapeHtml(name)} ${Buffer.byteLength(content)}</p>`)
   },
+  // The HTML that a test has put into the query. See `given`.
+  'GET /given': ({ query }, response) => page(response, 'Given', query.get('body') ?? ''),
+  // The browser stays where it is.
+  'GET /no-content': (_request, response) => {
+    response.statusCode = 204
+    response.end()
+  },
   // A text of `n` characters.
   'GET /text': ({ query }, response) => page(response, 'Text', `<p>${'x'.repeat(Number(query.get('n')))}</p>`),
   'GET /': (_request, response) => page(response, 'Home', '<p>Home</p>'),
@@ -326,6 +333,11 @@ const ROUTES: Record<string, Handler> = {
     response.setHeader('Content-Disposition', 'attachment; filename="report.txt"')
     response.end('report\n')
   },
+}
+
+/** The path of a page with this body. */
+export function given(body: string): string {
+  return `/given?body=${encodeURIComponent(body)}`
 }
 
 function square(colour: string): string {

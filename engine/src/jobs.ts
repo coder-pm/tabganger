@@ -67,22 +67,32 @@ export class Job {
  */
 export type Step = <T>(work: () => Promise<T>) => Promise<T>
 
+export type Later = (rest: Promise<unknown>) => void
+
 /** The jobs of one tab, one after another. Two at once would mix their mouse and key events. */
 export class JobQueue {
   readonly #closed = new AbortController()
   /** Settles when every job so far is over. Never rejects. */
   #last: Promise<unknown> = Promise.resolve()
 
-  /** The signal fires when the job must end, whoever ends it. */
-  run<T>(job: Job, work: (step: Step, signal: AbortSignal) => Promise<T>): Promise<T> {
+  /**
+   * The signal fires when the job must end, whoever ends it. The next job waits also for what the work
+   * hands to `later`. The caller does not. That must not reject.
+   */
+  run<T>(job: Job, work: (step: Step, signal: AbortSignal, later: Later) => Promise<T>): Promise<T> {
     const signal = AbortSignal.any([job.signal, this.#closed.signal])
     const step: Step = async (start) => {
       signal.throwIfAborted()
       return unlessAborted(start(), signal)
     }
     const previous = this.#last
-    const running = step(() => previous).then(() => work(step, signal))
-    this.#last = Promise.allSettled([previous, running])
+    let rest: Promise<unknown> = Promise.resolve()
+    const running = step(() => previous).then(() => {
+      return work(step, signal, (more) => {
+        rest = more
+      })
+    })
+    this.#last = Promise.allSettled([previous, running]).then(() => rest)
     return running
   }
 

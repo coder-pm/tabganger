@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { ElementHandle, Frame, Page } from 'patchright'
+import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { errorFields } from './errors.ts'
 import { elementGone, Hand, isTimeoutError, NEWS_MS, SPARE_MS } from './hand.ts'
@@ -18,6 +18,8 @@ import { checkUpload } from './upload.ts'
 import { withoutQuery } from './urls.ts'
 
 const POLL_MS = 50
+/** What an input of the type "number" can hold. The browser empties it for everything else. */
+const NUMBER = String.raw`^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$`
 
 /** An element by its ref in the last content or by a CSS selector for the main frame. */
 export interface Target {
@@ -43,6 +45,8 @@ export type ActionResult<T> = {
   type: Action['type']
   /** The action sent a form after the user allowed it. */
   submitted?: true
+  /** The field does not hold what was typed. */
+  differs?: true
 } & Happened<T>
 
 /** What the question about an upload shows. */
@@ -63,6 +67,8 @@ export interface ActionTools<T> {
   happenings: Happenings<T>
   submits: Submits
   dataDir: string
+  /** Gives the handle back at the end of the call. */
+  keep: <H extends JSHandle>(handle: H) => H
   /** Resolves when the user allows the upload. The address is the one of the page. */
   askUpload: (summary: UploadSummary, url: string) => Promise<void>
 }
@@ -113,8 +119,8 @@ export async function runActions<T extends object>(actions: Action[], tools: Act
   const results: Array<ActionResult<T>> = []
   for (const [index, action] of actions.entries()) {
     try {
-      const submitted = await runner.act(() => runner.run(action), index === actions.length - 1)
-      results.push({ type: action.type, ...(submitted ? { submitted } : {}), ...happenings.take() })
+      const { submitted, done: differs } = await runner.act(() => runner.run(action), index === actions.length - 1)
+      results.push({ type: action.type, ...(submitted ? { submitted } : {}), ...(differs ? { differs } : {}), ...happenings.take() })
     } catch (error) {
       throw (await known(error, action.type, step)).with({ index, results })
     }
@@ -149,7 +155,7 @@ interface PageNode {
   disabled?: boolean
   webkitdirectory?: boolean
   validity?: { badInput: boolean }
-  options: Iterable<{ value: string; label: string; disabled: boolean }>
+  options: Iterable<{ value: string; label: string; matches(selector: string): boolean }>
 }
 
 /** Inputs without a text to type. A date or a colour is picked in a window of the browser. */
@@ -167,25 +173,31 @@ export class Runner<T> {
   constructor(tools: ActionTools<T>) {
     const { pointer, step, job, limits, submits, happenings } = tools
     const random = seededRandom(randomInt(2 ** 32))
-    this.hand = new Hand({ pointer, step, job, limits, random, submits, isLeaving: () => happenings.leaving })
+    this.hand = new Hand({ pointer, step, job, limits, random, submits, isLeaving: () => happenings.leaving, navigations: () => happenings.navigations })
     this.#tools = tools
     this.#page = tools.pointer.page
     this.#step = tools.step
   }
 
-  /** Does one thing under the guard and waits for what comes of it. Returns whether it sent a form after a question. */
-  async act(work: () => Promise<void>, isLast: boolean): Promise<boolean> {
+  /**
+   * Does one thing under the guard and waits for what comes of it. `submitted` says whether it sent a
+   * form after a question.
+   */
+  async act<R>(work: () => Promise<R>, isLast: boolean): Promise<{ submitted: boolean; done: R }> {
     const { submits, happenings, limits } = this.#tools
-    const settle = (): Promise<void> => happenings.settle(this.#step, limits)
+    const settle = async (): Promise<void> => {
+      await happenings.settle(this.#step, limits)
+      // A script can send the form a moment later. Between two actions the guard stays where it is.
+      if (isLast && submits.asks) await this.#step(() => sleep(limits.submitMs))
+    }
     await submits.arm()
-    await work()
+    const done = await work()
     await settle()
-    // A script can send the form a moment later. Between two actions the guard stays where it is.
-    if (isLast && submits.asks) await this.#step(() => sleep(limits.submitMs))
-    return submits.finish(settle)
+    return { submitted: await submits.finish(settle), done }
   }
 
-  async run(action: Action): Promise<void> {
+  /** Returns true when a field does not hold what was typed. */
+  async run(action: Action): Promise<true | void> {
     switch (action.type) {
       case 'click':
         return this.hand.click(await this.find(action))
@@ -196,7 +208,10 @@ export class Runner<T> {
       case 'upload':
         return this.#upload(action)
       case 'scroll': {
-        if (action.dy !== undefined) return this.hand.turnWheel(action.dy)
+        if (action.dy !== undefined) {
+          if (await this.hand.turnWheel(action.dy)) return
+          throw new ApiError('bad_request', 'The field with the focus fills the window, so the wheel would change its value. Press Tab first, then scroll.')
+        }
         const element = await this.find(action)
         await this.hand.ready(element, 'visible')
         return this.hand.bring(element)
@@ -223,23 +238,51 @@ export class Runner<T> {
     return this.hand.with(element, () => element.evaluate((node: PageNode) => node.checked === true))
   }
 
-  async type({ text, clear = true }: Pick<Of<'type'>, 'text' | 'clear'>, element: ElementHandle): Promise<void> {
+  /** Returns true when the field does not hold the text after that. */
+  async type({ text, clear = true }: Pick<Of<'type'>, 'text' | 'clear'>, element: ElementHandle): Promise<true | void> {
     const kind = await this.kindOf(element)
     if (kind !== 'text' && kind !== 'lines') {
       throw new ApiError('bad_request', 'The element does not take text. Choose a text box, or use click and press for this one.')
     }
     const lines = text.replace(/\r\n?/g, '\n')
     if (kind !== 'lines' && lines.includes('\n')) throw hasLineBreak()
+    await this.checkNumber(element, lines, clear)
     const pauses = this.hand.planText(lines)
     await this.hand.ready(element, 'editable')
     await this.hand.click(element)
     await this.hand.focus(element)
-    if (!clear) await this.hand.pressKey('TextEnd')
+    // Stays in the page, because it can be a secret.
+    const before = this.#tools.keep(
+      await this.hand.with(element, () => element.evaluateHandle((node: PageNode, clear) => (clear ? '' : node.value), clear)),
+    )
+    if (!clear) await this.hand.pressKeyIn(element, 'TextEnd')
     else if (await this.#hasText(element)) {
-      await this.hand.pressKey('Control+A')
-      await this.hand.pressKey('Backspace')
+      await this.hand.pressKeyIn(element, 'Control+A')
+      await this.hand.pressKeyIn(element, 'Backspace')
     }
-    await this.hand.typeText(lines, pauses)
+    await this.hand.typeText(element, lines, pauses)
+    // The last character may have led to another page.
+    if (this.#tools.happenings.leaving) return
+    const holdsText = await this.#step(() =>
+      element
+        .evaluate((node: PageNode, [before, text]) => node.value === undefined || node.value === String(before) + text, [before, lines] as const)
+        .catch(() => true),
+    )
+    if (!holdsText) return true
+  }
+
+  /** Fails when an input for a number can't hold the text. It would show it and send nothing. */
+  async checkNumber(element: ElementHandle, text: string, clear: boolean): Promise<void> {
+    const fits = await this.hand.with(element, () =>
+      element.evaluate(
+        (node: PageNode, [text, clear, number]) => {
+          const whole = (clear ? '' : (node.value ?? '')) + text
+          return node.localName !== 'input' || node.type !== 'number' || whole === '' || new RegExp(number).test(whole)
+        },
+        [text, clear, NUMBER] as const,
+      ),
+    )
+    if (!fits) throw new ApiError('bad_request', 'The field takes only a number, for example -12.5. Nothing was typed.')
   }
 
   #hasText(element: ElementHandle): Promise<boolean> {
@@ -248,11 +291,15 @@ export class Runner<T> {
     )
   }
 
-  /** With both, the label counts when no option has the value. */
-  async select({ value, label }: Pick<Of<'select'>, 'value' | 'label'>, element: ElementHandle): Promise<void> {
+  async select(choice: Pick<Of<'select'>, 'value' | 'label'>, element: ElementHandle): Promise<void> {
+    await this.hand.choose(element, await this.findOption(choice, element))
+  }
+
+  /** The position of an option that can be chosen. With both, the label counts when no option has the value. */
+  async findOption({ value, label }: Pick<Of<'select'>, 'value' | 'label'>, element: ElementHandle): Promise<number> {
     const options = await this.hand.with(element, () =>
       element.evaluate((node: PageNode) =>
-        node.localName === 'select' ? [...node.options].map(({ value, label, disabled }) => ({ value, label, disabled })) : null,
+        node.localName === 'select' ? [...node.options].map((option) => ({ value: option.value, label: option.label, disabled: option.matches(':disabled') })) : null,
       ),
     )
     if (!options) {
@@ -263,7 +310,7 @@ export class Runner<T> {
     const option = options[index]
     if (!option) throw new ApiError('bad_request', 'The select has no such option. Read the content for its options, then try again.')
     if (option.disabled) throw new ApiError('bad_request', 'This option is disabled. Choose another one.')
-    await this.hand.choose(element, index)
+    return index
   }
 
   async #upload({ path, ...target }: Of<'upload'>): Promise<void> {
@@ -291,7 +338,7 @@ export class Runner<T> {
     const isSameFile = now?.path === file.path && now.size === size && now.modifiedMs === file.modifiedMs
     if (!isSameFile || this.#addresses(frame).join('\n') !== before.join('\n')) throw stale()
     try {
-      await this.hand.with(element, () => element.setInputFiles(file.path))
+      await this.hand.with(element, () => this.#tools.submits.input(() => element.setInputFiles(file.path)))
     } catch (error) {
       throw error instanceof ApiError && error.code === 'element_not_found' ? stale() : error
     }
@@ -340,14 +387,14 @@ export class Runner<T> {
         )
       }
       const found = await this.#step(() => this.#page.evaluateHandle(`document.querySelector(${JSON.stringify(selector)})`))
-      const element = found.asElement()
+      const element = this.#tools.keep(found).asElement()
       if (!element) throw elementGone()
       return element
     }
     if (ref === undefined || !/^(f\d+)?e\d+$/.test(ref)) throw elementGone()
     // Also fails when the frame of the ref is gone.
     const element = await this.#step(() => this.#page.$(`aria-ref=${ref}`).catch(() => null))
-    if (element) return element
+    if (element) return this.#tools.keep(element)
     await this.#step(() => sleep(NEWS_MS))
     throw elementGone()
   }

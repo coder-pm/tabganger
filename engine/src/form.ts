@@ -3,6 +3,7 @@ import type { ActionTools, FieldKind, Target } from './actions.ts'
 import { count, hasLineBreak, known, Runner } from './actions.ts'
 import { ApiError } from './api/errors.ts'
 import type { Happened } from './happenings.ts'
+import type { Hit } from './submits.ts'
 
 const CHECK_TRIES = 2
 
@@ -14,7 +15,12 @@ export interface FormCall {
   submit: boolean | Target
 }
 
-export type FormResult<T> = { submitted: boolean } & Happened<T>
+export type FormResult<T> = {
+  /** A submit of the form has reached the page. */
+  submitted: boolean
+  /** The positions of the fields that do not hold what was typed. */
+  differs?: number[]
+} & Happened<T>
 
 interface Found {
   element: ElementHandle
@@ -50,30 +56,39 @@ export async function runForm<T extends object>({ fields, submit }: FormCall, to
   // All of them first, so that nothing is typed when one is wrong.
   const found: Found[] = []
   for (const [index, field] of fields.entries()) found.push(await at(index, () => look(runner, field)))
-  let submitted = false
+  const [first] = found
+  if (!first) return { submitted: false }
   try {
-    if (submit !== false && !(await submits.oneForm(found.map(({ element }) => element)))) {
-      throw new ApiError(
-        'bad_request',
-        'The fields are not all in one form, so nothing was typed. Send the fields of one form or leave out "submit".',
-      )
+    if (submit !== false) {
+      if (!(await submits.oneForm(found.map(({ element }) => element)))) {
+        throw new ApiError(
+          'bad_request',
+          'The fields are not all in one form, so nothing was typed. Send the fields of one form or leave out "submit".',
+        )
+      }
+      if (!(await findButton(runner, first, submit, tools))) lineOf(found)
     }
   } catch (error) {
     throw await known(error, 'form', step)
   }
 
+  let submitted = false
+  const differs: number[] = []
   for (const [index, field] of found.entries()) {
     const isLast = submit === false && index === found.length - 1
-    if (await at(index, () => runner.act(() => fill(runner, field), isLast))) submitted = true
+    const filled = await at(index, () => runner.act(() => fill(runner, field), isLast))
+    if (filled.submitted) submitted = true
+    if (filled.done) differs.push(index)
   }
-  if (submit !== false) {
-    try {
-      if (await send(runner, found, submit, tools)) submitted = true
-    } catch (error) {
-      throw await known(error, 'form', step)
-    }
+  try {
+    // With a wrong value the form is not sent. What the page may send now is waited for as at every end.
+    if (submit !== false && differs.length > 0) submitted = (await runner.act(() => Promise.resolve(), true)).submitted || submitted
+    // A page can send its form by itself when the last field is full. Then it is gone.
+    else if (submit !== false && !(submitted && (await isGone(runner, first)))) submitted = (await send(runner, found, submit, tools)) || submitted
+  } catch (error) {
+    throw await known(error, 'form', step)
   }
-  return { submitted, ...happenings.take() }
+  return { submitted, ...(differs.length > 0 ? { differs } : {}), ...happenings.take() }
 }
 
 async function look<T>(runner: Runner<T>, { value, ...target }: FormField): Promise<Found> {
@@ -93,10 +108,15 @@ async function look<T>(runner: Runner<T>, { value, ...target }: FormField): Prom
   if (kind === 'radio' && value === false && (await runner.isChecked(element))) {
     throw new ApiError('bad_request', 'A radio button can not be turned off. Send true for another one of its group.')
   }
+  await runner.hand.mustBe(element, kind === 'text' || kind === 'lines' ? 'editable' : 'enabled')
+  if (kind === 'text') await runner.checkNumber(element, String(value), true)
+  if (kind === 'select') await runner.findOption({ value: String(value), label: String(value) }, element)
   return { element, kind, value }
 }
 
-async function fill<T>(runner: Runner<T>, { element, kind, value }: Found): Promise<void> {
+/** Returns true when the field does not hold the value after that. */
+async function fill<T>(runner: Runner<T>, { element, kind, value }: Found): Promise<true | void> {
+  await runner.hand.stay(element)
   if (typeof value === 'string') {
     return kind === 'select' ? runner.select({ value, label: value }, element) : runner.type({ text: value }, element)
   }
@@ -109,39 +129,59 @@ async function fill<T>(runner: Runner<T>, { element, kind, value }: Found): Prom
   }
 }
 
-/** Returns whether the form was sent. */
-async function send<T>(runner: Runner<T>, fields: Found[], submit: true | Target, { submits }: ActionTools<T>): Promise<boolean> {
+async function isGone<T>(runner: Runner<T>, { element }: Found): Promise<boolean> {
+  try {
+    await runner.hand.stay(element)
+    return false
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'page_changed') return true
+    throw error
+  }
+}
+
+/** The button that is to send the form. Null when Enter has to do it. */
+async function findButton<T>(runner: Runner<T>, { element }: Found, submit: true | Target, { submits, keep }: ActionTools<T>): Promise<{ button: ElementHandle; hit: Hit } | null> {
+  const button = submit === true ? await submits.defaultButton(element) : await runner.find(submit)
+  if (!button) return null
+  const hit = await submits.button(element, keep(button))
+  if (!hit) {
+    throw new ApiError('bad_request', 'The button in "submit" belongs to another form or to none. Choose one of the form with the fields.')
+  }
+  return { button, hit }
+}
+
+/** Returns whether a submit of the form has reached the page. */
+async function send<T>(runner: Runner<T>, fields: Found[], submit: true | Target, tools: ActionTools<T>): Promise<boolean> {
+  const { submits } = tools
   const [first] = fields
   if (!first) return false
-  const { element } = first
-  const button = submit === true ? await submits.defaultButton(element) : await runner.find(submit)
-  const hit = button && (await submits.button(element, button))
-  if (button && !hit) {
-    throw new ApiError('bad_request', 'The button in "submit" belongs to another form. Choose one of the form with the fields.')
-  }
-  const isPlain = hit?.kind === 'submit' && !hit.sends
-  const isRefused = !submits.asks && (await submits.isInvalid(element, button))
-  const allowed = await runner.act(async () => {
-    if (!button) return pressEnter(runner, fields)
-    if (isPlain && submits.asks) {
+  await runner.hand.stay(first.element)
+  // Once more, because a page can have made its button anew.
+  const found = await findButton(runner, first, submit, tools)
+  const reached = await submits.expect(first.element)
+  await runner.act(async () => {
+    if (!found) {
+      const { element } = lineOf(fields)
+      await runner.hand.focus(element)
+      return runner.hand.pressKey('Enter')
+    }
+    const { button, hit } = found
+    if (submits.asks && hit.kind === 'submit' && !hit.sends) {
       // The button does not send the form by itself, so nothing else would ask.
-      const now = await submits.button(element, button)
+      const now = await submits.button(first.element, button)
       if (now) await submits.approve(now)
     }
     await runner.hand.click(button)
   }, true)
-  // For a button with a script of its own, all that is known is that it was pressed.
-  return allowed || (submits.asks ? isPlain : !isRefused)
+  return reached()
 }
 
-async function pressEnter<T>(runner: Runner<T>, fields: Found[]): Promise<void> {
+/** The field to press Enter in. */
+function lineOf(fields: Found[]): Found {
   const last = fields.findLast(({ kind }) => kind === 'text')
-  if (!last) {
-    throw new ApiError(
-      'bad_request',
-      'The form has no button that can be seen and no text field with one line to press Enter in. Send the button as "submit".',
-    )
-  }
-  await runner.hand.focus(last.element)
-  await runner.hand.pressKey('Enter')
+  if (last) return last
+  throw new ApiError(
+    'bad_request',
+    'The form has no button that can be seen and no text field with one line to press Enter in. Send the button as "submit".',
+  )
 }

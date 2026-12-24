@@ -80,7 +80,8 @@ test('a button with a script of its own is asked about too', async (t) => {
   assert.deepEqual(acting.site.posts, [])
   const allowed = acting.form(body)
   await answerNext(acting, true)
-  assert.equal((await allowed).submitted, true)
+  // The page sent something, but not the form.
+  assert.equal((await allowed).submitted, false)
   assert.deepEqual(acting.site.posts, [{ path: '/scripted', body: '' }])
   assert.equal(acting.questions.length, 2)
 })

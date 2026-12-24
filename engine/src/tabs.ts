@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Page } from 'patchright'
+import type { JSHandle, Page } from 'patchright'
 import type { Action, ActionResult, ActionTools, UploadSummary } from './actions.ts'
 import { runActions } from './actions.ts'
 import type { ApiErrorCode } from './api/errors.ts'
@@ -18,7 +18,7 @@ import { keepDrawing } from './hand.ts'
 import type { Happened } from './happenings.ts'
 import { Happenings } from './happenings.ts'
 import { randomId } from './ids.ts'
-import type { Step } from './jobs.ts'
+import type { Later, Step } from './jobs.ts'
 import { Job, JobQueue, Line, unlessAborted } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
@@ -35,6 +35,7 @@ const ERROR_PAGE_LIMIT_MS = 1_000
 const CLOSED_SIGN_MS = 250
 /** What an action may still need to end after the time it waits for its element. */
 const LEFTOVER_MS = 1_000
+const HANDLES_LIMIT_MS = 1_000
 
 /** After these the tab stays open: the user has to do something there, or it has another page to look at. */
 const KEEPS_TAB = new Set<ApiErrorCode>(['login_required', 'challenge_required', 'page_changed'])
@@ -90,6 +91,8 @@ interface Tab {
   readonly jobs: JobQueue
   /** Set while a list of actions runs. */
   happenings: Happenings<Tab> | null
+  /** What guards the forms of this tab: a call on it, or one on the tab that has opened it. */
+  submits: Submits | null
   /** Settles when the user has answered the open question about this tab. Never rejects. */
   asking: Promise<unknown> | null
   /** Calls that run or wait. The tab is not idle while there is one. */
@@ -286,24 +289,40 @@ export class Tabs {
     const { asking } = this.#get(tabId)
     // A question whose client has just gone away is over in a moment.
     if (asking && !(await within(asking, CLOSED_SIGN_MS))) throw tabPending().with({ tabId })
-    return this.#onTab(tabId, timeoutMs, caller, async (tab, step, job, signal) => {
+    return this.#onTab(tabId, timeoutMs, caller, async (tab, step, job, signal, later) => {
       const { page } = tab
+      // Two guards would each stop what the other lets through.
+      await tab.submits?.letGo(page)
       const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page))
       tab.happenings = happenings
       // With a listener no window of the system opens. The page gets no file.
       page.on('filechooser', leaveEmpty)
-      let submits: Submits | null = null
+      const handles: JSHandle[] = []
+      const end = async (): Promise<void> => {
+        // A guard that stays would stop the forms that the user sends.
+        for (const silent of (await tab.submits?.end()) ?? []) {
+          log.warn('a page did not answer at the end of a call and is closed', { profileId: tab.profileId })
+          for (const other of this.#of(tab.profileId)) if (other.page === silent) await this.#closeQuietly(other)
+        }
+        for (const other of this.#of(tab.profileId)) if (other !== tab && other.submits === tab.submits) other.submits = null
+        tab.submits = null
+        tab.happenings = null
+        happenings.stop()
+        await within(Promise.allSettled(handles.map((handle) => handle.dispose())), HANDLES_LIMIT_MS)
+      }
       try {
-        return await this.#cleanEnd(tab, step, signal, (step) => {
+        const answer = await this.#cleanEnd(tab, step, signal, (step) => {
           const ask = (question: Pick<TabQuestion, 'kind' | 'summary' | 'url'>): Promise<void> => this.#ask(tab, question, step, signal)
-          submits = new Submits({
+          const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
             step,
             job,
+            submitMs: this.#limits.submitMs,
             ask: (summary, url) => ask({ kind: 'submit', summary, url }),
             isLeaving: () => happenings.leaving,
           })
+          tab.submits = submits
           return this.#awake(tab, step, () =>
             work(tab, {
               pointer: tab.pointer,
@@ -311,25 +330,28 @@ export class Tabs {
               job,
               limits: this.#limits,
               happenings,
-              submits: submits as Submits,
+              submits,
               dataDir: this.#dataDir,
+              keep: (handle) => {
+                handles.push(handle)
+                return handle
+              },
               askUpload: (summary, url) => ask({ kind: 'upload', summary, url }),
             }),
           )
         })
+        await end()
+        return answer
       } catch (error) {
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
         if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab)
+        // The page can still send a form because of the last input. The guard waits for that, the caller
+        // does not.
+        if (tab.submits?.lingerMs) later(end())
+        else await end()
         throw error
       } finally {
         page.off('filechooser', leaveEmpty)
-        // A guard that stays would stop the forms that the user sends.
-        if (submits && !(await (submits as Submits).end())) {
-          log.warn('a page did not answer at the end of a call and is closed', { profileId: tab.profileId })
-          await this.#closeQuietly(tab)
-        }
-        tab.happenings = null
-        happenings.stop()
       }
     })
   }
@@ -400,12 +422,12 @@ export class Tabs {
     tabId: string,
     timeoutMs: number,
     caller: AbortSignal,
-    work: (tab: Tab, step: Step, job: Job, signal: AbortSignal) => Promise<T>,
+    work: (tab: Tab, step: Step, job: Job, signal: AbortSignal, later: Later) => Promise<T>,
   ): Promise<T> {
     const tab = this.#get(tabId)
     const job = new Job(caller, timeoutMs)
     try {
-      return await this.#run(tab, job, (step, signal) => work(tab, step, job, signal))
+      return await this.#run(tab, job, (step, signal, later) => work(tab, step, job, signal, later))
     } catch (error) {
       const known = toApiError(error)
       throw this.#tabs.has(tabId) ? known.with({ tabId }) : known
@@ -428,7 +450,12 @@ export class Tabs {
     if (!openerClosed && !this.#isFull(profileId)) {
       const tab = this.#add(profileId, popup)
       this.#watchIdle(tab)
-      for (const other of this.#tabs.values()) if (other.page === opener) other.happenings?.opened(tab)
+      for (const other of this.#tabs.values()) {
+        if (other.page !== opener) continue
+        other.happenings?.opened(tab)
+        other.submits?.adopt(tab.page)
+        tab.submits = other.submits
+      }
       return
     }
     log.warn('a tab opened by a page was closed', { profileId, reason: openerClosed ? 'opener_closed' : 'too_many_tabs' })
@@ -487,6 +514,7 @@ export class Tabs {
       pointer: new Pointer(page),
       jobs: new JobQueue(),
       happenings: null,
+      submits: null,
       asking: null,
       calls: 0,
       idle: undefined,
@@ -537,13 +565,13 @@ export class Tabs {
     }, this.#limits.idleTabMs)
   }
 
-  async #run<T>(tab: Tab, job: Job, work: (step: Step, signal: AbortSignal) => Promise<T>): Promise<T> {
+  async #run<T>(tab: Tab, job: Job, work: (step: Step, signal: AbortSignal, later: Later) => Promise<T>): Promise<T> {
     clearTimeout(tab.idle)
     tab.calls++
     try {
-      return await tab.jobs.run(job, async (step, signal) => {
+      return await tab.jobs.run(job, async (step, signal, later) => {
         try {
-          return await work(step, signal)
+          return await work(step, signal, later)
         } catch (error) {
           // The next job must not start beside what is left of this one. An action that gave up by
           // itself leaves nothing.

@@ -11,6 +11,13 @@ export interface Size {
   height: number
 }
 
+export interface Box {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
 /** The farthest the mouse goes in one step, in CSS pixels. */
 export const MAX_MOUSE_STEP = 60
 
@@ -20,6 +27,8 @@ const FASTEST_KEY_MS = 40
 const EVEN_PACE_LENGTH = 300
 
 const WHEEL_STEP = 100
+/** From the edge of a box to the mouse that is moved off it. */
+const GAP = 12
 const MAX_WHEEL_STEPS = 40
 
 /** The same seed gives the same numbers (mulberry32). */
@@ -72,6 +81,25 @@ export function mousePath(from: Point, to: Point, window: Size, random: Random):
 
 function longestStep(path: Point[]): number {
   return Math.max(...path.slice(1).map((point, n) => Math.hypot(point.x - (path[n]?.x ?? 0), point.y - (path[n]?.y ?? 0))))
+}
+
+/** Whether the point is over the box or less than the margin above or below it. */
+export function isOver({ x, y }: Point, { left, top, right, bottom }: Box, margin = 0): boolean {
+  return x > left - 1 && x < right + 1 && y > top - margin - 1 && y < bottom + margin + 1
+}
+
+/**
+ * A point in the window close to this one and not over the box. It is beside the box if there is room,
+ * because the box moves up and down with the page. Null when the box fills the window.
+ */
+export function pointBeside({ x, y }: Point, box: Box, window: Size, margin: number): Point | null {
+  const places = [
+    { x: box.right + GAP, y },
+    { x: box.left - GAP, y },
+    { x, y: box.bottom + margin + GAP },
+    { x, y: box.top - margin - GAP },
+  ].map((place) => ({ x: Math.round(place.x), y: Math.round(place.y) }))
+  return places.find((place) => place.x >= 0 && place.y >= 0 && place.x < window.width && place.y < window.height) ?? null
 }
 
 /** For each key the time until the next one, in milliseconds. */

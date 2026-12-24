@@ -58,6 +58,8 @@ test('a wrong action is refused with its position', async (t) => {
     [{ type: 'upload', ref: 'e1' }, /"path" is missing/],
     [{ type: 'upload', ref: 'e1', path: 'secret-marker' }, /must be absolute/],
     [{ type: 'scroll', dy: 1.5 }, /"dy" must be integer/],
+    [{ type: 'scroll', dy: 100_001 }, /"dy" must be <= 100000/],
+    [{ type: 'scroll', dy: -100_001 }, /"dy" must be >= -100000/],
     [{ type: 'wait', ms: 30_001 }, /"ms" must be <= 30000/],
     [{ type: 'wait', ms: -1 }, /"ms" must be >= 0/],
     [{ type: 'wait', selector: '#a', state: 'gone' }, /"state" must be equal to one of/],

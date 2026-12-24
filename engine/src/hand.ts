@@ -4,8 +4,9 @@ import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import { errorFields } from './errors.ts'
 import type { Point, Random, Size } from './human.ts'
-import { between, keyPauses, mousePath, wheelSteps } from './human.ts'
+import { between, isOver, keyPauses, mousePath, pointBeside, wheelSteps } from './human.ts'
 import type { Job, Step } from './jobs.ts'
+import { needsShift } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import type { Pointer } from './pointer.ts'
@@ -21,6 +22,7 @@ const AIM_TRIES = 3
 const KEY_COST_MS = 2
 /** Shorter pauses than this are kept on average. The timer is not exact enough for each of them. */
 const EXACT_PAUSE_MS = 20
+const POLL_MS = 10
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -70,6 +72,8 @@ interface HandOptions {
   submits: Submits
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
+  /** Goes up when a frame goes to another page or another place of its page. */
+  navigations: () => number
 }
 
 /** Moves the mouse and presses the keys of one tab at the pace of a person. */
@@ -82,8 +86,11 @@ export class Hand {
   readonly #random: Random
   readonly #submits: Submits
   readonly #isLeaving: () => boolean
+  readonly #navigations: () => number
+  /** The element that was typed into and what `#navigations` said when it was still there. */
+  #here: { element: ElementHandle; navigations: number } | null = null
 
-  constructor({ pointer, step, job, limits, random, submits, isLeaving }: HandOptions) {
+  constructor({ pointer, step, job, limits, random, submits, isLeaving, navigations }: HandOptions) {
     this.#page = pointer.page
     this.#pointer = pointer
     this.#step = step
@@ -92,6 +99,7 @@ export class Hand {
     this.#random = random
     this.#submits = submits
     this.#isLeaving = isLeaving
+    this.#navigations = navigations
   }
 
   async click(element: ElementHandle): Promise<void> {
@@ -157,14 +165,42 @@ export class Hand {
     const { keyboard } = this.#page
     const options = { delay: holdMs }
     // A single character may be one that the keyboard has no key for. Only `type` takes those.
-    const single = [...key].length === 1
-    await this.#step(() => (single ? keyboard.type(key, options) : keyboard.press(KEY_PRESSES[key] ?? key, options)))
+    const single = [...key].length === 1 && !needsShift(key)
+    const name = needsShift(key) ? `Shift+${key}` : (KEY_PRESSES[key] ?? key)
+    await this.#step(() => this.#submits.input(() => (single ? keyboard.type(key, options) : keyboard.press(name, options))))
+  }
+
+  /** Presses a key that is meant for the element and for no other page. */
+  async pressKeyIn(element: ElementHandle, key: string, holdMs = 0): Promise<void> {
+    await this.stay(element)
+    await this.pressKey(key, holdMs)
+  }
+
+  /**
+   * Fails with `page_changed` when the page of the element is gone. While the tab is on its way to
+   * another page, waits to see whether it gets there: a download, for example, leaves the page.
+   */
+  async stay(element: ElementHandle): Promise<void> {
+    const end = Date.now() + this.#limits.arriveMs
+    while (this.#isLeaving()) {
+      if (Date.now() > end) throw pageChanged()
+      await this.#step(() => sleep(POLL_MS))
+    }
+    const navigations = this.#navigations()
+    if (this.#here?.element === element && this.#here.navigations === navigations) return
+    // Many pages change their address and stay the same.
+    if (!(await this.#step(() => element.evaluate(() => true).catch(() => false)))) {
+      // A tab that closes looks the same for a moment.
+      await this.#step(() => sleep(NEWS_MS))
+      throw pageChanged()
+    }
+    this.#here = { element, navigations }
   }
 
   /** Every choice in a select comes through here. The browser sets it, because its list is no part of the page. */
   async choose(element: ElementHandle, index: number): Promise<void> {
     await this.ready(element, 'enabled')
-    await this.with(element, () => element.selectOption({ index }, { timeout: this.#patience() }))
+    await this.with(element, () => this.#submits.input(() => element.selectOption({ index }, { timeout: this.#patience() })))
   }
 
   /** Fails at once when the time of the call is not enough for the text. */
@@ -175,15 +211,18 @@ export class Hand {
     return pauses
   }
 
-  /** Types into whatever has the focus. A line break is a new line and never sends a form. */
-  async typeText(text: string, pauses: number[]): Promise<void> {
+  /**
+   * Types into whatever has the focus in the page of the element. That can be another field by then, as
+   * with a code that has a field for each digit. A line break is a new line and never sends a form.
+   */
+  async typeText(element: ElementHandle, text: string, pauses: number[]): Promise<void> {
     let due = performance.now()
     for (const [n, character] of [...text].entries()) {
       await this.#pause(due - performance.now())
       const pause = pauses[n] ?? 0
       const started = performance.now()
       const key = character === '\n' ? 'Shift+Enter' : character === ' ' ? 'Space' : character
-      await this.pressKey(key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
+      await this.pressKeyIn(element, key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
       due = (pause < EXACT_PAUSE_MS ? due : started) + pause
     }
   }
@@ -198,14 +237,17 @@ export class Hand {
         }),
       )
     if (await focused()) return
-    await this.with(element, () => element.focus())
+    await this.with(element, () => this.#submits.input(() => element.focus()))
     if (!(await focused())) {
       throw new ApiError('bad_request', 'The element does not take the focus, so nothing was typed. Choose another one.')
     }
   }
 
-  /** Turns the wheel where the mouse is. */
-  async turnWheel(distance: number): Promise<void> {
+  /**
+   * Turns the wheel where the mouse is. Returns false when it can't without changing the value of the
+   * field with the focus.
+   */
+  async turnWheel(distance: number): Promise<boolean> {
     if (!this.#pointer.at) {
       const { width, height } = await this.#window()
       await this.#moveTo({
@@ -214,9 +256,31 @@ export class Hand {
       })
     }
     for (const turn of wheelSteps(distance, this.#random)) {
-      await this.#step(() => this.#page.mouse.wheel(0, turn))
+      // The page may still be moving from the turn before.
+      if (!(await this.#leaveField(2 * Math.abs(turn)))) return false
+      await this.#step(() => this.#submits.input(() => this.#page.mouse.wheel(0, turn)))
       await this.#pause(between(20, 70, this.#random) * this.#limits.pace)
     }
+    return true
+  }
+
+  /**
+   * Moves the mouse off a field whose value the wheel would change: a number or a date with the focus.
+   * Also when the page brings the field under the mouse. Returns false when there is no other place.
+   */
+  async #leaveField(reach: number): Promise<boolean> {
+    const field = await this.#submits.wheelField()
+    const { at } = this.#pointer
+    if (!field || !at) return true
+    const window = await this.#window()
+    for (const margin of [reach, 0]) {
+      if (!isOver(at, field, margin)) return true
+      const place = pointBeside(at, field, window, margin)
+      if (!place) continue
+      await this.#moveTo(place)
+      return true
+    }
+    return false
   }
 
   /** Scrolls until the element is in the window. */
@@ -242,6 +306,12 @@ export class Hand {
         throw isTimeoutError(error) ? notReady(one) : error
       }
     }
+  }
+
+  /** Fails when the element can't be changed now. Does not wait. */
+  async mustBe(element: ElementHandle, state: 'enabled' | 'editable'): Promise<void> {
+    const isIt = await this.with(element, () => (state === 'enabled' ? element.isEnabled() : element.isEditable()))
+    if (!isIt) throw notReady(state)
   }
 
   /** Does something with an element. Fails with `element_not_found` when the page has removed it. */
@@ -306,7 +376,7 @@ export class Hand {
   async #pressButton({ element, position }: ClickSpot): Promise<void> {
     const delay = between(40, 110, this.#random) * this.#limits.pace
     try {
-      await this.with(element, () => element.click({ position, delay, timeout: this.#patience() }))
+      await this.with(element, () => this.#submits.input(() => element.click({ position, delay, timeout: this.#patience() })))
     } catch (error) {
       if (!isTimeoutError(error)) throw error
       // The click is done and the next page is slow.
@@ -325,7 +395,7 @@ export class Hand {
     const from = at && at.x < window.width && at.y < window.height ? at : this.#edge(window)
     for (const point of mousePath(from, to, window, this.#random).slice(at === from ? 1 : 0)) {
       const due = performance.now() + between(8, 20, this.#random) * this.#limits.pace
-      await this.#step(() => this.#pointer.move(point))
+      await this.#step(() => this.#submits.input(() => this.#pointer.move(point)))
       await this.#pause(due - performance.now())
     }
   }
@@ -355,6 +425,13 @@ export function elementGone(): ApiError {
   return new ApiError(
     'element_not_found',
     'The page does not have this element, or no longer. Read the content again and use a ref from there.',
+  )
+}
+
+function pageChanged(): ApiError {
+  return new ApiError(
+    'page_changed',
+    'The page went away before the text was typed, so the rest of it was not typed. Read the content of the tab, then decide how to go on.',
   )
 }
 

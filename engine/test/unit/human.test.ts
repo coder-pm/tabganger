@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Point } from '../../src/human.ts'
-import { keyPauses, MAX_MOUSE_STEP, mousePath, seededRandom, wheelSteps } from '../../src/human.ts'
+import { isOver, keyPauses, MAX_MOUSE_STEP, mousePath, pointBeside, seededRandom, wheelSteps } from '../../src/human.ts'
 
 const WINDOW = { width: 1200, height: 800 }
 const sum = (numbers: number[]): number => numbers.reduce((total, one) => total + one, 0)
@@ -65,4 +65,16 @@ test('the turns of the wheel are uneven and add up', () => {
   }
   assert.ok(new Set(wheelSteps(900, seededRandom(3))).size > 3)
   assert.deepEqual(wheelSteps(0, seededRandom(3)), [])
+})
+
+test('a point beside a box is in the window and off the box', () => {
+  const at = { x: 300, y: 400 }
+  const box = { left: 200, top: 390, right: 400, bottom: 410 }
+  assert.deepEqual(pointBeside(at, box, WINDOW, 100), { x: 412, y: 400 })
+  assert.deepEqual(pointBeside(at, { ...box, right: 1_195 }, WINDOW, 100), { x: 188, y: 400 })
+  const wide = { ...box, left: 0, right: 1_200 }
+  assert.deepEqual(pointBeside(at, wide, WINDOW, 100), { x: 300, y: 522 })
+  assert.deepEqual(pointBeside(at, { ...wide, bottom: 790 }, WINDOW, 100), { x: 300, y: 278 })
+  assert.equal(pointBeside(at, { ...wide, top: 0, bottom: 800 }, WINDOW, 0), null)
+  assert.deepEqual([isOver(at, box), isOver({ x: 412, y: 400 }, box, 100), isOver({ x: 300, y: 480 }, box), isOver({ x: 300, y: 480 }, box, 100)], [true, false, false, true])
 })

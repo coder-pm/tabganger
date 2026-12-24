@@ -71,7 +71,7 @@ const field: Check = (value, path) => {
       ...(type === 'checkbox' || type === 'radio' ? { checked: flag } : {}),
       ...(type === 'file' ? { files: list(object({ name: text, size: number })) } : {}),
     },
-    { disabled: oneOf(true), ...(masked === true ? {} : { value: text }) },
+    { disabled: oneOf(true), ...(masked === true ? {} : { value: text, ...(type === 'select-multiple' ? { values: list(text) } : {}) }) },
   )(value, path)
 }
 

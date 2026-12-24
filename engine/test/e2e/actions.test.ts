@@ -251,7 +251,8 @@ test('a text is typed key by key at the pace of a person', async (t) => {
   const page = await acting.open('/form')
   const text = 'A person types this.'
   await acting.act([{ type: 'type', selector: '#name', text }])
-  const keys = await eventsOf(page, 'keydown')
+  // The Shift of a capital letter goes down together with the letter.
+  const keys = (await eventsOf(page, 'keydown')).filter(({ key }) => key !== 'Shift')
   assert.equal(keys.map(({ key }) => key).join(''), text)
   const gaps = keys.slice(1).map(({ timeStamp }, n) => timeStamp - (keys[n]?.timeStamp ?? 0))
   // The computer adds a little to a pause of 40 to 120 ms.

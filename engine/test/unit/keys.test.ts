@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseKey } from '../../src/keys.ts'
+import { needsShift, parseKey } from '../../src/keys.ts'
 
 const ALLOWED: Record<string, string[]> = {
   Enter: ['Enter', 'enter', 'ENTER', 'Return', 'NumpadEnter', 'numpadenter', '\r', '\n'],
@@ -64,4 +64,8 @@ test('every allowed key has one name for all its spellings', () => {
 
 test('every other key is refused', () => {
   for (const key of REFUSED) assert.equal(parseKey(key), null, JSON.stringify(key))
+})
+
+test('capital letters and the upper signs of a key need Shift', () => {
+  assert.equal([...'aA1!zZ-_=+[{;:/?`~é É'].filter(needsShift).join(''), 'A!Z_+{:?~')
 })
