@@ -7,10 +7,10 @@ import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { callPage } from './page-call.ts'
 import type { Field } from './secrets.ts'
-import { hideSecrets, isSecret, secretTexts, secretValues } from './secrets.ts'
-import type { PageElement, SnapshotNode } from './snapshot.ts'
+import { hideSecrets, isSecret, refsIn, secretTexts, secretValues } from './secrets.ts'
+import type { PageDetail, PageElement, SnapshotNode } from './snapshot.ts'
 import { Slices } from './slices.ts'
-import { elementsOf, leaveOutFrames, snapshotText } from './snapshot.ts'
+import { addDetails, elementsOf, leaveOutFrames, snapshotText } from './snapshot.ts'
 
 const TRIES = 3
 
@@ -42,18 +42,20 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
       return { title, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
     })()`
     const { title, text } = await step(() => askPage<{ title: string; text: string }>(page, facts))
-    const after = await step(() => fieldsOf(page, waits))
+    // The value of an element and the secrets that are taken out of it are from the same moment.
+    const { fields: after, details } = await step(() => readFrames(page, waits, refsIn(nodes)))
 
     // Between the two answers a frame can have got another page, whose secrets only one of them has.
     const isSeen = (frame: Frame): boolean => (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
     if (!isSeen(page.mainFrame())) throw new Error('the page did not say which fields it has')
-    const seen = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
+    const refs = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
+    const detailed = [{ ref: null, details: details.get(page.mainFrame()) ?? [] }, ...[...refs].map(([frame, ref]) => ({ ref, details: details.get(frame) ?? [] }))]
     // The fields of a frame that is left out are not in the snapshot. Their values can be elsewhere.
     const known = (found: Map<Frame, Field[]>): Field[] =>
       [...found].flatMap(([frame, fields]) => (isSeen(frame) ? fields : fields.map((field) => ({ ...field, rendered: false }))))
     const [first, last] = [known(before), known(after)]
     const slices = new Slices(step)
-    const shown = await hideSecrets(leaveOutFrames(nodes, seen), last, first, slices)
+    const shown = await hideSecrets(addDetails(leaveOutFrames(nodes, new Set(refs.values())), detailed), last, first, slices)
     const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInLines(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean
@@ -86,6 +88,17 @@ function fieldsOf(page: Page, waits: FrameWaits): Promise<Map<Frame, Field[]>> {
   return askFrames(page, waits, (frame) => callPage(frame, 'fields'))
 }
 
+/** What `fieldsOf` returns and more about the elements that the snapshot has under these refs. */
+async function readFrames(page: Page, waits: FrameWaits, refs: Set<string>): Promise<{ fields: Map<Frame, Field[]>; details: Map<Frame, PageDetail[]> }> {
+  const all = [...refs]
+  const [own, others] = [all.filter((ref) => !ref.startsWith('f')), all.filter((ref) => ref.startsWith('f'))]
+  const answers = await askFrames(page, waits, (frame) => callPage(frame, 'read', frame === page.mainFrame() ? own : others))
+  return {
+    fields: new Map([...answers].map(([frame, { fields }]) => [frame, fields])),
+    details: new Map([...answers].map(([frame, { details }]) => [frame, details])),
+  }
+}
+
 /**
  * The answers of the frames. One that goes away or takes too long has none. The main frame is waited for
  * and asked again when it changes at that moment.
@@ -109,13 +122,13 @@ async function askFrames<T>(page: Page, waits: FrameWaits, ask: (frame: Frame) =
 }
 
 /** The refs of the elements that these frames are in. */
-async function refsOf(frames: Frame[], waits: FrameWaits): Promise<Set<string>> {
-  const refs = new Set<string>()
+async function refsOf(frames: Frame[], waits: FrameWaits): Promise<Map<Frame, string>> {
+  const refs = new Map<Frame, string>()
   await Promise.all(
     frames.map(async (frame) => {
       const finding = frame.frameElement().then(async (element) => {
         const ref = await element.evaluate((node: { _ariaRef?: { ref: string } }) => node._ariaRef?.ref)
-        if (ref !== undefined) refs.add(ref)
+        if (ref !== undefined) refs.set(frame, ref)
         await element.dispose()
       })
       // Without its ref the frame is left out.

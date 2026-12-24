@@ -16,6 +16,7 @@ import { parseKey } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { callPage } from './page-call.ts'
+import type { Difference } from './page-tools.ts'
 import type { Pointer } from './pointer.ts'
 import { mayTestValue } from './selectors.ts'
 import type { Submits } from './submits.ts'
@@ -58,7 +59,7 @@ export type ActionResult<T> = {
   /** The action sent a form after the user allowed it. */
   submitted?: true
   /** The field does not hold what was typed. */
-  differs?: true
+  differs?: Difference
 } & Happened<T>
 
 /** The copies of uploaded files that go when the tab closes. */
@@ -191,8 +192,8 @@ declare const HTMLElement: { prototype: object }
 /** Inputs without a text to type. A date or a colour is picked in a window of the browser. */
 const NO_TEXT = ['button', 'checkbox', 'color', 'date', 'datetime-local', 'file', 'image', 'month', 'radio', 'range', 'reset', 'submit', 'time', 'week']
 
-/** What a field takes. `lines` is a text with line breaks. */
-export type FieldKind = 'text' | 'lines' | 'checkbox' | 'radio' | 'select' | null
+/** What a field takes. `lines` is a `textarea` and `editable` an editable element. Both take line breaks. */
+export type FieldKind = 'text' | 'lines' | 'editable' | 'checkbox' | 'radio' | 'select' | null
 
 export class Runner<T> {
   readonly hand: Hand
@@ -237,8 +238,8 @@ export class Runner<T> {
     })
   }
 
-  /** Returns true when a field does not hold what was typed. */
-  async run(action: Action): Promise<true | void> {
+  /** Returns how a field does not hold what was typed. */
+  async run(action: Action): Promise<Difference | void> {
     switch (action.type) {
       case 'click':
         return this.hand.click(await this.find(action))
@@ -269,11 +270,13 @@ export class Runner<T> {
       element.evaluate((node: PageNode) => {
         const name = Reflect.get(Element.prototype, 'localName', node) as string
         const isHtml = Reflect.get(Element.prototype, 'namespaceURI', node) === 'http://www.w3.org/1999/xhtml'
-        if (name === 'textarea' || (isHtml && Reflect.get(HTMLElement.prototype, 'isContentEditable', node))) return 'lines'
-        return name === 'input' ? (node.type ?? 'text') : name === 'select' ? 'select' : null
+        if (name === 'input') return node.type ?? 'text'
+        if (name === 'textarea') return 'lines'
+        if (name === 'select') return 'select'
+        return isHtml && Reflect.get(HTMLElement.prototype, 'isContentEditable', node) ? 'editable' : null
       }),
     )
-    if (kind === null || kind === 'lines' || kind === 'select' || kind === 'checkbox' || kind === 'radio') return kind
+    if (kind === null || kind === 'lines' || kind === 'editable' || kind === 'select' || kind === 'checkbox' || kind === 'radio') return kind
     return NO_TEXT.includes(kind) ? null : 'text'
   }
 
@@ -281,23 +284,22 @@ export class Runner<T> {
     return this.hand.with(element, () => element.evaluate((node: PageNode) => node.checked === true))
   }
 
-  /** Returns true when the field does not hold the text after that. */
-  async type({ text, clear = true }: Pick<Of<'type'>, 'text' | 'clear'>, element: ElementHandle): Promise<true | void> {
+  /** Returns how the field does not hold the text after that. */
+  async type({ text, clear = true }: Pick<Of<'type'>, 'text' | 'clear'>, element: ElementHandle): Promise<Difference | void> {
     const kind = await this.kindOf(element)
-    if (kind !== 'text' && kind !== 'lines') {
+    if (kind !== 'text' && kind !== 'lines' && kind !== 'editable') {
       throw new ApiError('bad_request', 'The element does not take text. Choose a text box, or use click and press for this one.')
     }
     const lines = text.replace(/\r\n?/g, '\n')
-    if (kind !== 'lines' && lines.includes('\n')) throw hasLineBreak()
+    if (kind === 'text' && lines.includes('\n')) throw hasLineBreak()
     await this.checkNumber(element, lines, clear)
     const pauses = this.hand.planText(lines)
     await this.hand.ready(element, 'editable')
     await this.hand.click(element)
     await this.hand.focus(element)
-    // Stays in the page, because it can be a secret.
-    const before = this.#tools.keep(
-      await this.hand.with(element, () => element.evaluateHandle((node: PageNode, clear) => (clear || Reflect.get(Element.prototype, 'localName', node) === 'form' ? '' : node.value), clear)),
-    )
+    const frame = await this.hand.with(element, () => element.ownerFrame())
+    if (!frame) throw elementGone()
+    await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear))
     if (!clear) await this.hand.pressKeyIn(element, 'TextEnd')
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
@@ -306,16 +308,7 @@ export class Runner<T> {
     await this.hand.typeText(element, lines, pauses)
     // The last character may have led to another page.
     if (this.#tools.happenings.leaving) return
-    const holdsText = await this.#step(() =>
-      element
-        .evaluate(
-          (node: PageNode, [before, text]) =>
-            Reflect.get(Element.prototype, 'localName', node) === 'form' || node.value === undefined || node.value === String(before) + text,
-          [before, lines] as const,
-        )
-        .catch(() => true),
-    )
-    if (!holdsText) return true
+    return (await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))) ?? undefined
   }
 
   /** Fails when an input for a number can't hold the text. It would show it and send nothing. */

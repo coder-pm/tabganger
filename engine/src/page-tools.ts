@@ -1,6 +1,8 @@
 import type { Field } from './secrets.ts'
 import { MAX_SECRETS } from './hide.ts'
 import { SECRET_RULE, VALUE_ROLES } from './secrets.ts'
+import type { PageDetail } from './snapshot.ts'
+import { INTERACTIVE_ROLES } from './snapshot.ts'
 
 /** One field as the page has it. Texts are cut a little after what is shown of them. */
 export interface FieldFacts {
@@ -74,11 +76,16 @@ export interface WheelField {
   bottom: number
 }
 
+/** How a field does not hold what was typed. `spacing`: only line breaks or spaces differ, which only an editable element can say. */
+export type Difference = 'text' | 'spacing'
+
 /** The functions that `PAGE_TOOLS` puts into a frame. */
 export interface PageTools {
   address(): string
   /** Every element that can show a value, also in open shadow roots. Remembers the password fields. */
   fields(): Field[]
+  /** The same with what the snapshot does not say about the elements that it has under these refs, and about editable ones that it left out. */
+  read(refs: string[]): { fields: Field[]; details: PageDetail[] }
   /** Remembers the password fields that are there now. */
   remember(): void
   /** Whether an upload can go into this element, which must still be in this document. */
@@ -92,6 +99,10 @@ export interface PageTools {
   fileIn(node: unknown): WatchedFile
   /** Whether the element or the editable element around it has the focus. */
   hasFocus(node: unknown): boolean
+  /** Remembers what is in the field. With `clear` that is nothing, because it is about to be emptied. */
+  beforeTyping(node: unknown, clear: boolean): void
+  /** Whether the field now holds that and the text. Null when it does or when the page is another one. */
+  afterTyping(text: string): Difference | null
   at(x: number, y: number): Found
   focused(key: string): Found
   inner(): unknown
@@ -144,6 +155,8 @@ export const TOOLS_KEY = 'tabganger'
 const SENT_TEXT = 20_000
 const SENT_VALUES = 10_000
 const SHOWN_FIELDS = 500
+/** How many dates go out for one element. Those of its children without a ref are among them. */
+const SENT_DATES = 5
 /** The inputs whose value the wheel changes when they have the focus. */
 const WHEEL_TYPES = ['number', 'range', 'date', 'datetime-local', 'month', 'time', 'week']
 
@@ -275,20 +288,89 @@ export const PAGE_TOOLS = String.raw`(() => {
   const remember = () => {
     for (const tree of allTrees()) for (const input of all(tree, 'input')) wasPassword(input)
   }
-  const isEditableRoot = (node) => isHtml(node) && isEditable(node) && !(isHtml(parentOf(node)) && isEditable(parentOf(node)))
+  const isEditableHtml = (node) => isHtml(node) && isEditable(node)
+  const isEditableRoot = (node) => isEditableHtml(node) && !isEditableHtml(above(node))
   const textsIn = (node) => {
     const walker = Document.prototype.createTreeWalker.call(document, node, NodeFilter.SHOW_TEXT)
     const texts = []
     while (walker.nextNode()) texts.push(walker.currentNode.data)
     return texts
   }
+  /** What the browser draws in the node: also in its open shadow root and in what a slot takes. */
+  const drawnIn = (node) => {
+    if (!isElement(node)) return [...childrenOf(node)]
+    const taken = isA(node, 'slot') ? node.assignedNodes() : []
+    return taken.length > 0 ? taken : [...childrenOf(shadowOf(node) ?? node)]
+  }
+  const HIDDEN_CHARACTERS = /[\u200b\u2060\ufeff]/g
+  const plainText = (text) => text.replace(/\u00a0/g, ' ').replace(HIDDEN_CHARACTERS, '')
+  /**
+   * The text of an editable element: one line for each block and one break for each br. A br at the end of
+   * a block only keeps its last line open. Also returns the parts that stand there in place of a text.
+   */
+  const readEditor = (editor) => {
+    const lines = []
+    const placeholders = []
+    /** The line that is not at its end yet. The browser draws no space at the end of one unless the style keeps it. */
+    let line = null
+    let endsInSpace = false
+    const endLine = () => {
+      lines.push(endsInSpace ? line.slice(0, -1) : (line ?? ''))
+      line = null
+      endsInSpace = false
+    }
+    const endBlock = () => line !== null && endLine()
+    const add = (text, keepsSpaces) => {
+      let drawn = keepsSpaces ? text : text.replace(/[ \t\n\r\f]+/g, ' ')
+      if (!keepsSpaces && (!line || endsInSpace)) drawn = drawn.replace(/^ /, '')
+      if (drawn === '') return
+      line = (line ?? '') + drawn
+      endsInSpace = !keepsSpaces && drawn.endsWith(' ')
+    }
+    const addText = (text, { visibility, whiteSpaceCollapse }) => {
+      if (visibility !== 'visible') return
+      const keepsSpaces = ['preserve', 'break-spaces'].includes(whiteSpaceCollapse)
+      const parts = keepsSpaces || whiteSpaceCollapse === 'preserve-breaks' ? text.split('\n') : [text]
+      parts.forEach((part, n) => {
+        if (n > 0) endLine()
+        add(part, keepsSpaces)
+      })
+    }
+    const visit = (node) => {
+      if (!isHtml(node) || isA(node, 'input', 'textarea', 'select')) return
+      const style = getComputedStyle(node)
+      const isContents = style.display === 'contents'
+      if (!isContents && !isVisible(node)) return
+      const isFixed = node !== editor && attribute(node, 'contenteditable').toLowerCase() === 'false'
+      if (isFixed && (style.userSelect === 'none' || style.pointerEvents === 'none')) {
+        placeholders.push(node)
+        return
+      }
+      if (isA(node, 'br')) return endLine()
+      const isBlock = !isContents && !/^(inline|ruby)/.test(style.display)
+      if (isBlock) endBlock()
+      const before = lines.length
+      for (const child of drawnIn(node)) {
+        if (nodeTypeOf(child) === 3) addText(child.data, style)
+        else visit(child)
+      }
+      if (!isBlock) return
+      endBlock()
+      if (lines.length === before && node !== editor && boxOf(node).height > 0) endLine()
+    }
+    visit(editor)
+    endBlock()
+    return { text: plainText(lines.join('\n')), placeholders }
+  }
   /** The names by which a field is known as a secret one, for the content and for a question alike. */
   const namesOf = (node) => {
     const name = attribute(node, 'name')
     return isA(node, 'input', 'textarea', 'select') ? name : name + ' ' + attribute(node, 'aria-label')
   }
+  /** Null when the element is not the outermost one that is editable. */
+  const editorIn = (node) => (!isA(node, 'input', 'textarea', 'select') && isEditableRoot(node) ? readEditor(node) : null)
   /** Null for an element that shows no value. */
-  const fieldOf = (node) => {
+  const fieldOf = (node, editor = editorIn(node)) => {
     // The browser library keeps the ref of an element on the element, in this world. If that ever
     // changes, no field has a ref and no value is shown.
     const { ref = null, role } = node._ariaRef ?? {}
@@ -306,9 +388,164 @@ export const PAGE_TOOLS = String.raw`(() => {
       const value = [...node.selectedOptions].map((option) => option.label).join(' ')
       return { ...about(), type: node.type, value, parts: [...node.options].map((option) => option.label) }
     }
-    if (!isEditableRoot(node) && !${JSON.stringify(VALUE_ROLES)}.includes(role)) return null
-    return { ...about(), type: '', value: isHtml(node) ? innerTextOf(node) : '', parts: textsIn(node) }
+    if (!editor && !${JSON.stringify(VALUE_ROLES)}.includes(role)) return null
+    const inner = isHtml(node) ? innerTextOf(node) : ''
+    return { ...about(), type: '', value: editor ? editor.text : inner, parts: editor ? [inner, ...textsIn(node)] : textsIn(node) }
   }
+
+  // What the snapshot does not say. All of it is read in one go.
+
+  const start = (text, limit) => text.slice(0, limit)
+  const firstOf = (node, names) => names.map((name) => attribute(node, name)).find((text) => text.trim() !== '')
+  const placeholderOn = (node) => firstOf(node, ['placeholder', 'aria-placeholder', 'data-placeholder'])
+  const placeholderOf = (node, editor) => {
+    const own = placeholderOn(node)
+    if (own !== undefined || !editor) return own
+    const block = drawnIn(node).find((child) => isHtml(child) && !/^(inline|none|contents)/.test(getComputedStyle(child).display))
+    return (block && placeholderOn(block)) ?? editor.placeholders.map((part) => readEditor(part).text).find((text) => text.trim() !== '')
+  }
+  /** These say how an icon is drawn and not which one it is. */
+  const ICON_STYLE = /^(icons?|fa-(solid|regular|light|thin|brands|duotone|sharp|fw|lg|xs|sm|[0-9]*x[ls]?))$/i
+  const iconOf = (node) => {
+    for (const use of all(node, 'use')) {
+      const [, name] = (attribute(use, 'href') || attribute(use, 'xlink:href')).split('#')
+      if (name) return name
+    }
+    const names = [node, ...all(node, 'i, span, svg')].flatMap((one) => attribute(one, 'class').split(/\s+/)).filter((name) => /icon|^(fa|bi|mdi)-/i.test(name))
+    return names.find((name) => !ICON_STYLE.test(name)) ?? names[0]
+  }
+  const hintOf = (node, editor) => {
+    const found = [
+      ['testid', firstOf(node, ['data-testid', 'data-test-id', 'data-test', 'data-qa'])],
+      ['name', firstOf(node, ['name'])],
+      ['id', firstOf(node, ['id'])],
+    ].find(([, text]) => text !== undefined)
+    // The icons in an editable element are a part of its text.
+    const [from, text] = found ?? ['icon', editor ? undefined : iconOf(node)]
+    return text === undefined ? undefined : { text: start(text, ${SENT_TEXT}), from }
+  }
+  /** Whether the library has given the element a ref in its last snapshot. It does not take one away again. */
+  const hasLiveRef = (node) => {
+    if (!node._ariaRef) return false
+    const { display, visibility, pointerEvents } = getComputedStyle(node)
+    const { width, height } = boxOf(node)
+    if (width === 0 || height === 0 || visibility !== 'visible' || pointerEvents === 'none') return false
+    const [first, ...others] = childrenOf(node)
+    return node._ariaRef.role !== 'generic' || display !== 'inline' || !first || nodeTypeOf(first) !== 3 || others.length > 0
+  }
+  /** Where the editable elements belong that the snapshot left out, in the order of the page. */
+  const placesOf = (nodes, known) => {
+    const places = new Map()
+    const visit = (node, around) => {
+      for (const child of drawnIn(node)) {
+        if (nodeTypeOf(child) === 3 && child.data.trim() !== '') around.hasText = true
+        if (!isElement(child) || isA(child, 'script', 'style', 'template')) continue
+        const ref = child._ariaRef?.ref
+        if (!nodes.has(child) && !known.has(ref)) {
+          visit(child, around)
+          continue
+        }
+        const inside = []
+        if (nodes.has(child)) places.set(child, { parent: around.ref, after: around.after, hasTextBefore: around.hasText, inside })
+        around.inside.push(ref)
+        visit(child, { ref, after: null, hasText: false, inside })
+        around.after = ref
+        around.hasText = false
+      }
+    }
+    visit(document, { ref: null, after: null, hasText: false, inside: [] })
+    return places
+  }
+  /** Gives each date to its element, or to the nearest one around it that the snapshot has. */
+  const datesIn = (trees, known) => {
+    const dates = new Map()
+    const add = (node, from, text) => {
+      if (!isHtml(node) || isEditable(node) || boxesOf(node).length === 0) return
+      for (let one = node; one; one = above(one)) {
+        const ref = one._ariaRef?.ref
+        if (!known.has(ref)) continue
+        const own = dates.get(ref) ?? []
+        if (own.length < ${SENT_DATES}) dates.set(ref, [...own, { from, text: start(text, ${SENT_TEXT}) }])
+        return
+      }
+    }
+    // Most titles are no dates. One with a year in it may be.
+    const addTitle = (node, title) => title.length <= 200 && /\d{4}/.test(title) && add(node, 'title', title)
+    const dated = trees.flatMap((tree) => [...all(tree, 'time[datetime], [title], [data-time], [data-timestamp], [data-ts]')])
+    for (const node of dated) {
+      if (isA(node, 'time') && attribute(node, 'datetime').trim() !== '') add(node, 'datetime', attribute(node, 'datetime'))
+      for (const name of ['data-time', 'data-timestamp', 'data-ts']) {
+        const number = attribute(node, name).trim()
+        if (/^\d+(\.\d+)?$/.test(number)) add(node, 'number', number)
+      }
+      addTitle(node, attribute(node, 'title'))
+    }
+    for (const node of dated) for (const child of drawnIn(node)) addTitle(child, attribute(node, 'title'))
+    return dates
+  }
+  /** Null when there is nothing to say. */
+  const detailOf = (node, editor) => {
+    const { role, name } = node._ariaRef
+    const isField = isA(node, 'input', 'textarea', 'select')
+    const detail = {}
+    if (isField || editor || ${JSON.stringify(VALUE_ROLES)}.includes(role)) {
+      const placeholder = placeholderOf(node, editor)
+      if (placeholder !== undefined) detail.placeholder = start(placeholder, ${SENT_TEXT})
+      if ((isField && node.required) || attribute(node, 'aria-required').toLowerCase() === 'true') detail.required = true
+    }
+    if (isA(node, 'input', 'textarea') && attribute(node, 'maxlength') !== '' && node.maxLength >= 0) detail.maxLength = node.maxLength
+    if (editor || isA(node, 'textarea')) detail.multiline = true
+    const hint = name === '' && (editor || ${JSON.stringify(INTERACTIVE_ROLES)}.includes(role)) ? hintOf(node, editor) : undefined
+    if (hint) detail.hint = hint
+    return Object.keys(detail).length > 0 ? detail : null
+  }
+  const read = (refs) => {
+    remember()
+    const known = new Set(refs)
+    const trees = allTrees()
+    const fields = []
+    const found = []
+    const leftOut = new Set()
+    for (const tree of trees) {
+      for (const node of all(tree, '*')) {
+        const editor = editorIn(node)
+        const field = fieldOf(node, editor)
+        if (field) fields.push(field)
+        // The body of a frame that is an editor stays the page that it is.
+        const isEditor = editor !== null && !isA(node, 'body', 'html')
+        const isKnown = known.has(node._ariaRef?.ref)
+        if (!isKnown && !(isEditor && hasLiveRef(node))) continue
+        const detail = detailOf(node, isEditor ? editor : null)
+        if (!isKnown) leftOut.add(node)
+        if (detail) found.push({ node, detail, value: isEditor ? editor.text : null })
+      }
+    }
+    const places = leftOut.size > 0 ? placesOf(leftOut, known) : new Map()
+    for (const node of leftOut) known.add(node._ariaRef.ref)
+    const details = new Map()
+    const put = ({ node, detail, value }) => {
+      const { ref, role, name } = node._ariaRef
+      const place = places.get(node)
+      details.set(ref, { ref, ...detail, ...(value === null ? {} : { editor: { role, name, value, ...(place ? { place } : {}) } }) })
+    }
+    // Those with a place first and in the order of the page, because one can be in or after another one.
+    const byNode = new Map(found.map((one) => [one.node, one]))
+    for (const node of places.keys()) put(byNode.get(node))
+    for (const one of found) if (!leftOut.has(one.node)) put(one)
+    for (const [ref, dates] of datesIn(trees, known)) details.set(ref, { ref, ...details.get(ref), dates })
+    return { fields, details: [...details.values()] }
+  }
+
+  // Typing
+
+  /** The field that is typed into and what was in it. That stays here, because it can be a secret. */
+  let typed = null
+  const outermostEditable = (node) => {
+    let found = node
+    for (let one = node; isEditableHtml(one); one = above(one)) found = one
+    return found
+  }
+  const typedIn = (field) => (isA(field, 'input', 'textarea') ? field.value : readEditor(field).text)
 
   // What is sent
 
@@ -603,8 +840,9 @@ export const PAGE_TOOLS = String.raw`(() => {
     address: () => location.href,
     fields() {
       remember()
-      return allTrees().flatMap((tree) => [...all(tree, '*')].map(fieldOf).filter(Boolean))
+      return allTrees().flatMap((tree) => [...all(tree, '*')].map((node) => fieldOf(node)).filter(Boolean))
     },
+    read,
     remember,
     takesFile: (node) => isHere(node) && isA(node, 'input') && node.type === 'file' && !node.matches(':disabled') && !node.webkitdirectory,
     watchFile(node) {
@@ -621,6 +859,20 @@ export const PAGE_TOOLS = String.raw`(() => {
       const active = root === document ? activeOf(document) : root.activeElement
       if (!active || active === node) return active === node
       return isHtml(node) && isEditable(node) && isHtml(active) && isEditable(active) && contains(active, node)
+    },
+    beforeTyping(node, clear) {
+      const field = isA(node, 'input', 'textarea') ? node : outermostEditable(node)
+      typed = { field, before: clear ? '' : typedIn(field) }
+    },
+    afterTyping(text) {
+      if (!typed) return null
+      const { field, before } = typed
+      typed = null
+      const now = typedIn(field)
+      if (isA(field, 'input', 'textarea')) return now === before + text ? null : 'text'
+      const wanted = before + plainText(text)
+      if (now === wanted) return null
+      return oneLine(now) === oneLine(wanted) ? 'spacing' : 'text'
     },
     at(x, y) {
       let node = Document.prototype.elementFromPoint.call(document, x, y)
@@ -698,7 +950,6 @@ export const PAGE_TOOLS = String.raw`(() => {
       nodes.forEach(wasPassword)
       const facts = describeAll(found)
       current = { id: ++questions, one: found, shown: everything(found, facts), ...Promise.withResolvers(), went: false, changed: false }
-      const start = (text, limit) => text.slice(0, limit)
       const secrets = new Set()
       for (const [n, field] of facts.fields.entries()) {
         if (secrets.size > ${MAX_SECRETS}) break

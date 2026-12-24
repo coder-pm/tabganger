@@ -28,8 +28,9 @@ test('the content has address, title, text, snapshot and elements', async (t) =>
   assert.deepEqual([content.url, content.title, content.truncated], [`${acting.site.url}/form`, 'Form', false])
   assert.match(content.text, /^Form\n[^]*A link/)
   assert.ok(!content.text.includes('Ada'))
-  // The format is the one of Patchright. Nothing is hidden on this page.
-  assert.equal(content.snapshot, await page.ariaSnapshot({ mode: 'ai' }))
+  // The format is the one of Patchright with one more mark. Nothing is hidden on this page.
+  assert.match(content.snapshot, /textbox "Editable" \[editable\]/)
+  assert.equal(content.snapshot.replace(' [editable]', ''), await page.ariaSnapshot({ mode: 'ai' }))
   const element = (role: string, name: string): unknown => {
     const { ref = '', ...rest } = content.elements.find((one) => one.role === role && one.name === name) ?? {}
     assert.match(ref, /^e\d+$/, `${role} ${name}`)
@@ -41,7 +42,7 @@ test('the content has address, title, text, snapshot and elements', async (t) =>
   assert.deepEqual(element('combobox', 'Size'), { role: 'combobox', name: 'Size', value: 'Medium' })
   assert.deepEqual(element('slider', 'Volume'), { role: 'slider', name: 'Volume', value: '5' })
   assert.deepEqual(element('button', 'Disabled'), { role: 'button', name: 'Disabled', disabled: true })
-  assert.deepEqual(element('link', 'A link'), { role: 'link', name: 'A link' })
+  assert.deepEqual(element('link', 'A link'), { role: 'link', name: 'A link', url: '#linked' })
 })
 
 test('the values of secret fields are in no part of the content', async (t) => {

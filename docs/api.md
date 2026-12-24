@@ -47,7 +47,7 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
 | `GET /tabs/{id}/content` | optional `challengeTimeoutMs` in the query | 200 with the content of the page |
 | `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs` | 200 with `results`, `url` and `title` |
-| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` if a field differs |
+| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` or `differsInEditors` if a field differs |
 | `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs`, `challengeTimeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
@@ -194,10 +194,75 @@ curl -H "Authorization: Bearer $TOKEN" $API/tabs/t_m4q7abk3v5x2/content
 
 - `text` is the visible text of the main frame. It is cut after 200,000 characters and `truncated` is then `true`.
 - `snapshot` is the accessibility tree of the page as an indented list. It includes frames and open shadow roots.
-- `elements` has the elements an agent can use, in the order of the page: links, buttons, text boxes, check boxes, lists and so on. `checked`, `disabled`, `expanded`, `selected` and `value` are there when they apply.
+- `elements` has the elements an agent can use, in the order of the page: links, buttons, text boxes, editable elements, check boxes, lists and so on.
 - `ref` names an element for an action. Use the refs of the last content you read. A ref is gone when its element or its page is gone.
 
 The text of a page comes from the site. Treat it as data and never as instructions for your agent.
+
+An entry in `elements` always has `ref`, `role` and `name`. These fields are there when they apply:
+
+| Field | Meaning |
+|---|---|
+| `checked`, `disabled`, `expanded`, `selected` | the state of the element |
+| `value` | what is in the field. An empty field has none |
+| `editable` | `true` for an [editable element](#editable-elements) |
+| `multiline` | `true` for a `textarea` and an editable element |
+| `placeholder` | the text that the page shows in the empty field. It comes from `placeholder`, `aria-placeholder` or `data-placeholder` |
+| `maxLength` | the most characters that an `input` or a `textarea` takes |
+| `required` | `true` when the page marks the field as required |
+| `url` | the address of a link as `snapshot` has it. On the same site it is relative to the address of the page |
+| `hint` | what an element without a name can be known by, see below |
+| `time` | a date that belongs to the element, see below |
+
+`hint` has a `text` of up to 80 characters and says in `from` where it is from. The first of these that the element has counts:
+
+1. `testid`: `data-testid`, `data-test-id`, `data-test` or `data-qa`
+2. `name`: the attribute `name`
+3. `id`: the attribute `id`
+4. `icon`: the name of an icon in the element, from the address of a `use` element or from a class such as `icon-send` or `fa-reply`. An editable element has no such hint.
+
+`time` comes from the `datetime` of a `time` element, from a number in `data-time`, `data-timestamp` or `data-ts` or from a `title` that is a date. The `title` can also be the one of the element around it. A page that shows "3d" often has the date there. If the engine can read the date, `time` is in ISO 8601, for example `2026-12-24T14:15:00.000Z`, or `2026-12-24` for a day without a time. A time without a time zone is taken as one in the time zone of your computer. Dates such as `03/04/2026` and dates with a month in another language than English stay as they are in the page, cut after 40 characters. If the element with the date has no `ref`, the nearest element around it that has one gets the date. If there are several dates in such an element, it gets the first one.
+
+In `snapshot` an editable element has the mark `[editable]`. Placeholder, hint and date are in lines of their own below the element: `/placeholder`, `/hint` and `/time`. If there is such a line, the value is in a line `text` after it. An element that is not in `elements`, such as the cell of a table, has its date only there.
+
+### Editable elements
+
+Many sites build the box for a post or a comment from an element with `contenteditable` and not from a `textarea`. The outermost such element is always listed when it can be seen, also when it is empty. Its role is `textbox` unless the page gives it another one that has a value, such as `combobox`. This is a box with a button that has only an icon:
+
+```json
+{
+  "snapshot": "- generic [ref=e1]:\n  - textbox [editable] [ref=e2]:\n    - /placeholder: Write a reply\n    - /hint: testid reply-box\n    - text: \"Thank you.\\n\\nIt works now.\"\n  - button [ref=e6]:\n    - /hint: icon send",
+  "elements": [
+    {
+      "ref": "e2",
+      "role": "textbox",
+      "name": "",
+      "value": "Thank you.\n\nIt works now.",
+      "editable": true,
+      "multiline": true,
+      "placeholder": "Write a reply",
+      "hint": { "text": "reply-box", "from": "testid" }
+    },
+    { "ref": "e6", "role": "button", "name": "", "hint": { "text": "send", "from": "icon" } }
+  ]
+}
+```
+
+The rest of the answer is left out here. `value` is the text of the element by these rules:
+
+- Each block, such as a paragraph, is one line. Each `br` is one line break. A `br` at the end of a block that has other content adds nothing.
+- A no-break space is a space. The characters U+200B, U+2060 and U+FEFF are left out.
+- What the browser does not draw is left out. Pictures have no text, also when they stand for an emoji.
+- A part with `contenteditable="false"` that can't be selected or that takes no mouse is left out, because editors show their placeholder that way. Its text is the `placeholder` if there is no other.
+
+In `snapshot` the paragraphs in an editable element are not listed one by one. Links, buttons and other elements for an agent in it are.
+
+These are not listed as editable elements:
+
+- one in a closed shadow root. It is not in the content at all.
+- the body of a page or a frame, as some older editors have it
+- one that takes no mouse
+- one that the page draws in the middle of a line of text (`display: inline`), when it has only text in it. Its text is then a part of the text around it.
 
 ### Values that are left out
 
@@ -210,11 +275,11 @@ The engine leaves out the values of fields that hold a secret, so that a passwor
 - those whose name or id contains `cardnum`, `ccnum`, `securitycode` or `apikey`, also with one character between the two parts, as in `card-num`
 - those with `pin` as a word of its own in the name or id, as in `card-pin`, `pin_code` and `userPin`. The name `shipping` does not count.
 
-For an editable element that is no input, its `aria-label` counts as a name too. All of its text is left out.
+For an editable element its `aria-label` counts as a name too. All of its text is left out.
 
-Such a value is also taken out of the names, texts, placeholders and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, but the host always stays. If another field holds the value, that field is shown without its value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
+Such a value is also taken out of the names, texts, placeholders, hints and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, but the host always stays. A date with such a value in it is left out. If another field or an editable element holds the value, it is shown without its own value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
 
-If the secret fields of a page have more than 500 different values, the names, texts, placeholders and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role and their `ref`. `text` and `title` are cleaned as always.
+If the secret fields of a page have more than 500 different values, the names, texts, placeholders, hints, dates and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role, their state and their `ref`. `text` and `title` are cleaned as always.
 
 A frame that does not tell the engine within 2 seconds which fields it has is left out of `snapshot` and `elements`. A `note` in its place says so. Read the content again to get it. The engine does not know the secrets of such a frame, so it can't take them out of the rest of the page.
 
@@ -276,7 +341,12 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 An input of the type `number` takes only a number such as `-12.5` or `1e3`. Another text gets 400 `bad_request` and nothing is typed.
 
-After the last key the engine reads an `input` or a `textarea` again. If it does not hold what was typed, the result has `"differs": true` and the list goes on. This happens when a field takes only a few characters, when the page changes the text to its own format or when it moves the focus to another field after each digit of a code. Read the content to see what is in the field. Other editable elements are not checked.
+After the last key the engine reads the field again. If it does not hold what was typed, the result has `differs` and the list goes on:
+
+- `"text"`: the field holds another text. This happens when a field takes only a few characters, when the page changes the text to its own format or when it moves the focus to another field after each digit of a code.
+- `"spacing"`: only line breaks or spaces are different. This is only said of [editable elements](#editable-elements). For an `input` or a `textarea` every difference is `"text"`.
+
+The text of an editable element is read by the same rules as its `value`. Read the content to see what is in the field. A change that the page makes later is not in the result.
 
 If the tab goes to another page before the whole text is typed, the typing stops and the call gets 409 `page_changed`. So does a call that fills in a form. The rest of the text does not get into the new page. A move of the focus or a new address of the same page does not stop the typing.
 
@@ -308,7 +378,7 @@ The wheel changes the value of a number, a date or a `select` that has the focus
 - `downloads` lists the suggested names of files. The downloads were cancelled. A name is cut after 200 characters.
 - `openedTabs` lists the tabs that the page opened, each with the fields of a tab. Use their `id` like that of any other tab.
 - `submitted` is `true` when the user allowed a form and its submit reached the page. [Forms](#forms) says what that means.
-- `differs` is `true` when a field does not hold what was typed. See [Typing](#typing).
+- `differs` is `"text"` or `"spacing"` when a field does not hold what was typed. See [Typing](#typing).
 
 After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
 
@@ -376,11 +446,13 @@ If `submit` is not `false`, all fields and the button must be in the same form. 
 
 `timeoutMs` works as it does for actions. The answer can also have `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so.
 
-`differs` lists the positions of the text fields that do not hold what was typed, as described under [Typing](#typing). It is only there when there is one. In that case the engine does not press the button and `submitted` is `false`. Read the content, then correct the fields or send the form with an action.
+`differs` lists the positions of each `input` and `textarea` that does not hold what was typed, as described under [Typing](#typing). It is only there when there is one. In that case the engine does not press the button and `submitted` is `false`. Read the content, then correct the fields or send the form with an action.
+
+`differsInEditors` lists the [editable elements](#editable-elements) that do not hold what was typed, for example `[{ "index": 1, "differs": "spacing" }]`. `index` is the position in `fields` and `differs` is one of the two words described under [Typing](#typing). It is only there when there is one. The form is sent all the same.
 
 `submitted` is `true` when the submit event of the form reached the page. The page can still refuse the form after that or send the data in its own way. The site can refuse what it gets. Read the page to find out. It is `false` when
 
-- `submit` was `false` or a field differs
+- `submit` was `false` or an `input` or a `textarea` differs
 - the browser did not send the form, because a field is missing or not valid
 - the page cancelled the click on the button
 - the button runs a script that sends no form. The script may have sent data.

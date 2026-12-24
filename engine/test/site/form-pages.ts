@@ -45,9 +45,35 @@ const FORM = `<h1>Form</h1>
     by('open').addEventListener('click', () => { open('/slow?ms=300') })
   </script>`
 
+const BOX = 'style="min-height:20px;border:1px solid"'
+
+/** Places to write in, as sites build them. */
+const EDITORS = `<h1>Editors</h1>
+  <div id="paragraphs" contenteditable role="textbox" aria-label="Paragraphs" ${BOX}><p>One&nbsp;two</p><p><br></p><p>three<br></p></div>
+  <p>Before</p>
+  <div id="empty" contenteditable data-testid="empty-editor" ${BOX}></div>
+  <p>Between</p>
+  <div id="plain" contenteditable ${BOX}>Some <b>bold</b> text<br>and more</div>
+  <div id="host"></div>
+  <div id="slate" contenteditable role="textbox" aria-label="Slate" ${BOX}><div><span contenteditable="false" style="user-select:none;pointer-events:none">Write a reply</span><span>&#xfeff;<br></span></div></div>
+  <div id="tiptap" contenteditable ${BOX}><p data-placeholder="Write something"><br></p></div>
+  <button id="icon" data-testid="post-button"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button>
+  <p><label for="area">Area</label> <textarea id="area" maxlength="300" required placeholder="At most 300"></textarea></p>
+  <script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+    '<div id="inside" contenteditable role="textbox" aria-label="Inside" style="min-height:20px;border:1px solid">In the shadow</div><div role="button" tabindex="0">Post</div>'</script>`
+
+const THREADS = `<h1>Threads</h1><table>
+  <tr><td><a href="/threads/1?page=2#last">First</a></td><td><time datetime="2026-12-24T15:15:00+01:00">now</time></td></tr>
+  <tr><td><a href="/threads/2">Second</a></td><td title="Dec 21, 2026 3:15 PM UTC"><span>3d</span></td></tr>
+  <tr><td><a href="/threads/3">Third</a></td><td><span data-time="1700000000">old</span></td></tr>
+  <tr title="Page 2026"><td><a href="/threads/4" title="24 grudnia 2026 15:15">Fourth</a></td><td>none</td></tr>
+</table>`
+
 /** The bodies of the pages for reading and acting, by their paths. */
 export const FORM_PAGES: Record<string, { title: string; body: string }> = {
   '/form': { title: 'Form', body: FORM + RECORDER },
+  '/editors': { title: 'Editors', body: EDITORS },
+  '/threads': { title: 'Threads', body: THREADS },
   '/secrets': {
     title: 'Secrets',
     body: `${SECRET_FIELDS}

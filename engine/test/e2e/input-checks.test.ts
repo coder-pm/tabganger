@@ -135,7 +135,7 @@ test('typing goes on when the focus moves or only the address changes', async (t
     </script>`),
   )
   const { results } = await acting.act([type('#a', '123456')])
-  assert.deepEqual(results, [{ type: 'type', differs: true }])
+  assert.deepEqual(results, [{ type: 'type', differs: 'text' }])
   assert.deepEqual([await valueOf(page, 'a'), await valueOf(page, 'b'), await valueOf(page, 'c')], ['1', '2', '3456'])
 })
 
@@ -154,7 +154,7 @@ test('a field that does not hold what was typed is reported', async (t) => {
     click('#plain'),
   ])
   const same = { type: 'type' }
-  assert.deepEqual(results, [{ type: 'type', differs: true }, { type: 'type', differs: true }, same, same, same, same, same, { type: 'click' }])
+  assert.deepEqual(results, [{ type: 'type', differs: 'text' }, { type: 'type', differs: 'text' }, same, same, same, same, same, { type: 'click' }])
   assert.equal(await valueOf(page, 'plain'), 'one two')
   for (const text of ['abc', '12abc', '1,5', '1.', '-', ' 1']) {
     assert.match((await acting.fails(400, 'bad_request', [type('#amount', text)])).message, /number/, text)

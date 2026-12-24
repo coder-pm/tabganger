@@ -61,7 +61,7 @@ test('the value of a secret field leaves its element and the names around it', a
   )
   assert.deepEqual(elementsOf(shown), [
     { ref: 'e1', role: 'textbox', name: 'User', value: 'ada' },
-    { ref: 'e2', role: 'textbox', name: 'Password' },
+    { ref: 'e2', role: 'textbox', name: 'Password', placeholder: 'Yours' },
     { ref: 'e4', role: 'button', name: 'Show' },
   ])
 })
@@ -165,4 +165,50 @@ test('a frame that was not seen is replaced by a note', () => {
     snapshotText(leaveOutFrames(nodes, new Set(['e1']))),
     '- generic:\n  - text: text\n  - iframe [ref=e1]:\n    - paragraph: seen\n  - note: A frame did not answer in time and was left out.',
   )
+})
+
+/** Every key of a node that can hold a text of the page. */
+const texts = (text: string): SnapshotNode => ({
+  role: 'button',
+  name: text,
+  text,
+  url: `/${text}`,
+  baseURI: `https://example.com/${text}`,
+  placeholder: text,
+  hint: { text, from: 'id' },
+  dates: [{ text, from: 'datetime' }],
+  time: text,
+  children: [text, { role: 'paragraph', text }],
+})
+
+test('a secret is in no text of an element, also in one that the code does not know', async () => {
+  const states = { ref: 'e1', checked: 'mixed', disabled: true, expanded: true, active: true, invalid: 'spelling', level: 2, pressed: true, required: true, selected: true, ariaHidden: true, cursor: 'pointer', editable: true, multiline: true, maxLength: 3 } as const
+  const secret = field({ type: 'password', value: 'pw-value', rendered: false })
+  const nodes = [{ ...texts('pw-value'), ...states, title: 'pw-value', more: { text: 'pw-value' } } as SnapshotNode]
+  assert.deepEqual(await hideSecrets(nodes, [secret]), [{ role: 'button', ...states, name: '', text: '', url: '/', baseURI: 'https://example.com/', children: ['', { role: 'paragraph', text: '' }] }])
+  // With too many of them no text is left.
+  const many = Array.from({ length: 501 }, (_, n) => field({ type: 'password', value: `pw-${n}`, rendered: false }))
+  assert.deepEqual((await hideSecrets(nodes, many)).slice(1), [{ role: 'button', ...states, children: [{ role: 'paragraph' }] }])
+  // An unknown key is not shown without a secret either.
+  assert.deepEqual(Object.keys((await hideSecrets(nodes, []))[0] ?? {}).filter((key) => key === 'title' || key === 'more'), [])
+})
+
+test('a hint and a date are cut after the secrets are out of them', async () => {
+  const hint = { text: `${'x'.repeat(75)}pw-value-0123`, from: 'id' as const }
+  const secret = field({ type: 'password', value: 'pw-value-0123', rendered: false })
+  // The part of a date that would be shown ends in the middle of the secret.
+  const nodes: SnapshotNode[] = [{ role: 'button', hint }, { role: 'time', dates: [{ text: `${'x'.repeat(35)}pw-value-0123`, from: 'datetime' }] }]
+  assert.deepEqual(await hideSecrets(nodes, [secret]), [{ role: 'button', hint: { text: 'x'.repeat(75), from: 'id' } }, { role: 'time' }])
+})
+
+test('the value of an editable element is shown whole or not at all', async () => {
+  const nodes = (text: string): SnapshotNode[] => [{ role: 'textbox', ref: 'e1', editable: true, text, children: [{ role: 'link', name: 'pw value', ref: 'e2' }] }]
+  const secret = field({ type: 'password', value: 'pw value', rendered: false })
+  const shown = async (text: string): Promise<string> => snapshotText(await hideSecrets(nodes(text), [secret, field({ ref: 'e1', type: '', value: text })]))
+  assert.equal(await shown('one\ntwo'), '- textbox [editable] [ref=e1]:\n  - text: "one\\ntwo"\n  - link [ref=e2]')
+  for (const text of ['my pw value', 'my\npw\nvalue']) assert.equal(await shown(text), '- textbox [editable] [ref=e1]:\n  - link [ref=e2]')
+  // In one line this secret is too short to be looked for within a word.
+  const short = field({ type: 'textarea', name: 'secret', value: 'x\n\ny', rendered: false })
+  const [node] = await hideSecrets(nodes('ax\n\nyb'), [short, field({ ref: 'e1', type: '', value: 'ax\n\nyb' })])
+  assert.equal(node?.text, undefined)
 })

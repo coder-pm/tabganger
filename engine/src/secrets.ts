@@ -1,4 +1,7 @@
-import { Hiding, MAX_SECRETS } from './hide.ts'
+import { cut } from './cut.ts'
+import type { DateText } from './dates.ts'
+import { readDate } from './dates.ts'
+import { Hiding, MAX_SECRETS, oneLine } from './hide.ts'
 import { Slices } from './slices.ts'
 import type { SnapshotNode } from './snapshot.ts'
 
@@ -12,9 +15,9 @@ export interface Field {
   /** For an editable element also its `aria-label`. */
   name: string
   id: string
-  /** For a select the text of the chosen option. */
+  /** For a select the text of the chosen option and for an editable element its text, one line for each block. */
   value: string
-  /** For a select the texts of all options and for an editable element the pieces of its text. */
+  /** For a select the texts of all options. For an editable element its text as the browser gives it and the pieces of it. */
   parts?: string[]
   /** It has a box on the page. */
   rendered: boolean
@@ -32,6 +35,28 @@ const SECRET_AUTOCOMPLETE = /^(current-password|new-password|one-time-code|cc-.+
 const NO_TEXT = new Set(['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'])
 
 const TOO_MANY = `This page has more than ${MAX_SECRETS} different secret values, so the names, texts and addresses of its elements are left out.`
+
+const MAX_HINT = 80
+
+/** What the snapshot has of an element without any text of the page. All other keys are masked one by one or left out. */
+const WITHOUT_TEXT = [
+  'role',
+  'ref',
+  'checked',
+  'disabled',
+  'expanded',
+  'active',
+  'invalid',
+  'level',
+  'pressed',
+  'required',
+  'selected',
+  'ariaHidden',
+  'cursor',
+  'editable',
+  'multiline',
+  'maxLength',
+] as const satisfies Array<keyof SnapshotNode>
 
 /** Roles whose value the snapshot shows. */
 export const VALUE_ROLES = ['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider']
@@ -96,30 +121,41 @@ export async function hideSecrets(nodes: SnapshotNode[], fields: Field[], before
   const open = new Set(unmatched ? [] : fields.map(({ ref }) => ref).filter((ref) => !secretRefs.has(ref)))
   // The name of a check box, a button or a row can have the value of a field inside of it.
   const hiding = new Hiding(secretValues(all), slices, MAX_SECRETS)
-  if (hiding.isTooMuch) return [{ role: 'note', text: TOO_MANY }, ...nodes.map(withoutTexts)]
+  if (hiding.isTooMuch) return [{ role: 'note', text: TOO_MANY }, ...nodes.map(statesOnly)]
   const inputs = new Set(all.filter(({ type }) => type !== '').map(({ ref }) => ref))
 
   const visit = async (node: SnapshotNode, isChoice = false): Promise<SnapshotNode> => {
     if (slices.isOver) await slices.next()
-    const { text, children, name, url, baseURI, placeholder, ...rest } = node
+    const { text, children, name, url, baseURI, placeholder, hint, dates } = node
     const ref = node.ref ?? null
     const isSecretNode = ref !== null && secretRefs.has(ref)
     // All options of a secret select stay. A missing one would tell which it is.
     const isSecretList = isChoice || isSecretNode
-    if (isChoice) delete rest.selected
     const showsValue = VALUE_ROLES.includes(node.role) || (ref !== null && inputs.has(ref))
     // What is in an editable element is its value.
     const isEmptied = isSecretNode && !inputs.has(ref)
-    const shown: SnapshotNode = { ...rest }
+    const shown = withoutTexts(node)
+    if (isChoice) delete shown.selected
     if (name !== undefined) shown.name = isChoice ? name : await hiding.hide(name)
     if (url !== undefined) shown.url = await hiding.hideInUrl(url)
     if (baseURI !== undefined) shown.baseURI = await hiding.hideInUrl(baseURI)
-    if (placeholder !== undefined) shown.placeholder = await hiding.hide(placeholder)
+    if (placeholder !== undefined) {
+      const left = await hiding.hide(placeholder)
+      if (left !== '') shown.placeholder = left
+    }
+    if (hint !== undefined) {
+      const left = cut(await hiding.hide(hint.text), MAX_HINT)
+      if (left !== '') shown.hint = { text: left, from: hint.from }
+    }
+    if (dates !== undefined) {
+      const time = await timeOf(dates, hiding)
+      if (time !== undefined) shown.time = time
+    }
     if (isEmptied) return shown
     // The value of another field stays whole or goes.
     if (text !== undefined) {
       const left = await hiding.hide(text)
-      if (!showsValue || (open.has(ref) && left === text)) shown.text = left
+      if (!showsValue || (open.has(ref) && left === text && (await isClean(oneLine(text), hiding)))) shown.text = left
     }
     if (children !== undefined) {
       shown.children = []
@@ -132,14 +168,34 @@ export async function hideSecrets(nodes: SnapshotNode[], fields: Field[], before
   return shownNodes
 }
 
+/** A date with a secret in it goes as a whole. In another form nothing would find the rest of it. */
+async function timeOf(dates: DateText[], hiding: Hiding): Promise<string | undefined> {
+  const found = dates.flatMap((date) => {
+    const read = readDate(date)
+    return read ? [{ ...read, text: date.text }] : []
+  })
+  const date = found.find(({ isRead }) => isRead) ?? found[0]
+  return date && (await isClean(date.text, hiding)) && (await isClean(date.shown, hiding)) ? date.shown : undefined
+}
+
+async function isClean(text: string, hiding: Hiding): Promise<boolean> {
+  return (await hiding.hide(text)) === text
+}
+
 function withoutTexts(node: SnapshotNode): SnapshotNode {
-  const left = { ...node }
-  for (const key of ['name', 'text', 'url', 'baseURI', 'placeholder'] as const) delete left[key]
-  if (node.children) left.children = node.children.filter((child) => typeof child !== 'string').map(withoutTexts)
+  const left: Partial<Record<keyof SnapshotNode, unknown>> = {}
+  for (const key of WITHOUT_TEXT) if (node[key] !== undefined) left[key] = node[key]
+  return left as SnapshotNode
+}
+
+/** The same with the elements in it. */
+function statesOnly(node: SnapshotNode): SnapshotNode {
+  const left = withoutTexts(node)
+  if (node.children) left.children = node.children.filter((child) => typeof child !== 'string').map(statesOnly)
   return left
 }
 
-function refsIn(nodes: Array<SnapshotNode | string>, refs = new Set<string>()): Set<string> {
+export function refsIn(nodes: Array<SnapshotNode | string>, refs = new Set<string>()): Set<string> {
   for (const node of nodes) {
     if (typeof node === 'string') continue
     if (node.ref !== undefined) refs.add(node.ref)

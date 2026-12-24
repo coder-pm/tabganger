@@ -3,6 +3,7 @@ import type { ActionTools, FieldKind, Target } from './actions.ts'
 import { count, hasLineBreak, known, Runner } from './actions.ts'
 import { ApiError } from './api/errors.ts'
 import type { Happened } from './happenings.ts'
+import type { Difference } from './page-tools.ts'
 import type { Hit } from './submits.ts'
 
 const CHECK_TRIES = 2
@@ -18,8 +19,10 @@ export interface FormCall {
 export type FormResult<T> = {
   /** A submit of the form has reached the page. */
   submitted: boolean
-  /** The positions of the fields that do not hold what was typed. */
+  /** The positions of the inputs and textareas that do not hold what was typed. The form is not sent then. */
   differs?: number[]
+  /** The same for editable elements. They do not stop the form. */
+  differsInEditors?: Array<{ index: number; differs: Difference }>
 } & Happened<T>
 
 interface Found {
@@ -90,6 +93,7 @@ async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools
 
   let submitted = false
   const differs: number[] = []
+  const differsInEditors: Array<{ index: number; differs: Difference }> = []
   for (const [index, field] of found.entries()) {
     const isLast = submit === false && index === found.length - 1
     const one = await at(index, async () => {
@@ -98,7 +102,8 @@ async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools
       return runner.act(() => fill(runner, field), isLast)
     })
     if (one.submitted) submitted = true
-    if (one.done) differs.push(index)
+    if (one.done && field.kind === 'editable') differsInEditors.push({ index, differs: one.done })
+    else if (one.done) differs.push(index)
   }
   filled()
   try {
@@ -109,7 +114,12 @@ async function fillAndSend<T extends object>({ fields, submit }: FormCall, tools
   } catch (error) {
     throw await known(error, 'form', step)
   }
-  return { submitted, ...(differs.length > 0 ? { differs } : {}), ...happenings.take() }
+  return {
+    submitted,
+    ...(differs.length > 0 ? { differs } : {}),
+    ...(differsInEditors.length > 0 ? { differsInEditors } : {}),
+    ...happenings.take(),
+  }
 }
 
 async function look<T>(runner: Runner<T>, { value, ...target }: FormField): Promise<Found> {
@@ -129,14 +139,14 @@ async function look<T>(runner: Runner<T>, { value, ...target }: FormField): Prom
   if (kind === 'radio' && value === false && (await runner.isChecked(element))) {
     throw new ApiError('bad_request', 'A radio button can not be turned off. Send true for another one of its group.')
   }
-  await runner.hand.mustBe(element, kind === 'text' || kind === 'lines' ? 'editable' : 'enabled')
+  await runner.hand.mustBe(element, kind === 'text' || kind === 'lines' || kind === 'editable' ? 'editable' : 'enabled')
   if (kind === 'text') await runner.checkNumber(element, String(value), true)
   if (kind === 'select') await runner.findOption({ value: String(value), label: String(value) }, element)
   return { element, kind, value }
 }
 
-/** Returns true when the field does not hold the value after that. */
-async function fill<T>(runner: Runner<T>, { element, kind, value }: Found): Promise<true | void> {
+/** Returns how the field does not hold the value after that. */
+async function fill<T>(runner: Runner<T>, { element, kind, value }: Found): Promise<Difference | void> {
   await runner.hand.stay(element)
   if (typeof value === 'string') {
     return kind === 'select' ? runner.select({ value, label: value }, element) : runner.type({ text: value }, element)
