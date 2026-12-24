@@ -42,7 +42,11 @@ jobs:
       # programs without a profile from making user namespaces.
       - name: Let the sandbox of the browser make user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: xvfb-run -a -s "-screen 0 1440x900x24" npm test
+      # The browser hears of a crashed tab only when the system is done with its core file.
+      # With the settings of the runner that took more than three minutes.
+      - run: |
+          ulimit -c 0
+          xvfb-run -a -s "-screen 0 1440x900x24" npm test
 
   engine-macos:
     name: Engine (macOS arm64)
