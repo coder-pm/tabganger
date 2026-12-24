@@ -1,11 +1,13 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { EndedError } from './api/errors.ts'
-import type { ApiHost, ApiProfile, ApiStatus } from './api/routes.ts'
+import { ApiError, EndedError } from './api/errors.ts'
+import type { ApiHost, ApiProfile, ApiStatus, CapturedFile } from './api/routes.ts'
 import { ApiServer } from './api/server.ts'
 import { Approvals } from './approvals.ts'
 import type { ApproveMode } from './args.ts'
 import type { BrowserDriver, BrowserSession } from './browser/driver.ts'
 import { LaunchError } from './browser/driver.ts'
+import type { Capture, CaptureOptions } from './capture.ts'
+import { captureFolder, saveCapture } from './capture.ts'
 import { checkDataFolder, dataDirUnusable, refuseManagedFolder } from './data-folder.ts'
 import { EngineError, errorFields, FatalError } from './errors.ts'
 import type { Limits } from './limits.ts'
@@ -18,7 +20,7 @@ import type { Profile } from './profiles.ts'
 import { profileNotFound, ProfileStore } from './profiles.ts'
 import type { BrowserView, Command, EngineMessage, ProfileStatus, ProfileView, StateMessage } from './protocol.ts'
 import { PROTOCOL_VERSION } from './protocol.ts'
-import type { OpenPage } from './tabs.ts'
+import type { OpenPage, Visit } from './tabs.ts'
 import { Tabs } from './tabs.ts'
 import { within } from './time.ts'
 
@@ -101,7 +103,11 @@ export class Engine implements ApiHost {
     this.#driver = options.driver
     this.#send = options.send
     this.limits = { ...DEFAULT_LIMITS, ...options.config.limits }
-    this.tabs = new Tabs({ limits: this.limits, openPage: (profileId) => this.#openPage(profileId) })
+    this.tabs = new Tabs({
+      limits: this.limits,
+      tmpDir: this.#paths.tmpDir,
+      openPage: (profileId) => this.#openPage(profileId),
+    })
     this.#approvals = new Approvals({
       mode: options.config.approve,
       timeoutMs: this.limits.approvalMs,
@@ -205,6 +211,40 @@ export class Engine implements ApiHost {
 
   findProfile(idOrName: string): string {
     return this.#slot(this.#profiles.find(idOrName).id).profileId
+  }
+
+  defaultProfile(): string {
+    const { defaultProfile } = this.#config
+    if (defaultProfile === null) {
+      throw new ApiError(
+        'bad_request',
+        'The call names no profile and there is no default profile. Send "profile" or ask the user to set a default.',
+      )
+    }
+    return this.#slot(defaultProfile).profileId
+  }
+
+  captureTab(
+    tabId: string,
+    options: CaptureOptions,
+    save: boolean,
+    timeoutMs: number,
+    caller: AbortSignal,
+  ): Promise<CapturedFile> {
+    return this.#captured(save, caller, () => this.tabs.capture(tabId, options, timeoutMs, caller))
+  }
+
+  captureUrl(
+    profileId: string,
+    visit: Visit,
+    options: CaptureOptions,
+    save: boolean,
+    caller: AbortSignal,
+  ): Promise<CapturedFile> {
+    return this.#captured(save, caller, async () => ({
+      profileId,
+      capture: await this.tabs.captureUrl(profileId, visit, options, caller),
+    }))
   }
 
   async renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile> {
@@ -344,6 +384,22 @@ export class Engine implements ApiHost {
       case 'configure':
       case 'shutdown':
         return {}
+    }
+  }
+
+  async #captured(
+    save: boolean,
+    caller: AbortSignal,
+    take: () => Promise<{ profileId: string; capture: Capture }>,
+  ): Promise<CapturedFile> {
+    // A folder that can't be used is refused before the work.
+    const folder = save ? await captureFolder(this.#config.captureDir) : null
+    const { profileId, capture } = await take()
+    try {
+      return { ...capture, savedAs: folder === null ? null : await saveCapture(capture, folder, profileId, caller) }
+    } catch (error) {
+      await capture.file.close()
+      throw error
     }
   }
 

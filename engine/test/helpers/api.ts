@@ -10,6 +10,11 @@ export interface Answer {
   body: unknown
 }
 
+export interface FileAnswer {
+  headers: Headers
+  bytes: Buffer
+}
+
 interface CallOptions {
   body?: unknown
   /** Sent as it is, in place of `body`. */
@@ -28,9 +33,25 @@ export class Agent {
   }
 
   async call(method: string, path: string, options: CallOptions = {}): Promise<Answer> {
+    const response = await this.#send(method, path, options)
+    const answer = await response.text()
+    return { status: response.status, headers: response.headers, body: answer === '' ? null : JSON.parse(answer) }
+  }
+
+  /** Captures a tab, or a URL with the path /capture, and expects a file. */
+  async capture(path: string, body: Record<string, unknown>): Promise<FileAnswer> {
+    const response = await this.#send('POST', path, { body })
+    const bytes = Buffer.from(await response.arrayBuffer())
+    assert.equal(response.status, 200, response.status === 200 ? '' : bytes.toString())
+    assert.equal(response.headers.get('content-length'), String(bytes.length))
+    assert.equal(response.headers.get('content-type'), body.format === 'png' ? 'image/png' : 'application/pdf')
+    return { headers: response.headers, bytes }
+  }
+
+  #send(method: string, path: string, options: CallOptions): Promise<Response> {
     const { body, text, token = TOKEN, headers = {}, signal } = options
     const sent = text ?? (body === undefined ? undefined : JSON.stringify(body))
-    const response = await fetch(`http://127.0.0.1:${this.port}/v1${path}`, {
+    return fetch(`http://127.0.0.1:${this.port}/v1${path}`, {
       method,
       headers: {
         ...(token === '' ? {} : { Authorization: `Bearer ${token}` }),
@@ -40,8 +61,6 @@ export class Agent {
       ...(sent === undefined ? {} : { body: sent }),
       ...(signal ? { signal } : {}),
     })
-    const answer = await response.text()
-    return { status: response.status, headers: response.headers, body: answer === '' ? null : JSON.parse(answer) }
   }
 
   /** Calls and expects an error with this status and code. Returns the message and the tab id. */

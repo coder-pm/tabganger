@@ -1,9 +1,11 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { Capture, CaptureOptions } from '../capture.ts'
 import { unlessAborted } from '../jobs.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
 import type { Tabs, Visit } from '../tabs.ts'
 import { parseWebUrl } from '../urls.ts'
+import { ApiError } from './errors.ts'
 
 /** A profile as agents see it. */
 export type ApiProfile = Omit<ProfileView, 'pid'>
@@ -17,6 +19,11 @@ export interface ApiStatus {
   attention: AttentionEntry[]
 }
 
+export interface CapturedFile extends Capture {
+  /** The path of the copy in the capture folder. */
+  savedAs: string | null
+}
+
 /** What the API needs from the engine. */
 export interface ApiHost {
   readonly limits: Limits
@@ -26,6 +33,22 @@ export interface ApiHost {
   createProfile(name: string): ApiProfile
   /** Returns the id of the profile with this id or name. */
   findProfile(idOrName: string): string
+  /** Returns the id of the profile for calls that name none. */
+  defaultProfile(): string
+  captureTab(
+    tabId: string,
+    options: CaptureOptions,
+    save: boolean,
+    timeoutMs: number,
+    caller: AbortSignal,
+  ): Promise<CapturedFile>
+  captureUrl(
+    profileId: string,
+    visit: Visit,
+    options: CaptureOptions,
+    save: boolean,
+    caller: AbortSignal,
+  ): Promise<CapturedFile>
   /** Asks the user first. */
   renameForAgent(profileId: string, name: string, caller: AbortSignal): Promise<ApiProfile>
   /** Asks the user first. */
@@ -39,6 +62,15 @@ interface VisitBody {
   challengeTimeoutMs?: number
 }
 
+interface CaptureBody {
+  format: 'png' | 'pdf'
+  fullPage?: boolean
+  paper?: 'a4' | 'letter'
+  media?: 'screen' | 'print'
+  save?: boolean
+  timeoutMs?: number
+}
+
 interface ById {
   id: string
 }
@@ -48,20 +80,29 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
   const name = object({ name: { type: 'string' } }, ['name'])
   // A DELETE needs no body. One with fields in it is a mistake the caller should hear about.
   const nothing = { ...object({}, []), nullable: true }
-  const visit = object(
-    {
-      url: { type: 'string' },
-      timeoutMs: { type: 'integer', minimum: 1, maximum: limits.maxJobMs },
-      allowLogin: { type: 'boolean' },
-      // Checked but without an effect until the engine can wait for the user to solve a challenge.
-      challengeTimeoutMs: { type: 'integer', minimum: 0, maximum: limits.maxChallengeMs },
-    },
-    ['url'],
-  )
-  const toVisit = ({ url, timeoutMs, allowLogin }: VisitBody): Visit => ({
+  const timeoutMs = { type: 'integer', minimum: 1, maximum: limits.maxJobMs }
+  const visitFields = {
+    url: { type: 'string' },
+    timeoutMs,
+    allowLogin: { type: 'boolean' },
+    // Checked but without an effect until the engine can wait for the user to solve a challenge.
+    challengeTimeoutMs: { type: 'integer', minimum: 0, maximum: limits.maxChallengeMs },
+  }
+  const captureFields = {
+    format: { enum: ['png', 'pdf'] },
+    fullPage: { type: 'boolean' },
+    paper: { enum: ['a4', 'letter'] },
+    media: { enum: ['screen', 'print'] },
+    save: { type: 'boolean' },
+    timeoutMs,
+  }
+  const visit = object(visitFields, ['url'])
+  const capture = object(captureFields, ['format'])
+  const captureUrl = object({ ...visitFields, ...captureFields, profile: { type: 'string' } }, ['url', 'format'])
+  const toVisit = ({ url, timeoutMs, allowLogin }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
     url: parseWebUrl(url),
     allowLogin: allowLogin ?? false,
-    timeoutMs: timeoutMs ?? limits.navigationMs,
+    timeoutMs: timeoutMs ?? defaultMs,
   })
 
   api.get('/status', () => host.status())
@@ -112,6 +153,59 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
       tab: await answer(request, tabs.navigate(request.params.id, toVisit(request.body), request.caller)),
     }),
   )
+
+  api.post<{ Params: ById; Body: CaptureBody }>(
+    '/tabs/:id/capture',
+    { schema: { body: capture } },
+    ({ params, body, caller }, reply) => {
+      const { save = false, timeoutMs = limits.captureMs } = body
+      return sendFile(caller, reply, host.captureTab(params.id, toCapture(body), save, timeoutMs, caller))
+    },
+  )
+
+  api.post<{ Body: CaptureBody & VisitBody & { profile?: string } }>(
+    '/capture',
+    { schema: { body: captureUrl } },
+    ({ body, caller }, reply) => {
+      const options = toCapture(body)
+      const target = toVisit(body, limits.captureMs)
+      const profileId = body.profile === undefined ? host.defaultProfile() : host.findProfile(body.profile)
+      return sendFile(caller, reply, host.captureUrl(profileId, target, options, body.save ?? false, caller))
+    },
+  )
+}
+
+function toCapture({ format, fullPage, paper, media }: CaptureBody): CaptureOptions {
+  if (format === 'png') {
+    if (paper !== undefined || media !== undefined) {
+      throw new ApiError('bad_request', 'The fields "paper" and "media" are only for the format "pdf". Remove them and try again.')
+    }
+    return { format, fullPage: fullPage ?? true }
+  }
+  if (fullPage !== undefined) {
+    throw new ApiError('bad_request', 'The field "fullPage" is only for the format "png". Remove it and try again.')
+  }
+  return { format, paper: paper ?? 'a4', media: media ?? 'screen' }
+}
+
+async function sendFile(caller: AbortSignal, reply: FastifyReply, work: Promise<CapturedFile>): Promise<FastifyReply> {
+  let captured: CapturedFile
+  try {
+    captured = await unlessAborted(work, caller)
+  } catch (error) {
+    // The file may still come. Nobody waits for it any more.
+    work.then(({ file }) => file.close()).catch(() => {})
+    throw error
+  }
+  const { file, format, size, truncated, savedAs } = captured
+  void reply.headers({
+    'content-type': format === 'png' ? 'image/png' : 'application/pdf',
+    'content-length': size,
+    ...(truncated ? { 'x-tabganger-truncated': 'true' } : {}),
+    ...(savedAs === null ? {} : { 'x-tabganger-file': encodeURI(savedAs) }),
+  })
+  // The end of the stream closes the file, also when the client goes away in the middle.
+  return reply.send(file.createReadStream({ start: 0 }))
 }
 
 /** Stops waiting for the work when the call has ended, for example because the engine stops. */

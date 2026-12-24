@@ -8,10 +8,23 @@ export interface Limits {
   approvalMs: number
   /** The deadline of a navigation when the call names none. */
   navigationMs: number
+  /** The deadline of a capture when the call names none. */
+  captureMs: number
   /** The longest deadline a call may ask for. */
   maxJobMs: number
   /** The longest time a call may ask to wait for the user to solve a challenge. */
   maxChallengeMs: number
+  /** How many times and how long a page is scrolled before a capture to make it load its rest. */
+  lazySteps: number
+  lazyMs: number
+  /** How long a capture waits at the end of the page for images and the network. */
+  settleMs: number
+  /** The network counts as quiet after this time without a request. */
+  quietMs: number
+  /** A PNG ends here, in CSS pixels. */
+  maxCaptureHeight: number
+  /** A tall PNG is taken in parts of this height, in device pixels. */
+  sliceHeight: number
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -19,6 +32,13 @@ export const DEFAULT_LIMITS: Limits = {
   idleTabMs: 30 * 60_000,
   approvalMs: 120_000,
   navigationMs: 30_000,
+  captureMs: 60_000,
   maxJobMs: 300_000,
   maxChallengeMs: 600_000,
+  lazySteps: 60,
+  lazyMs: 30_000,
+  settleMs: 5_000,
+  quietMs: 500,
+  maxCaptureHeight: 50_000,
+  sliceHeight: 8_000,
 }

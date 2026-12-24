@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
+import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -126,6 +128,25 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
     ['POST', `/profiles/${id}/tabs`, { url, challengeTimeoutMs: 600_001 }],
     ['POST', `/profiles/${id}/tabs`, { url, 'secret-marker': 1 }],
     ['POST', '/tabs/t_example/navigate', { url, wait: true }],
+    ['POST', '/tabs/t_example/capture', {}],
+    ['POST', '/tabs/t_example/capture', { format: 'jpeg' }],
+    ['POST', '/tabs/t_example/capture', { format: 'PNG' }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', url }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', profile: id }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', fullPage: 'true' }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', save: '/tmp' }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', timeoutMs: 300_001 }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', paper: 'a4' }],
+    ['POST', '/tabs/t_example/capture', { format: 'png', media: 'screen' }],
+    ['POST', '/tabs/t_example/capture', { format: 'pdf', fullPage: true }],
+    ['POST', '/tabs/t_example/capture', { format: 'pdf', paper: 'a3' }],
+    ['POST', '/tabs/t_example/capture', { format: 'pdf', media: 'all' }],
+    ['POST', '/capture', { url, profile: id }],
+    ['POST', '/capture', { format: 'png', profile: id }],
+    ['POST', '/capture', { url: 'file:///etc/passwd', format: 'png', profile: id }],
+    ['POST', '/capture', { url, format: 'png', profile: 7 }],
+    ['POST', '/capture', { url, format: 'png', profile: id, paper: 'a4' }],
+    ['POST', '/capture', { url, format: 'png', profile: id, 'secret-marker': 1 }],
   ]
   for (const [method, path, body] of cases) {
     const { message } = await agent.fails(400, 'bad_request', method, path, { body })
@@ -139,6 +160,43 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
   // The fields a call takes do pass.
   const all = { url, timeoutMs: 300_000, allowLogin: true, challengeTimeoutMs: 600_000 }
   await agent.fails(404, 'tab_not_found', 'POST', '/tabs/t_example/navigate', { body: all })
+  for (const fields of [{ format: 'png', fullPage: false }, { format: 'pdf', paper: 'letter', media: 'print' }]) {
+    const capture = { ...fields, save: false, timeoutMs: 300_000 }
+    await agent.fails(404, 'tab_not_found', 'POST', '/tabs/t_example/capture', { body: capture })
+    const body = { ...all, ...capture, profile: 'nobody' }
+    await agent.fails(404, 'profile_not_found', 'POST', '/capture', { body })
+  }
+})
+
+test('a capture that names no profile needs a default one', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const defaultProfile = await engine.create('work')
+  const body = { url: 'http://127.0.0.1/', format: 'png' }
+  const { message } = await agent.fails(400, 'bad_request', 'POST', '/capture', { body })
+  assert.match(message, /"profile".* default/)
+  assert.equal(driver.launches.length, 0)
+  await engine.ok({ type: 'settings.update', defaultProfile })
+  // The fake browser has no tabs, so this is as far as it gets.
+  await agent.fails(502, 'browser_launch_failed', 'POST', '/capture', { body })
+  assert.equal(basename(driver.launches[0]?.userDataDir ?? ''), defaultProfile)
+})
+
+test('a capture folder that can not be used is refused before the work and without its path', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const profile = await engine.create('work')
+  const file = join(tempDir(t), 'secret-marker')
+  writeFileSync(file, '')
+  const body = { url: 'http://127.0.0.1/', format: 'png', profile, save: true }
+  for (const [captureDir, status, code] of [
+    ['secret-marker', 400, 'bad_request'],
+    [file, 500, 'internal'],
+    [join(file, 'folder'), 500, 'internal'],
+  ] as const) {
+    await engine.ok({ type: 'settings.update', captureDir })
+    const { message } = await agent.fails(status, code, 'POST', '/capture', { body })
+    assert.ok(!message.includes('secret-marker'), message)
+  }
+  assert.equal(driver.launches.length, 0)
 })
 
 test('a tab in a profile whose browser is missing or does not start', async (t) => {

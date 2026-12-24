@@ -123,6 +123,36 @@ test('a client that disconnects and a user who is late, in the real process', as
   await waitFor('the log', () => engine.stderr.includes('status=499'))
 })
 
+test('a capture puts no URL, title, path or token into the log', async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const captureDir = join(tempDir(t), 'secret-marker')
+  const { engine, agent } = await start(t, { sandbox: SANDBOX, browsersDir: BROWSERS_DIR })
+  assert.ok((await engine.command({ type: 'settings.update', id: 'folder', captureDir })).ok)
+  await engine.create('work')
+  const marked = { profile: 'work', url: `${site.url}/long?n=2&title=secret-marker` }
+  await agent.capture('/capture', { ...marked, format: 'png' })
+  const { headers } = await agent.capture('/capture', { ...marked, format: 'pdf', save: true })
+  assert.match(headers.get('x-tabganger-file') ?? '', /secret-marker/)
+  const { id } = await agent.openTab('work', marked.url)
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png', fullPage: false })
+  // The folder turns into something that can't be written, then the page hangs.
+  assert.ok((await engine.command({ type: 'settings.update', id: 'file', captureDir: '/dev/null/secret-marker' })).ok)
+  const failures = [
+    await agent.fails(500, 'internal', 'POST', '/capture', { body: { ...marked, format: 'png', save: true } }),
+    await agent.fails(504, 'timeout', 'POST', '/capture', {
+      body: { profile: 'work', url: `${site.url}/loop?ms=0&secret-marker`, format: 'png', timeoutMs: 1_000 },
+    }),
+  ]
+  engine.send({ type: 'shutdown', id: 'end' })
+  assert.deepEqual(await engine.exited, { code: 0, signal: null })
+  assert.match(engine.stderr, /status=504/)
+  assert.match(engine.stderr, /info api method=POST route=\/v1\/capture status=200 ms=\d+/)
+  for (const output of [engine.stdout, engine.stderr, JSON.stringify(failures)]) {
+    for (const secret of [TOKEN, 'secret-marker', site.url]) assert.ok(!output.includes(secret), output)
+  }
+})
+
 test('the token and the URLs of a call are in no output and in no answer', async (t) => {
   const site = await startSite()
   onCleanup(t, () => site.close())

@@ -2,7 +2,7 @@
 
 The engine has an HTTP API on your own computer. A local agent uses it to open pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
 
-These parts are not built yet: captures as PNG or PDF, reading the content of a page, actions such as clicking and typing, filling in forms and the Mac app.
+These parts are not built yet: reading the content of a page, actions such as clicking and typing, filling in forms and the Mac app.
 
 ## Address and token
 
@@ -45,6 +45,8 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /profiles/{id}/tabs` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 201 with `tab` |
 | `DELETE /tabs/{id}` | | 204 |
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
+| `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs` | 200 with the file |
+| `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
 For a profile, `{id}` is its id or its name. Upper and lower case make no difference in a name. Characters such as a space or a slash must be percent-encoded.
 
@@ -166,6 +168,59 @@ The fields of the two calls that open a page:
 
 In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. Downloads are cancelled.
 
+## Captures
+
+Capture a page as a PNG in one call. It opens a tab, loads the page, takes the capture and closes the tab:
+
+```sh
+curl -f -o page.png -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/","profile":"work","format":"png"}' $API/capture
+```
+
+Capture a tab that is open, here as a PDF:
+
+```sh
+curl -f -o page.pdf -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"format":"pdf","paper":"letter"}' $API/tabs/t_m4q7abk3v5x2/capture
+```
+
+The body of the answer is the file. Its `Content-Type` is `image/png` or `application/pdf`. An error is JSON as always. With `-f` curl does not write it into the file. Leave `-f` out to see the message.
+
+The fields of both calls:
+
+- `format` is `png` or `pdf`. It has no default.
+- `fullPage` is only for PNG. The default is `true`, which captures the whole page. With `false` you get the part that the window shows.
+- `paper` is only for PDF. It is `a4` or `letter`. The default is `a4`.
+- `media` is only for PDF. The default is `screen`, so the PDF has the colours and the layout of the page on the screen. With `print` the page uses its print styles, if it has any.
+- `save` also writes the file into the capture folder when it is `true`. The default is `false`.
+- `timeoutMs` is a whole number from 1 to 300000. The default is 60000. It covers the whole call: the wait for other calls on the tab, the load of the page and the capture.
+
+A field that does not fit the format gets 400 `bad_request`.
+
+`POST /capture` also takes `url`, `allowLogin` and `challengeTimeoutMs` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The engine started alone has no default profile until it gets one with a `settings.update` line on stdin.
+
+If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After any other error the tab is closed.
+
+### Content that loads late
+
+Before every capture the engine scrolls from the top of the page to its end and waits up to 5 seconds there for images and the network. It scrolls 60 steps and 30 seconds at most. Then it goes back to the top, or with `"fullPage": false` to the place where the page was.
+
+Only the page itself is scrolled. A box with its own scrollbar shows what it showed before. The tab does not have to be the one in front.
+
+### Long pages
+
+A PNG ends at 50,000 CSS pixels. If the page goes on below that, the answer has the header `X-Tabganger-Truncated: true`. The height is measured once before the picture is taken. If the page grows after that, the new part is missing. If it gets shorter, so does the picture. A bar that is fixed to the window appears once, where it is when the page is at its top.
+
+### Colours
+
+A PNG has the colours as the display shows them. They follow the colour profile of the display and can differ slightly from the CSS values of the page.
+
+### Saved files
+
+With `"save": true` the file is in the answer and in the capture folder. The folder is `~/Pictures/Tabganger` or the one from `--capture-dir`. If it is missing, the engine creates it with access only for you. The header `X-Tabganger-File` has the full path, percent-encoded.
+
+A name is made of the time in UTC, the id of the profile and six random characters, for example `2026-12-24T09-30-00Z_p_k3v5x2m4q7ab_x7k2m4.png`. Nothing from the page or the call is in it. Only you can read the file. The engine never deletes saved files.
+
 ## Pages that need a login
 
 If a site sends the tab to a page to sign in, the call gets 409 `login_required`. The tab stays open and the error has its `tabId`. Ask the user to sign in there, then repeat the call with `POST /tabs/{tabId}/navigate`.
@@ -194,7 +249,7 @@ A question can be answered once. It ends without an answer after 120 seconds, wh
 - A tab closes after 30 minutes without a call on it. Listing the tabs is not a call on them.
 - Calls on one tab run one after another. The time in `timeoutMs` includes the wait for the calls before it and the start of the browser.
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`.
-- When the client disconnects, the page stops loading. A tab that the call was about to open is closed.
+- When the client disconnects, the page stops loading and a capture ends without a file. A tab that the call was about to open is closed.
 - Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab or its browser ends.
 - When the token changes, every call that is still open gets 401.
 
