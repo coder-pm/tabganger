@@ -1,11 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { Action } from '../actions.ts'
+import { checkActions } from '../actions.ts'
 import type { Capture, CaptureOptions } from '../capture.ts'
 import { unlessAborted } from '../jobs.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
 import type { Tabs, Visit } from '../tabs.ts'
 import { parseWebUrl } from '../urls.ts'
+import { actionSchema } from './action-schema.ts'
 import { ApiError } from './errors.ts'
+import { object } from './schema.ts'
 
 /** A profile as agents see it. */
 export type ApiProfile = Omit<ProfileView, 'pid'>
@@ -98,6 +102,10 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
   }
   const visit = object(visitFields, ['url'])
   const capture = object(captureFields, ['format'])
+  const actions = object(
+    { actions: { type: 'array', minItems: 1, maxItems: limits.actionsPerCall, items: actionSchema(limits) }, timeoutMs },
+    ['actions'],
+  )
   const captureUrl = object({ ...visitFields, ...captureFields, profile: { type: 'string' } }, ['url', 'format'])
   const toVisit = ({ url, timeoutMs, allowLogin }: VisitBody, defaultMs = limits.navigationMs): Visit => ({
     url: parseWebUrl(url),
@@ -152,6 +160,20 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     async (request) => ({
       tab: await answer(request, tabs.navigate(request.params.id, toVisit(request.body), request.caller)),
     }),
+  )
+
+  api.get<{ Params: ById }>('/tabs/:id/content', (request) =>
+    answer(request, tabs.content(request.params.id, request.caller)),
+  )
+
+  api.post<{ Params: ById; Body: { actions: Action[]; timeoutMs?: number } }>(
+    '/tabs/:id/actions',
+    { schema: { body: actions } },
+    (request) => {
+      const { actions, timeoutMs = limits.actionMs } = request.body
+      checkActions(actions)
+      return answer(request, tabs.act(request.params.id, actions, timeoutMs, request.caller))
+    },
   )
 
   api.post<{ Params: ById; Body: CaptureBody }>(
@@ -211,8 +233,4 @@ async function sendFile(caller: AbortSignal, reply: FastifyReply, work: Promise<
 /** Stops waiting for the work when the call has ended, for example because the engine stops. */
 function answer<T>(request: FastifyRequest, work: Promise<T>): Promise<T> {
   return unlessAborted(work, request.caller)
-}
-
-function object(properties: Record<string, object>, required: string[]): Record<string, unknown> {
-  return { type: 'object', additionalProperties: false, properties, required }
 }

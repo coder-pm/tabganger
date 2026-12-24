@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { connect } from 'node:net'
+import type { ActionResult } from '../../src/actions.ts'
 import type { TabView } from '../../src/tabs.ts'
 import { TOKEN } from './environment.ts'
 
@@ -13,6 +14,13 @@ export interface Answer {
 export interface FileAnswer {
   headers: Headers
   bytes: Buffer
+}
+
+export interface Failure {
+  message: string
+  tabId: string | undefined
+  index: number | undefined
+  results: Array<ActionResult<TabView>> | undefined
 }
 
 interface CallOptions {
@@ -63,18 +71,18 @@ export class Agent {
     })
   }
 
-  /** Calls and expects an error with this status and code. Returns the message and the tab id. */
+  /** Calls and expects an error with this status and code. Returns the rest of it. */
   async fails(
     status: number,
     code: string,
     method: string,
     path: string,
     options?: CallOptions,
-  ): Promise<{ message: string; tabId: string | undefined }> {
+  ): Promise<Failure> {
     const answer = await this.call(method, path, options)
     assertError(answer, status, code)
-    const { error } = answer.body as { error: { message: string; tabId?: string } }
-    return { message: error.message, tabId: error.tabId }
+    const { message, tabId, index, results } = (answer.body as { error: Partial<Failure> & { message: string } }).error
+    return { message, tabId, index, results }
   }
 
   async openTab(profile: string, url: string, fields: Record<string, unknown> = {}): Promise<TabView> {
@@ -100,12 +108,14 @@ export class Agent {
 export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: number, code: string): void {
   assert.deepEqual([answer.status, (answer.body as { error: { code: string } }).error.code], [status, code])
   const { error } = answer.body as { error: Record<string, unknown> }
-  const { message, tabId } = error
+  const { message, tabId, index, results } = error
   assert.deepEqual(Object.keys(answer.body as object), ['error'])
-  assert.deepEqual(Object.keys(error), ['code', 'message', ...(tabId === undefined ? [] : ['tabId'])])
+  assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
   assert.ok(typeof message === 'string' && message !== '')
   assert.doesNotMatch(message, /[\u2014;!]|, and/, 'the writing rules')
   assert.ok(tabId === undefined || typeof tabId === 'string')
+  assert.ok(index === undefined || Number.isInteger(index))
+  assert.ok(results === undefined || (Array.isArray(results) && results.length === index))
 }
 
 /** Sends the bytes as they are and returns everything that comes back until the end. */

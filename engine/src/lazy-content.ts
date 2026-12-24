@@ -4,6 +4,7 @@ import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
+import type { Pointer } from './pointer.ts'
 import { restore } from './restore.ts'
 
 const POLL_MS = 50
@@ -111,13 +112,14 @@ export function pageSize(page: Page): Promise<PageSize> {
  * Scrolls through the page from its top like a user, so that it loads what it holds back until it is
  * seen. Waits for that and goes back to the given place, also when it fails.
  */
-export async function loadLazyContent(page: Page, step: Step, limits: Limits, back: Place): Promise<void> {
+export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limits, back: Place): Promise<void> {
+  const { page } = pointer
   const network = new Network(page)
   const scroller = await step(() => page.evaluateHandle<Scroller>(SCROLLER))
   let pointed = false
   const putBack = async (): Promise<void> => {
     // Out of the window. In it, the mouse could keep a menu or a preview open in the picture.
-    if (pointed) await page.mouse.move(-1, -1)
+    if (pointed) await pointer.move({ x: -1, y: -1 })
     await page.evaluate(([scroller, place]) => scroller.putBack(place), [scroller, back] as const)
   }
   try {
@@ -141,7 +143,7 @@ export async function loadLazyContent(page: Page, step: Step, limits: Limits, ba
         const point = wheel ? await step(() => page.evaluate((scroller) => scroller.point(), scroller)) : null
         if (point) {
           pointed = true
-          await step(() => page.mouse.move(point.x, point.y))
+          await step(() => pointer.move(point))
           await step(() => page.mouse.wheel(0, distance))
           size = await scrolled(page, step, before)
         }

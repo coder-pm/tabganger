@@ -11,22 +11,52 @@ export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise
   })
 }
 
-/** One API call that works on a tab. Its time runs from the start, also while it waits. */
+/** One API call that works on a tab. Its time runs from the start, also while it waits for other calls. */
 export class Job {
   readonly signal: AbortSignal
-  readonly #timer: NodeJS.Timeout
+  readonly #deadline = new AbortController()
+  #timer: NodeJS.Timeout | undefined
+  /** When the time is up, or null while the clock stands still. */
+  #end: number | null = null
+  /** What was left when the clock stopped. */
+  #left: number
 
   constructor(caller: AbortSignal, timeoutMs: number) {
-    const deadline = new AbortController()
-    this.#timer = setTimeout(() => {
-      deadline.abort(
-        new ApiError('timeout', 'The call did not finish in time. Try again or send a larger timeoutMs.'),
-      )
-    }, timeoutMs)
-    this.signal = AbortSignal.any([caller, deadline.signal])
+    this.signal = AbortSignal.any([caller, this.#deadline.signal])
+    this.#left = timeoutMs
+    this.#start()
+  }
+
+  get remainingMs(): number {
+    return this.#end === null ? this.#left : Math.max(0, this.#end - performance.now())
+  }
+
+  /** Waits for the user. That time does not count. */
+  async offTheClock<T>(work: () => Promise<T>): Promise<T> {
+    this.#stop()
+    try {
+      return await work()
+    } finally {
+      this.#start()
+    }
   }
 
   end(): void {
+    clearTimeout(this.#timer)
+  }
+
+  #start(): void {
+    this.#end = performance.now() + this.#left
+    this.#timer = setTimeout(() => {
+      this.#deadline.abort(
+        new ApiError('timeout', 'The call did not finish in time. Try again or send a larger timeoutMs.'),
+      )
+    }, this.#left)
+  }
+
+  #stop(): void {
+    this.#left = this.remainingMs
+    this.#end = null
     clearTimeout(this.#timer)
   }
 }
@@ -43,14 +73,15 @@ export class JobQueue {
   /** Settles when every job so far is over. Never rejects. */
   #last: Promise<unknown> = Promise.resolve()
 
-  run<T>(job: Job, work: (step: Step) => Promise<T>): Promise<T> {
+  /** The signal fires when the job must end, whoever ends it. */
+  run<T>(job: Job, work: (step: Step, signal: AbortSignal) => Promise<T>): Promise<T> {
     const signal = AbortSignal.any([job.signal, this.#closed.signal])
     const step: Step = async (start) => {
       signal.throwIfAborted()
       return unlessAborted(start(), signal)
     }
     const previous = this.#last
-    const running = step(() => previous).then(() => work(step))
+    const running = step(() => previous).then(() => work(step, signal))
     this.#last = Promise.allSettled([previous, running])
     return running
   }

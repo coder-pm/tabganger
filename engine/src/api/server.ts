@@ -127,7 +127,7 @@ export class ApiServer {
       exposeHeadRoutes: false,
       routerOptions: { maxParamLength: MAX_PARAMETER_LENGTH },
       // By default a field the API does not know is dropped without a word and "7" passes for 7.
-      ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
+      ajv: { customOptions: { removeAdditional: false, coerceTypes: false, discriminator: true } },
       // Without this Node answers a request that has no Host by itself, before the gate.
       http: { requireHostHeader: false },
       // The framework's own answer has another shape and does not pass the gate.
@@ -246,7 +246,13 @@ function frameworkError(error: FastifyError | Error): ApiError {
   return toApiError(error)
 }
 
-function invalidBody([problem]: NonNullable<FastifyError['validation']>): ApiError {
+function invalidBody(problems: NonNullable<FastifyError['validation']>): ApiError {
+  const error = describeProblem(problems)
+  const index = /^\/actions\/(\d+)/.exec(problems[0]?.instancePath ?? '')?.[1]
+  return index === undefined ? error : error.with({ index: Number(index) })
+}
+
+function describeProblem([problem]: NonNullable<FastifyError['validation']>): ApiError {
   // Only fields of the schema are named. The name of an unknown field is a value of the caller.
   if (problem?.keyword === 'additionalProperties') {
     return new ApiError('bad_request', 'The body has a field this call does not take. Remove it and try again.')
@@ -254,7 +260,13 @@ function invalidBody([problem]: NonNullable<FastifyError['validation']>): ApiErr
   if (problem?.keyword === 'required') {
     return new ApiError('bad_request', `The field "${String(problem.params.missingProperty)}" is missing. Add it and try again.`)
   }
-  const field = problem?.instancePath.slice(1)
+  if (problem?.keyword === 'discriminator') {
+    return new ApiError('bad_request', 'The type of an action is missing or unknown. Use click, type, select, upload, scroll, press or wait.')
+  }
+  const field = problem?.instancePath.split('/').at(-1)
+  if (field !== undefined && /^\d+$/.test(field)) {
+    return new ApiError('bad_request', 'Each action must be a JSON object. Correct it and try again.')
+  }
   if (!field) return new ApiError('bad_request', 'The body must be a JSON object. Send one with the fields of this call.')
   return new ApiError('bad_request', `The field "${field}" ${problem?.message}. Correct it and try again.`)
 }

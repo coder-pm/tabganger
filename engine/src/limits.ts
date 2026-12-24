@@ -12,10 +12,28 @@ export interface Limits {
   navigationMs: number
   /** The deadline of a capture when the call names none. */
   captureMs: number
+  /** The deadline of reading a page or of a list of actions when the call names none. */
+  actionMs: number
   /** The longest deadline a call may ask for. */
   maxJobMs: number
   /** The longest time a call may ask to wait for the user to solve a challenge. */
   maxChallengeMs: number
+  /** Actions in one call. */
+  actionsPerCall: number
+  /** The text of a page is cut after this many characters. */
+  textLength: number
+  /** The longest wait that an action may ask for. */
+  waitMs: number
+  /** The largest file an action may upload, in bytes. */
+  uploadBytes: number
+  /** How long an action waits for its element to be visible, enabled and not covered. */
+  readyMs: number
+  /** How long an action waits for a page or a tab that it has opened. */
+  arriveMs: number
+  /** Time for the page to react to an action. */
+  reactMs: number
+  /** All pauses of the mouse and the keyboard are multiplied by this. */
+  pace: number
   /** How many times and how long a page is scrolled before a capture to make it load its rest. */
   lazySteps: number
   lazyMs: number
@@ -41,8 +59,17 @@ export const DEFAULT_LIMITS: Limits = {
   approvalMs: 120_000,
   navigationMs: 30_000,
   captureMs: 60_000,
+  actionMs: 60_000,
   maxJobMs: 300_000,
   maxChallengeMs: 600_000,
+  actionsPerCall: 50,
+  textLength: 200_000,
+  waitMs: 30_000,
+  uploadBytes: 100 * 1024 * 1024,
+  readyMs: 5_000,
+  arriveMs: 5_000,
+  reactMs: 100,
+  pace: 1,
   lazySteps: 60,
   lazyMs: 30_000,
   settleMs: 5_000,

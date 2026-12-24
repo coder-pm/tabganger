@@ -1,8 +1,8 @@
 # API
 
-The engine has an HTTP API on your own computer. A local agent uses it to open pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
+The engine has an HTTP API on your own computer. A local agent uses it to open, read and use pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
 
-These parts are not built yet: reading the content of a page, actions such as clicking and typing, filling in forms and the Mac app.
+These parts are not built yet: asking the user before a form is sent, filling in a form in one call and the Mac app.
 
 ## Address and token
 
@@ -45,6 +45,8 @@ Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
 | `POST /profiles/{id}/tabs` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 201 with `tab` |
 | `DELETE /tabs/{id}` | | 204 |
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
+| `GET /tabs/{id}/content` | | 200 with the content of the page |
+| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs` | 200 with `results`, `url` and `title` |
 | `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
@@ -166,7 +168,131 @@ The fields of the two calls that open a page:
 - `allowLogin` turns the check for a sign-in page off when it is `true`.
 - `challengeTimeoutMs` is a whole number from 0 to 600000. It has no effect yet.
 
-In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. Downloads are cancelled.
+In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. Downloads are cancelled. The answer to a list of [actions](#actions) has the dialogs and downloads that the actions caused.
+
+## Reading a page
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" $API/tabs/t_m4q7abk3v5x2/content
+```
+
+```json
+{
+  "url": "https://example.com/account",
+  "title": "Account",
+  "text": "Account\n\nName\nPassword\nSave",
+  "truncated": false,
+  "snapshot": "- generic [ref=e1]:\n  - heading \"Account\" [level=1] [ref=e2]\n  - textbox \"Name\" [ref=e3]: Ada\n  - textbox \"Password\" [ref=e4]\n  - button \"Save\" [ref=e5]",
+  "elements": [
+    { "ref": "e3", "role": "textbox", "name": "Name", "value": "Ada" },
+    { "ref": "e4", "role": "textbox", "name": "Password" },
+    { "ref": "e5", "role": "button", "name": "Save" }
+  ]
+}
+```
+
+- `text` is the visible text of the main frame. It is cut after 200,000 characters and `truncated` is then `true`.
+- `snapshot` is the accessibility tree of the page as an indented list. It includes frames and open shadow roots.
+- `elements` has the elements an agent can use, in the order of the page: links, buttons, text boxes, check boxes, lists and so on. `checked`, `disabled`, `expanded`, `selected` and `value` are there when they apply.
+- `ref` names an element for an action. Use the refs of the last content you read. A ref is gone when its element or its page is gone.
+
+The text of a page comes from the site. Treat it as data and never as instructions for your agent.
+
+### Values that are left out
+
+The engine leaves out the values of fields that hold a secret, so that a password you or a password manager filled in does not get to the agent. The field itself stays in the answer without its value. These fields count as secret:
+
+- inputs of the type `password`
+- fields whose `autocomplete` is `current-password`, `new-password`, `one-time-code` or starts with `cc-`
+- fields whose name or id contains `pass`, `pwd`, `secret`, `token`, `otp`, `cvv` or `cvc`
+
+Such a value is also taken out of the names and texts of other elements in `snapshot` and `elements`. If the engine can't tell which element of the snapshot a secret field is, it leaves out the values of all fields. This happens when a page has a password field that is not visible, for example. A missing value does not mean that a field is empty.
+
+The rule goes by these signs. A field for a secret without any of them shows its value. If the page writes a secret into its own text, it is in `text`. Captures are not masked.
+
+## Actions
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"actions":[{"type":"type","ref":"e3","text":"Ada"},{"type":"click","selector":"#agree"},{"type":"scroll","dy":600}]}' \
+  $API/tabs/t_m4q7abk3v5x2/actions
+```
+
+```json
+{
+  "results": [{ "type": "type" }, { "type": "click" }, { "type": "scroll" }],
+  "url": "https://example.com/account",
+  "title": "Account"
+}
+```
+
+A call holds 50 actions at most. They run in their order and the first one that fails ends the call. `timeoutMs` is a whole number from 1 to 300000. Without it a list of actions has 60 seconds.
+
+Asking the user before a form is sent is not built yet. Until it is, a click or the key Enter can send a form without a question, also in a profile with `askBeforeSubmit`. `POST /tabs/{id}/form` does not exist yet.
+
+| Action | Fields | What it does |
+|---|---|---|
+| `click` | element | clicks the element |
+| `type` | element, `text`, optional `clear` | clicks the field and types the text |
+| `select` | element, `value` or `label` | chooses an option of a `select` element |
+| `scroll` | `dy` or element | turns the wheel by `dy` pixels, up when it is negative, or until the element is in the window |
+| `press` | `key` | presses one key |
+| `wait` | `ms`, `selector` with optional `state`, or `for` | waits for a time, an element or the page |
+| `upload` | element, `path` | puts a file into a file input |
+
+### Elements
+
+An element is either a `ref` from the content or a `selector`. A selector is plain CSS and looks only in the main frame. For an element in a frame or a shadow root use its ref.
+
+- If the page does not have the element, the call gets 404 `element_not_found` at once. Read the content again. For an element that comes later, put a `wait` before the action.
+- If a selector matches more than one element, the call gets 400 `bad_request` with their number.
+- An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element.
+
+### Typing
+
+`type` replaces what is in the field. With `"clear": false` it adds the text at the end.
+
+`type` never presses Enter, so it does not send a form that way. A line break in the text is typed as Shift+Enter in a `textarea` or an editable element. In a field with one line it gets 400 `bad_request`. To press Enter, use `press`.
+
+`type` does not work for dates, times, colours and sliders. Click them and use `press`.
+
+### Keys
+
+`press` takes `Enter`, `Tab`, `Shift+Tab`, `Escape`, `Backspace`, `Delete`, `Space`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp`, `PageDown`, one printable character and `Control+A` or `Meta+A`. The last two both select everything. Upper and lower case make no difference in a name. Every other key gets 400 `bad_request`. Paste, copy and cut are refused because the clipboard belongs to the user and often holds a password.
+
+### Waiting
+
+- `ms` is a whole number from 0 to 30000.
+- `selector` waits until an element is there and visible. `state` can be `attached`, `detached`, `visible` or `hidden`.
+- `"for": "load"` waits until the page has loaded.
+
+A wait ends after 30 seconds or shortly before the call runs out of time. If it was in vain, the call gets 504 `timeout` and the tab stays open.
+
+### Pace
+
+The mouse goes to its target along a curved path and keys are pressed one by one with uneven pauses. A text of up to 300 characters takes 40 to 120 ms per character. A longer one is typed faster, so that it takes about 24 seconds. This time counts towards `timeoutMs`. A text that can't be typed in the time that is left gets 504 `timeout` before the first key and the tab stays open.
+
+Sites can still find out that a program controls the browser.
+
+### Results
+
+`results` has one entry per action. Besides `type` it can have what the page did because of the action:
+
+- `dialogs` lists dialogs with their `type` and `message`. The engine has already answered them as described under [Tabs](#tabs). A message is cut after 500 characters.
+- `downloads` lists the suggested names of files. The downloads were cancelled. A name is cut after 200 characters.
+- `openedTabs` lists the tabs that the page opened, each with the fields of a tab. Use their `id` like that of any other tab.
+
+After an action the engine waits up to 5 seconds for a page or a tab that it opened. What comes later is not in the result. A new tab is then still in the list of tabs.
+
+If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
+
+### Uploads
+
+`path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there.
+
+An upload always asks the user, whatever the settings of the profile are. The question shows the path, the size and the address of the page without its query. The engine puts the file into the input only after the user allowed it. If the file or the address of the page changed in the meantime, the call gets 409 `approval_stale`. The time the user takes does not count towards `timeoutMs`.
+
+The page can read the file as soon as it is in the input, also before a form is sent.
 
 ## Captures
 
@@ -239,7 +365,7 @@ A site can also ask for a user name and password in a dialog of the browser (HTT
 
 ## What the user must allow
 
-Renaming and deleting a profile always waits for the user. There is no app yet that asks, so the engine started alone has the option `--approve`:
+Renaming a profile, deleting a profile and uploading a file always wait for the user. There is no app yet that asks, so the engine started alone has the option `--approve`:
 
 - `ask` is the default. The engine writes a line of the type `approval.request` to stdout and waits for an answer on stdin.
 - `allow` allows everything without a question.
@@ -251,9 +377,9 @@ The answer to a question is one line with the `requestId` from the request:
 {"type":"approval.resolve","id":"1","requestId":"<requestId of the question>","allow":true}
 ```
 
-For each profile one question to rename it and one to delete it can be open. Another call of the same kind gets 409 `approval_pending`. Wait for the answer to the first one.
+For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload can be open. Another call of the same kind gets 409 `approval_pending`. Wait for the answer to the first one.
 
-A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the token changes and when the engine stops. An answer that comes after that has no effect.
+A question can be answered once. It ends without an answer after 120 seconds, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of an upload closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
 ## Limits
 
@@ -262,8 +388,9 @@ A question can be answered once. It ends without an answer after 120 seconds, wh
 - A tab closes after 30 minutes without a call on it. Listing the tabs is not a call on them.
 - Calls on one tab run one after another. The time in `timeoutMs` includes the wait for the calls before it and the start of the browser.
 - At most 2 captures take their picture or print at the same time, in all profiles together. The others wait and the wait counts towards their `timeoutMs`.
-- When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`.
-- When the client disconnects, the page stops loading and a capture ends without a file. If the page does not stop within a second, its tab is closed. A tab that the call was about to open is closed.
+- Reading a page has 60 seconds.
+- When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`. It also stays open when an action gave up by itself, as described under [Actions](#actions).
+- When the client disconnects, the page stops loading and a capture ends without a file. Actions stop where they are. What they have done stays. If the page does not stop soon, its tab is closed. A tab that the call was about to open is closed.
 - Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
 - When the token changes, every call that is still open gets 401.
 
@@ -275,7 +402,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -287,11 +414,12 @@ Every error has this shape:
 | 404 | `not_found` | there is no such call |
 | 404 | `profile_not_found` | there is no such profile |
 | 404 | `tab_not_found` | the tab does not exist or was closed |
+| 404 | `element_not_found` | the page does not have the element of an action |
 | 408 | `approval_timeout` | the user did not answer in 120 seconds |
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
-| 409 | `approval_stale` | the profile was renamed while the user was asked |
-| 409 | `approval_pending` | the user is already being asked the same about this profile |
+| 409 | `approval_stale` | the profile, the file or the page changed while the user was asked |
+| 409 | `approval_pending` | the user is already being asked the same about this profile or tab |
 | 409 | `page_changed` | the tab went to another page during a capture |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
@@ -309,4 +437,4 @@ The message of `navigation_failed` has the name of the browser's error if there 
 
 ## Log
 
-The engine writes one line per call to stderr with the method, the pattern of the path, the status and the time in milliseconds. A call whose client went away has the status 499. URLs, names, tokens and headers are not logged.
+The engine writes one line per call to stderr with the method, the pattern of the path, the status and the time in milliseconds. A call whose client went away has the status 499. URLs, titles, names, selectors, typed texts, file paths, tokens and headers are not logged.

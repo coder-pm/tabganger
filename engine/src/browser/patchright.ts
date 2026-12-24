@@ -157,6 +157,8 @@ export class PatchrightSession implements BrowserSession {
   readonly #pages = new Map<string, Page>()
   /** For a tab that a page has opened, the tab of that page. */
   readonly #openers = new Map<string, Page>()
+  /** The same for the tabs that are still on their way to the listener. */
+  readonly #arriving = new Map<string, Page>()
   /** For a new tab, settles when it is known whether it belongs to an agent. Never rejects. */
   readonly #adopting = new WeakMap<Page, Promise<void>>()
   #onPopup: (opener: Page | null, popup: Page) => void = () => {}
@@ -253,6 +255,10 @@ export class PatchrightSession implements BrowserSession {
     this.#onPopup = listener
   }
 
+  isOpening(page: Page): boolean {
+    return [...this.#arriving.values()].includes(page)
+  }
+
   close(): Promise<void> {
     this.#closing ??= this.#close()
     return this.#closing
@@ -318,10 +324,12 @@ export class PatchrightSession implements BrowserSession {
         if (openerId === undefined || !this.#agentTargets.has(openerId)) return
         this.#agentTargets.add(targetId)
         const opener = this.#pages.get(openerId)
-        if (opener) this.#openers.set(targetId, opener)
+        if (!opener) return
+        this.#openers.set(targetId, opener)
+        this.#arriving.set(targetId, opener)
       })
       protocol.on('Target.targetDestroyed', ({ targetId }) => {
-        for (const known of [this.#agentTargets, this.#pages, this.#openers]) known.delete(targetId)
+        for (const known of [this.#agentTargets, this.#pages, this.#openers, this.#arriving]) known.delete(targetId)
       })
       await protocol.send('Target.setDiscoverTargets', { discover: true })
     } catch (error) {
@@ -361,7 +369,9 @@ export class PatchrightSession implements BrowserSession {
   /** Notes the browser's own id of an agent's tab, for the tabs that its pages open. */
   async #remember(page: Page, known: string | null = null): Promise<void> {
     const target = known ?? (await this.#targetOf(page))
-    if (target === null || page.isClosed()) return
+    if (target === null) return
+    this.#arriving.delete(target)
+    if (page.isClosed()) return
     this.#agentTargets.add(target)
     this.#pages.set(target, page)
   }

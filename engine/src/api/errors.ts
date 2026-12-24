@@ -35,25 +35,34 @@ export const API_ERRORS = {
 
 export type ApiErrorCode = keyof typeof API_ERRORS
 
+/** What an error can carry besides its code and message. */
+interface ErrorDetails {
+  /** A tab the call left open. */
+  tabId?: string
+  /** The position of the action that failed. */
+  index?: number
+  /** The results of the actions before it. */
+  results?: object[]
+}
+
 /** An error an agent gets. The message must not repeat a URL, a token or a value from the call. */
 export class ApiError extends Error {
   readonly code: ApiErrorCode
-  /** A tab the call left open. */
-  readonly tabId: string | undefined
+  readonly details: ErrorDetails
 
-  constructor(code: ApiErrorCode, message: string, tabId?: string) {
+  constructor(code: ApiErrorCode, message: string, details: ErrorDetails = {}) {
     super(message)
     this.name = 'ApiError'
     this.code = code
-    this.tabId = tabId
+    this.details = details
   }
 
   get status(): number {
     return API_ERRORS[this.code]
   }
 
-  withTab(tabId: string): ApiError {
-    return new ApiError(this.code, this.message, tabId)
+  with(details: ErrorDetails): ApiError {
+    return new ApiError(this.code, this.message, { ...this.details, ...details })
   }
 }
 
@@ -68,8 +77,9 @@ export class EndedError extends ApiError {
   }
 }
 
-export function errorBody({ code, message, tabId }: ApiError): Record<string, unknown> {
-  return { error: tabId === undefined ? { code, message } : { code, message, tabId } }
+export function errorBody({ code, message, details: { tabId, index, results } }: ApiError): Record<string, unknown> {
+  // JSON leaves out the fields that are undefined.
+  return { error: { code, message, tabId, index, results } }
 }
 
 /** What an agent may know about any error. */

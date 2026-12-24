@@ -12,6 +12,7 @@ import { loadLazyContent, pageSize } from './lazy-content.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { joinPngs } from './png.ts'
+import type { Pointer } from './pointer.ts'
 import { restore } from './restore.ts'
 import { within } from './time.ts'
 
@@ -44,7 +45,8 @@ interface Tools {
   line: Line
 }
 
-export async function capturePage(page: Page, options: CaptureOptions, { step, limits, tmpDir, line }: Tools): Promise<Capture> {
+export async function capturePage(pointer: Pointer, options: CaptureOptions, { step, limits, tmpDir, line }: Tools): Promise<Capture> {
+  const { page } = pointer
   const { format } = options
   const change = new AbortController()
   let last: Promise<unknown> = Promise.resolve()
@@ -68,7 +70,7 @@ export async function capturePage(page: Page, options: CaptureOptions, { step, l
     await samePage(() => session.send('Page.enable'))
     const { left, top } = await samePage(() => pageSize(page))
     const back = format === 'png' && !options.fullPage ? { left, top } : { left: 0, top: 0 }
-    await loadLazyContent(page, samePage, limits, back)
+    await loadLazyContent(pointer, samePage, limits, back)
 
     const target = await openTempFile(tmpDir)
     file = target

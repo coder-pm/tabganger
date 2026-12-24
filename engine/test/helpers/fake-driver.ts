@@ -54,6 +54,10 @@ export class FakeSession implements BrowserSession {
 
   onPopup(): void {}
 
+  isOpening(): boolean {
+    return false
+  }
+
   close(): Promise<void> {
     this.closes++
     if (this.stuck) return new Promise((resolve) => this.onClosed(resolve))

@@ -14,6 +14,7 @@ import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
+import { captureLog } from '../helpers/log.ts'
 import { pickPort } from '../helpers/ports.ts'
 import { waitFor } from '../helpers/wait.ts'
 
@@ -48,16 +49,6 @@ async function nextQuestion(engine: TestEngine, count = 1): Promise<ApprovalRequ
   assert.ok(last)
   const { requestId, kind, profileId, profileName, url, expiresAt, summary } = last
   return { requestId, kind, profileId, profileName, url, expiresAt, summary }
-}
-
-/** Everything the engine logs from here on. */
-function captureLog(t: TestContext): () => string {
-  let text = ''
-  t.mock.method(process.stderr, 'write', (chunk: string) => {
-    text += chunk
-    return true
-  })
-  return () => text
 }
 
 // Status and profiles
@@ -156,6 +147,13 @@ test('the limits are the ones in the documentation', () => {
       approvalMs: number(/(?:answer after|answer in) (\d+) seconds/g) * 1_000,
       navigationMs: number(/from 1 to 300000\. The default is (\d+)\.\n/g),
       captureMs: number(/from 1 to 300000\. The default is (\d+)\. It covers/g),
+      actionMs: number(/a list of actions has (\d+) seconds/g) * 1_000,
+      actionsPerCall: number(/holds (\d+) actions at most/g),
+      textLength: number(/main frame\. It is cut after ([\d,]+) characters/g),
+      waitMs: number(/`ms` is a whole number from 0 to (\d+)/g),
+      uploadBytes: number(/regular file of (\d+) MB at most/g) * 1024 * 1024,
+      readyMs: number(/waits up to (\d+) seconds for its element/g) * 1_000,
+      arriveMs: number(/waits up to (\d+) seconds for a page or a tab/g) * 1_000,
       maxJobMs: number(/`timeoutMs` is a whole number from 1 to (\d+)/g),
       maxChallengeMs: number(/`challengeTimeoutMs` is a whole number from 0 to (\d+)/g),
       lazySteps: number(/scrolls (\d+) steps/g),
@@ -168,6 +166,8 @@ test('the limits are the ones in the documentation', () => {
       quietMs: DEFAULT_LIMITS.quietMs,
       sliceHeight: DEFAULT_LIMITS.sliceHeight,
       slicePixels: DEFAULT_LIMITS.slicePixels,
+      reactMs: DEFAULT_LIMITS.reactMs,
+      pace: DEFAULT_LIMITS.pace,
     },
     DEFAULT_LIMITS,
   )

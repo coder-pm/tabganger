@@ -7,6 +7,7 @@ import { launchSettings, PatchrightDriver } from '../../src/browser/patchright.t
 import { capturePage } from '../../src/capture.ts'
 import { Line } from '../../src/jobs.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
+import { Pointer } from '../../src/pointer.ts'
 import { MARKS, SECTION, sectionColour, startSite } from '../site/server.ts'
 import {
   assertNothingLeft,
@@ -172,9 +173,10 @@ test('a screen with two device pixels per CSS pixel', async (t) => {
   const context = await (await import('patchright')).chromium.launchPersistentContext(userDataDir, { ...settings, args })
   onCleanup(t, () => context.close())
   const page = firstTab(context)
+  const pointer = new Pointer(page)
   const tools = { step: <T>(work: () => Promise<T>) => work(), limits: DEFAULT_LIMITS, tmpDir, line: new Line(1) }
   const take = async (fullPage: boolean): Promise<Pixels> => {
-    const { file, size } = await capturePage(page, { format: 'png', fullPage }, tools)
+    const { file, size } = await capturePage(pointer, { format: 'png', fullPage }, tools)
     const bytes = Buffer.alloc(size)
     await file.read(bytes, 0, size, 0)
     await file.close()

@@ -96,3 +96,16 @@ test('a line lets two works run and the next one when a place is free', async ()
   ends.get('d')?.resolve()
   await Promise.all([c, d])
 })
+
+test('the clock of a job stands still while the user is asked', async () => {
+  const job = new Job(caller(), 120)
+  await sleep(40)
+  assert.equal(await job.offTheClock(() => sleep(200).then(() => 'answered')), 'answered')
+  assert.equal(job.signal.aborted, false)
+  assert.ok(job.remainingMs > 20 && job.remainingMs <= 82, String(job.remainingMs))
+  // What is left still counts, also when the question failed.
+  await assert.rejects(job.offTheClock(() => Promise.reject(new Error('denied'))), { message: 'denied' })
+  await sleep(110)
+  assert.equal((job.signal.reason as ApiError).code, 'timeout')
+  assert.equal(job.remainingMs, 0)
+})

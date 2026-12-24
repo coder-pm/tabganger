@@ -1,0 +1,347 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { ElementHandle, Frame, Page } from 'patchright'
+import { ApiError } from './api/errors.ts'
+import { askPage } from './ask-page.ts'
+import { errorFields } from './errors.ts'
+import type { Point, Random, Size } from './human.ts'
+import { between, keyPauses, mousePath, wheelSteps } from './human.ts'
+import type { Job, Step } from './jobs.ts'
+import type { Limits } from './limits.ts'
+import { log } from './log.ts'
+import type { Pointer } from './pointer.ts'
+
+/** A tab that closes fails the browser calls a moment before the news arrives. */
+export const NEWS_MS = 250
+/** Kept from the time of a call, so that an action that fails can still say why. */
+export const SPARE_MS = 250
+const AIM_TRIES = 3
+/** The least time one key takes on its way to the page. */
+const KEY_COST_MS = 2
+/** Shorter pauses than this are kept on average. The timer is not exact enough for each of them. */
+const EXACT_PAUSE_MS = 20
+
+/** The keys of the browser library for names that differ from ours or from system to system. */
+const KEY_PRESSES: Record<string, string> = {
+  'Meta+A': 'ControlOrMeta+a',
+  'Control+A': 'ControlOrMeta+a',
+  TextEnd: process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End',
+}
+
+type State = 'visible' | 'enabled' | 'editable' | 'stable'
+
+const NOT_READY: Record<State, string> = {
+  visible: 'The element is not visible. Wait for it or read the content again, then try again.',
+  enabled: 'The element is disabled. Do first what the page needs to enable it, then try again.',
+  editable: 'The element can not be edited, because it is disabled or read only. Choose another one.',
+  stable: 'The element does not stop moving. Wait a moment, then try again.',
+}
+
+/** The part of an element in the page that the functions here use. */
+interface PageNode {
+  isConnected: boolean
+  isContentEditable: boolean
+  ownerDocument: { defaultView: { getComputedStyle(node: PageNode): { borderLeftWidth: string; borderTopWidth: string } } }
+  getRootNode(): { activeElement: PageNode | null }
+  contains(node: PageNode): boolean
+  getBoundingClientRect(): Point & Size
+  getClientRects(): Iterable<Point & Size>
+}
+
+/** Where a click goes. All places are in CSS pixels. */
+export interface ClickSpot {
+  frame: Frame
+  element: ElementHandle
+  /** In the window. */
+  point: Point
+  /** The same point from the inner edge of the border of the element. */
+  position: Point
+  /** Where the element was when the point was chosen. */
+  box: Point
+}
+
+interface HandOptions {
+  pointer: Pointer
+  step: Step
+  job: Job
+  limits: Limits
+  random: Random
+  /** Whether the tab is on its way to another page. */
+  isLeaving: () => boolean
+}
+
+/** Moves the mouse and presses the keys of one tab at the pace of a person. */
+export class Hand {
+  readonly #page: Page
+  readonly #pointer: Pointer
+  readonly #step: Step
+  readonly #job: Job
+  readonly #limits: Limits
+  readonly #random: Random
+  readonly #isLeaving: () => boolean
+
+  constructor({ pointer, step, job, limits, random, isLeaving }: HandOptions) {
+    this.#page = pointer.page
+    this.#pointer = pointer
+    this.#step = step
+    this.#job = job
+    this.#limits = limits
+    this.#random = random
+    this.#isLeaving = isLeaving
+  }
+
+  async click(element: ElementHandle): Promise<void> {
+    await this.ready(element, 'enabled')
+    const frame = await this.with(element, () => element.ownerFrame())
+    if (!frame) throw elementGone()
+    for (let n = 0; n < AIM_TRIES; n++) {
+      await this.bring(element)
+      const spot = await this.#aim(frame, element)
+      if (!spot || !(await this.#checkClick(spot))) continue
+      await this.#moveTo(spot.point)
+      // The page can have changed while the mouse was on its way.
+      if (await this.#checkClick(spot)) return this.#pressButton(spot)
+    }
+    throw notReady('stable')
+  }
+
+  /**
+   * Every click comes through here twice: when its point is chosen and again right before the button
+   * goes down. Returns false when the element is not where it was.
+   */
+  async #checkClick({ element, box }: ClickSpot): Promise<boolean> {
+    const now = await this.with(element, () => element.boundingBox())
+    return now !== null && Math.abs(now.x - box.x) < 1 && Math.abs(now.y - box.y) < 1
+  }
+
+  /** Every key comes through here under its one name, as `parseKey` returns it. */
+  async pressKey(key: string, holdMs = 0): Promise<void> {
+    const { keyboard } = this.#page
+    const options = { delay: holdMs }
+    // A single character may be one that the keyboard has no key for. Only `type` takes those.
+    const single = [...key].length === 1
+    await this.#step(() => (single ? keyboard.type(key, options) : keyboard.press(KEY_PRESSES[key] ?? key, options)))
+  }
+
+  /** Every choice in a select comes through here. The browser sets it, because its list is no part of the page. */
+  async choose(element: ElementHandle, index: number): Promise<void> {
+    await this.ready(element, 'enabled')
+    await this.with(element, () => element.selectOption({ index }, { timeout: this.#patience() }))
+  }
+
+  /** Fails at once when the time of the call is not enough for the text. */
+  planText(text: string): number[] {
+    const pauses = keyPauses([...text].length, this.#random).map((pause) => pause * this.#limits.pace)
+    const needed = pauses.reduce((sum, pause) => sum + Math.max(pause, KEY_COST_MS), 0)
+    this.needs(needed, 'The text is too long for the time that is left. Send a larger timeoutMs or split the text. Nothing was typed.')
+    return pauses
+  }
+
+  /** Types into whatever has the focus. A line break is a new line and never sends a form. */
+  async typeText(text: string, pauses: number[]): Promise<void> {
+    let due = performance.now()
+    for (const [n, character] of [...text].entries()) {
+      await this.#pause(due - performance.now())
+      const pause = pauses[n] ?? 0
+      const started = performance.now()
+      const key = character === '\n' ? 'Shift+Enter' : character === ' ' ? 'Space' : character
+      await this.pressKey(key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
+      due = (pause < EXACT_PAUSE_MS ? due : started) + pause
+    }
+  }
+
+  /** Gives the element the focus if a click has not done that. */
+  async focus(element: ElementHandle): Promise<void> {
+    const focused = (): Promise<boolean> =>
+      this.with(element, () =>
+        element.evaluate((node: PageNode) => {
+          const active = node.getRootNode().activeElement
+          return active === node || Boolean(node.isContentEditable && active?.isContentEditable && active.contains(node))
+        }),
+      )
+    if (await focused()) return
+    await this.with(element, () => element.focus())
+    if (!(await focused())) {
+      throw new ApiError('bad_request', 'The element does not take the focus, so nothing was typed. Choose another one.')
+    }
+  }
+
+  /** Turns the wheel where the mouse is. */
+  async turnWheel(distance: number): Promise<void> {
+    if (!this.#pointer.at) {
+      const { width, height } = await this.#window()
+      await this.#moveTo({
+        x: Math.round(width * between(0.4, 0.6, this.#random)),
+        y: Math.round(height * between(0.4, 0.6, this.#random)),
+      })
+    }
+    for (const turn of wheelSteps(distance, this.#random)) {
+      await this.#step(() => this.#page.mouse.wheel(0, turn))
+      await this.#pause(between(20, 70, this.#random) * this.#limits.pace)
+    }
+  }
+
+  /** Scrolls until the element is in the window. */
+  async bring(element: ElementHandle): Promise<void> {
+    const box = await this.with(element, () => element.boundingBox())
+    const { height } = await this.#window()
+    const middle = box ? box.y + box.height / 2 : 0
+    if (box && (middle < 0 || middle > height)) {
+      await this.turnWheel(Math.round(middle - height / 2))
+      await this.ready(element, 'stable')
+    }
+    // For boxes with their own scrollbar and for what the wheel did not reach.
+    await this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() }))
+  }
+
+  /** Waits until the element is visible, stands still and has the state. */
+  async ready(element: ElementHandle, state: State): Promise<void> {
+    const end = Date.now() + this.#patience()
+    for (const one of new Set<State>(['visible', state, 'stable'])) {
+      try {
+        await this.with(element, () => element.waitForElementState(one, { timeout: Math.max(1, end - Date.now()) }))
+      } catch (error) {
+        throw isTimeoutError(error) ? notReady(one) : error
+      }
+    }
+  }
+
+  /** Does something with an element. Fails with `element_not_found` when the page has removed it. */
+  async with<T>(element: ElementHandle, work: () => Promise<T>): Promise<T> {
+    try {
+      return await this.#step(work)
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      // While the tab waits for another page, this one does not answer the question below.
+      if (isTimeoutError(error) && this.#isLeaving()) throw error
+      const connected = await this.#step(() => element.evaluate((node: PageNode) => node.isConnected).catch(() => false))
+      if (connected) throw error
+      // A tab that closes looks the same for a moment.
+      await this.#step(() => sleep(NEWS_MS))
+      throw elementGone()
+    }
+  }
+
+  /** Fails when the call has less time left than this. The tab stays open, because nothing has started. */
+  needs(ms: number, message: string): void {
+    if (ms > this.#job.remainingMs) throw new ApiError('timeout', message)
+  }
+
+  /** Picks a random point in the middle part of what can be seen of the element. Null when nothing can. */
+  async #aim(frame: Frame, element: ElementHandle): Promise<ClickSpot | null> {
+    const box = await this.with(element, () => element.boundingBox())
+    if (!box) return null
+    const { border, parts } = await this.with(element, () =>
+      element.evaluate((node: PageNode) => {
+        const outer = node.getBoundingClientRect()
+        const style = node.ownerDocument.defaultView.getComputedStyle(node)
+        return {
+          border: { x: parseInt(style.borderLeftWidth) || 0, y: parseInt(style.borderTopWidth) || 0 },
+          // A link that goes over several lines has one part on each.
+          parts: [...node.getClientRects()].map(({ x, y, width, height }) => ({ x: x - outer.x, y: y - outer.y, width, height })),
+        }
+      }),
+    )
+    const window = await this.#window()
+    const seen = parts.map((part) => {
+      const [left, top] = [Math.max(0, box.x + part.x), Math.max(0, box.y + part.y)]
+      return {
+        left,
+        top,
+        width: Math.min(window.width, box.x + part.x + part.width) - left,
+        height: Math.min(window.height, box.y + part.y + part.height) - top,
+      }
+    })
+    const [largest] = seen
+      .filter(({ width, height }) => width > 0 && height > 0)
+      .sort((a, b) => b.width * b.height - a.width * a.height)
+    if (!largest) return null
+    const point = {
+      x: largest.left + largest.width * between(0.3, 0.7, this.#random),
+      y: largest.top + largest.height * between(0.3, 0.7, this.#random),
+    }
+    const position = { x: point.x - box.x - border.x, y: point.y - box.y - border.y }
+    return { frame, element, point, position, box: { x: box.x, y: box.y } }
+  }
+
+  /** The browser library checks once more that the element can be clicked at this point. */
+  async #pressButton({ element, position }: ClickSpot): Promise<void> {
+    const delay = between(40, 110, this.#random) * this.#limits.pace
+    try {
+      await this.with(element, () => element.click({ position, delay, timeout: this.#patience() }))
+    } catch (error) {
+      if (!isTimeoutError(error)) throw error
+      // The click is done and the next page is slow.
+      if (this.#isLeaving()) return
+      throw new ApiError(
+        'bad_request',
+        'The click did not get through. Something covers the element or the page is busy. Read the content again before you repeat it.',
+      )
+    }
+  }
+
+  async #moveTo(to: Point): Promise<void> {
+    const window = await this.#window()
+    const { at } = this.#pointer
+    // From outside, the mouse comes in over an edge.
+    const from = at && at.x < window.width && at.y < window.height ? at : this.#edge(window)
+    for (const point of mousePath(from, to, window, this.#random).slice(at === from ? 1 : 0)) {
+      const due = performance.now() + between(8, 20, this.#random) * this.#limits.pace
+      await this.#step(() => this.#pointer.move(point))
+      await this.#pause(due - performance.now())
+    }
+  }
+
+  #edge({ width, height }: Size): Point {
+    const along = this.#random()
+    return this.#random() < 0.5
+      ? { x: Math.floor(along * width), y: 0 }
+      : { x: this.#random() < 0.5 ? 0 : width - 1, y: Math.floor(along * height) }
+  }
+
+  #window(): Promise<Size> {
+    return this.#step(() => askPage<Size>(this.#page, '({ width: innerWidth, height: innerHeight })'))
+  }
+
+  /** How long to wait for an element, within the time of the call. */
+  #patience(): number {
+    return Math.max(1, Math.min(this.#limits.readyMs, this.#job.remainingMs - SPARE_MS))
+  }
+
+  async #pause(ms: number): Promise<void> {
+    if (ms >= 1) await this.#step(() => sleep(ms))
+  }
+}
+
+export function elementGone(): ApiError {
+  return new ApiError(
+    'element_not_found',
+    'The page does not have this element, or no longer. Read the content again and use a ref from there.',
+  )
+}
+
+export function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
+}
+
+function notReady(state: State): ApiError {
+  return new ApiError('bad_request', NOT_READY[state])
+}
+
+/**
+ * Lets a tab draw at full speed also when it is not in front. The browser draws such a tab about once
+ * a second and each move of the mouse waits for that. A recording of a few pixels, which nobody looks
+ * at and the page can't see, keeps it awake. Returns what ends it.
+ */
+export async function keepDrawing(page: Page): Promise<() => Promise<void>> {
+  const protocol = await page.context().newCDPSession(page)
+  protocol.on('Page.screencastFrame', ({ sessionId }) => {
+    // Fails when the recording has just ended.
+    protocol.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+  })
+  try {
+    await protocol.send('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 })
+  } catch (error) {
+    if (!page.isClosed()) log.warn('a tab may react slowly', errorFields(error))
+  }
+  return () => protocol.detach()
+}

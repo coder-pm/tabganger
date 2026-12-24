@@ -1,0 +1,14 @@
+{
+  "type": "approval.request",
+  "requestId": "r_example",
+  "kind": "upload",
+  "profileId": "p_k3v5x2m4q7ab",
+  "profileName": "work",
+  "url": "https://example.com/form",
+  "expiresAt": "2026-12-23T21:01:00.000Z",
+  "summary": {
+    "path": "/tmp/tabganger-example/report.pdf",
+    "size": 1234,
+    "target": "https://example.com/form"
+  }
+}

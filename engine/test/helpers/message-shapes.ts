@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { isAbsolute } from 'node:path'
 import { APPROVAL_CLOSED_REASONS, BROWSER_STATUSES, ERROR_CODES, FATAL_CODES, PROFILE_STATUSES } from '../../src/protocol.ts'
 
 type Check = (value: unknown, path: string) => void
@@ -53,6 +54,11 @@ const profile = object({
 const SUMMARIES: Record<string, Check> = {
   'profile.delete': object({ name: text, createdAt: time }),
   'profile.rename': object({ from: text, to: text }),
+  upload: object({
+    path: (value, path) => assert.ok(typeof value === 'string' && isAbsolute(value), path),
+    size: number,
+    target: (value, path) => assert.match(String(value), /^https?:\/\/[^?#]+$/, path),
+  }),
 }
 
 const approvalFields = {

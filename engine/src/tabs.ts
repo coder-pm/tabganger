@@ -1,17 +1,25 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Page } from 'patchright'
+import type { Action, ActionResult, UploadSummary } from './actions.ts'
+import { runActions } from './actions.ts'
 import type { ApiErrorCode } from './api/errors.ts'
 import { ApiError, EndedError, toApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
+import type { PageContent } from './content.ts'
+import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
+import { keepDrawing } from './hand.ts'
+import { Happenings } from './happenings.ts'
 import { randomId } from './ids.ts'
 import type { Step } from './jobs.ts'
 import { Job, JobQueue, Line, unlessAborted } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
+import { Pointer } from './pointer.ts'
+import { restore } from './restore.ts'
 import { within } from './time.ts'
 import { sentToSignIn } from './urls.ts'
 
@@ -19,6 +27,8 @@ const READ_LIMIT_MS = 1_000
 const STOP_LOADING_LIMIT_MS = 1_000
 const ERROR_PAGE_LIMIT_MS = 1_000
 const CLOSED_SIGN_MS = 250
+/** What an action may still need to end after the time it waits for its element. */
+const LEFTOVER_MS = 1_000
 
 /** After these the tab stays open: the user has to do something there, or it has another page to look at. */
 const KEEPS_TAB = new Set<ApiErrorCode>(['login_required', 'challenge_required', 'page_changed'])
@@ -44,6 +54,19 @@ export interface Visit {
   timeoutMs: number
 }
 
+export interface ActionsAnswer {
+  results: Array<ActionResult<TabView>>
+  url: string
+  title: string
+}
+
+/** A question about a tab for the user. */
+export interface TabQuestion {
+  tabId: string
+  profileId: string
+  summary: UploadSummary
+}
+
 export interface OpenPage {
   session: BrowserSession
   page: Page
@@ -54,7 +77,10 @@ interface Tab {
   readonly profileId: string
   readonly session: BrowserSession
   readonly page: Page
+  readonly pointer: Pointer
   readonly jobs: JobQueue
+  /** Set while a list of actions runs. */
+  happenings: Happenings<Tab> | null
   /** Calls that run or wait. The tab is not idle while there is one. */
   calls: number
   idle: NodeJS.Timeout | undefined
@@ -66,6 +92,8 @@ interface Tab {
 
 interface Options {
   limits: Limits
+  /** No file in here is uploaded. */
+  dataDir: string
   /** For captures on their way to the client. */
   tmpDir: string
   /**
@@ -73,13 +101,17 @@ interface Options {
    * once the signal has fired.
    */
   openPage: (profileId: string, signal: AbortSignal) => Promise<OpenPage>
+  /** Resolves when the user allows an upload. The signal withdraws the question. */
+  askUpload: (question: TabQuestion, signal: AbortSignal) => Promise<void>
 }
 
 /** The tabs of agents. Tabs the user opened are not in here. */
 export class Tabs {
   readonly #limits: Limits
+  readonly #dataDir: string
   readonly #tmpDir: string
   readonly #openPage: Options['openPage']
+  readonly #askUpload: Options['askUpload']
   readonly #captures: Line
   readonly #tabs = new Map<string, Tab>()
   /** Pages of tabs that the engine has closed. */
@@ -87,10 +119,12 @@ export class Tabs {
   /** Profile ids, one entry for each tab that is on its way. */
   #opening: string[] = []
 
-  constructor({ limits, tmpDir, openPage }: Options) {
+  constructor({ limits, dataDir, tmpDir, openPage, askUpload }: Options) {
     this.#limits = limits
+    this.#dataDir = dataDir
     this.#tmpDir = tmpDir
     this.#openPage = openPage
+    this.#askUpload = askUpload
     this.#captures = new Line(limits.capturesAtOnce)
   }
 
@@ -153,7 +187,7 @@ export class Tabs {
           return work(tab, step)
         })
       } catch (error) {
-        if (error instanceof ApiError && KEEPS_TAB.has(error.code)) throw error.withTab(tab.id)
+        if (error instanceof ApiError && KEEPS_TAB.has(error.code)) throw error.with({ tabId: tab.id })
         await this.#closeQuietly(tab)
         throw error
       }
@@ -182,19 +216,112 @@ export class Tabs {
     }))
   }
 
+  content(tabId: string, caller: AbortSignal): Promise<PageContent> {
+    return this.#onTab(tabId, this.#limits.actionMs, caller, (tab, step, _job, signal) =>
+      this.#cleanEnd(tab, step, signal, async (step) => {
+        try {
+          return await readContent(tab.page, step, this.#limits)
+        } catch (error) {
+          if (error instanceof ApiError) throw error
+          // A tab that is being closed looks the same for a moment.
+          await step(() => sleep(CLOSED_SIGN_MS))
+          log.error('a page could not be read', errorFields(error))
+          throw new ApiError('internal', 'The page could not be read. It may have changed at that moment. Try again.')
+        }
+      }),
+    )
+  }
+
+  /** Checked with checkActions. */
+  act(tabId: string, actions: Action[], timeoutMs: number, caller: AbortSignal): Promise<ActionsAnswer> {
+    return this.#onTab(tabId, timeoutMs, caller, (tab, step, job, signal) =>
+      this.#cleanEnd(tab, step, signal, (step) => this.#act(tab, actions, step, job, signal)),
+    )
+  }
+
+  async #act(tab: Tab, actions: Action[], step: Step, job: Job, signal: AbortSignal): Promise<ActionsAnswer> {
+    const { id: tabId, profileId, page, pointer } = tab
+    const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page))
+    tab.happenings = happenings
+    const awake = keepDrawing(page)
+    try {
+      await step(() => awake)
+      const results = await runActions(actions, {
+        pointer,
+        step,
+        job,
+        limits: this.#limits,
+        happenings,
+        dataDir: this.#dataDir,
+        askUpload: (summary) => step(() => this.#askUpload({ tabId, profileId, summary }, signal)),
+      })
+      await this.#look(tab, step)
+      return { results: await this.#viewResults(results, step), url: page.url(), title: tab.title }
+    } catch (error) {
+      if (!(error instanceof ApiError) || !error.details.results) throw error
+      const results = error.details.results as Array<ActionResult<Tab>>
+      // Not as a step: the call may have ended.
+      throw error.with({ results: await this.#viewResults(results, (work) => work()) })
+    } finally {
+      tab.happenings = null
+      happenings.stop()
+      // Also when the call ended before the recording had started.
+      await restore(page, awake.then((letSleep) => letSleep()))
+    }
+  }
+
+  /** Puts the tabs in the results into the form an agent gets. */
+  #viewResults(results: Array<ActionResult<Tab>>, step: Step): Promise<Array<ActionResult<TabView>>> {
+    return Promise.all(
+      results.map(async ({ openedTabs, ...result }) => {
+        if (!openedTabs) return result
+        const open = openedTabs.filter(({ id }) => this.#tabs.has(id))
+        await Promise.all(open.map((tab) => this.#look(tab, step)))
+        return { ...result, openedTabs: open.map(view) }
+      }),
+    )
+  }
+
+  /** Reads title and status if the page answers soon. Else what was last known has to do. */
+  async #look(tab: Tab, step: Step): Promise<void> {
+    await step(() => within(readPage(tab), READ_LIMIT_MS).catch(() => false))
+  }
+
+  /**
+   * When a call ends early, waits for the piece of work that is still under way, so that the next
+   * call does not start beside it. Closes the tab if it does not end.
+   */
+  async #cleanEnd<T>(tab: Tab, step: Step, signal: AbortSignal, work: (step: Step) => Promise<T>): Promise<T> {
+    let last: Promise<unknown> = Promise.resolve()
+    try {
+      return await work((start) =>
+        step(() => {
+          const running = start()
+          last = running
+          return running
+        }),
+      )
+    } catch (error) {
+      const over = !signal.aborted || isTimeout(error) || tab.page.isClosed()
+      const ended = last.catch(() => {})
+      if (!over && !(await within(ended, this.#limits.readyMs + LEFTOVER_MS))) await this.#closeQuietly(tab)
+      throw error
+    }
+  }
+
   async #onTab<T>(
     tabId: string,
     timeoutMs: number,
     caller: AbortSignal,
-    work: (tab: Tab, step: Step, job: Job) => Promise<T>,
+    work: (tab: Tab, step: Step, job: Job, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const tab = this.#get(tabId)
     const job = new Job(caller, timeoutMs)
     try {
-      return await this.#run(tab, job, (step) => work(tab, step, job))
+      return await this.#run(tab, job, (step, signal) => work(tab, step, job, signal))
     } catch (error) {
       const known = toApiError(error)
-      throw this.#tabs.has(tabId) ? known.withTab(tabId) : known
+      throw this.#tabs.has(tabId) ? known.with({ tabId }) : known
     } finally {
       job.end()
     }
@@ -212,7 +339,9 @@ export class Tabs {
     if (popup.page.isClosed()) return
     const openerClosed = opener !== null && this.#closedPages.has(opener)
     if (!openerClosed && !this.#isFull(profileId)) {
-      this.#watchIdle(this.#add(profileId, popup))
+      const tab = this.#add(profileId, popup)
+      this.#watchIdle(tab)
+      for (const other of this.#tabs.values()) if (other.page === opener) other.happenings?.opened(tab)
       return
     }
     log.warn('a tab opened by a page was closed', { profileId, reason: openerClosed ? 'opener_closed' : 'too_many_tabs' })
@@ -268,7 +397,9 @@ export class Tabs {
       profileId,
       session,
       page,
+      pointer: new Pointer(page),
       jobs: new JobQueue(),
+      happenings: null,
       calls: 0,
       idle: undefined,
       title: '',
@@ -318,16 +449,17 @@ export class Tabs {
     }, this.#limits.idleTabMs)
   }
 
-  async #run<T>(tab: Tab, job: Job, work: (step: Step) => Promise<T>): Promise<T> {
+  async #run<T>(tab: Tab, job: Job, work: (step: Step, signal: AbortSignal) => Promise<T>): Promise<T> {
     clearTimeout(tab.idle)
     tab.calls++
     try {
-      return await tab.jobs.run(job, async (step) => {
+      return await tab.jobs.run(job, async (step, signal) => {
         try {
-          return await work(step)
+          return await work(step, signal)
         } catch (error) {
-          // The next job must not start beside what is left of this one.
-          if (isTimeout(error)) await this.#closeQuietly(tab)
+          // The next job must not start beside what is left of this one. An action that gave up by
+          // itself leaves nothing.
+          if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab)
           throw error
         }
       })
@@ -347,9 +479,9 @@ export class Tabs {
     }
   }
 
-  async #capture({ page }: Tab, step: Step, options: CaptureOptions): Promise<Capture> {
+  async #capture({ pointer }: Tab, step: Step, options: CaptureOptions): Promise<Capture> {
     try {
-      return await capturePage(page, options, { step, limits: this.#limits, tmpDir: this.#tmpDir, line: this.#captures })
+      return await capturePage(pointer, options, { step, limits: this.#limits, tmpDir: this.#tmpDir, line: this.#captures })
     } catch (error) {
       if (error instanceof ApiError) throw error
       log.error('a capture failed', errorFields(error))

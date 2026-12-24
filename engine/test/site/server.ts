@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { FORM_PAGES } from './form-pages.ts'
 
 export interface Site {
   url: string
@@ -79,6 +80,20 @@ const TALL_EXTRAS: Record<string, string> = {
 }
 
 const ROUTES: Record<string, Handler> = {
+  ...Object.fromEntries(
+    Object.entries(FORM_PAGES).map(([path, { title, body }]): [string, Handler] => [
+      `GET ${path}`,
+      (_request, response) => page(response, title, body),
+    ]),
+  ),
+  // Shows what arrived.
+  'POST /posted': (_request, response) => page(response, 'Posted', '<p>Posted</p>'),
+  'POST /uploaded': ({ body }, response) => {
+    const [, name = '', content = ''] = /filename="([^"]*)"[^]*?\r\n\r\n([^]*)\r\n--/.exec(body) ?? []
+    page(response, 'Uploaded', `<p id="file">${escapeHtml(name)} ${Buffer.byteLength(content)}</p>`)
+  },
+  // A text of `n` characters.
+  'GET /text': ({ query }, response) => page(response, 'Text', `<p>${'x'.repeat(Number(query.get('n')))}</p>`),
   'GET /': (_request, response) => page(response, 'Home', '<p>Home</p>'),
   'GET /login': (_request, response) => {
     page(

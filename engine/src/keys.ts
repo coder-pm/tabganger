@@ -1,0 +1,37 @@
+const NAMED = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']
+
+const NAMES = new Map([
+  ...NAMED.map((name) => [name.toLowerCase(), name] as const),
+  ['return', 'Enter'],
+  ['numpadenter', 'Enter'],
+  ['\r', 'Enter'],
+  ['\n', 'Enter'],
+  [' ', 'Space'],
+])
+
+const MODIFIERS = new Map([
+  ['shift', 'Shift'],
+  ['cmd', 'Meta'],
+  ['command', 'Meta'],
+  ['meta', 'Meta'],
+  ['ctrl', 'Control'],
+  ['control', 'Control'],
+])
+
+const COMBINATIONS = new Set(['Shift+Tab', 'Meta+A', 'Control+A'])
+
+const PRINTABLE = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]$/u
+
+/**
+ * The one name of a key that an agent may press, or null. Everything that is not on the list is
+ * refused. Paste would read the clipboard of the user, which often holds a password.
+ */
+export function parseKey(name: string): string | null {
+  const known = NAMES.get(name.toLowerCase())
+  if (known !== undefined) return known
+  if (PRINTABLE.test(name)) return name
+  const [modifier = '', key = '', ...more] = name.toLowerCase().split('+')
+  if (more.length > 0) return null
+  const combination = `${MODIFIERS.get(modifier)}+${key === 'a' ? 'A' : NAMES.get(key)}`
+  return COMBINATIONS.has(combination) ? combination : null
+}

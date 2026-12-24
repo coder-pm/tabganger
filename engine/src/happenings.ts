@@ -1,0 +1,116 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Dialog, Download, Frame, Page, Request } from 'patchright'
+import { cut } from './cut.ts'
+import type { Step } from './jobs.ts'
+import type { Limits } from './limits.ts'
+
+const POLL_MS = 10
+const MAX_MESSAGE = 500
+const MAX_FILE_NAME = 200
+
+/** What a page did because of an action. A field is there when it happened. */
+export interface Happened<T> {
+  /** They have been answered already. */
+  dialogs?: Array<{ type: string; message: string }>
+  /** The names of files whose download was cancelled. */
+  downloads?: string[]
+  openedTabs?: T[]
+}
+
+/** Notes what a page does while a list of actions runs. */
+export class Happenings<T> {
+  readonly #page: Page
+  readonly #isOpening: () => boolean
+  #dialogs: Array<{ type: string; message: string }> = []
+  #downloads: string[] = []
+  #tabs: T[] = []
+  /** The request for the page that comes next. */
+  #next: Request | null = null
+  #arrived = false
+
+  constructor(page: Page, isOpening: () => boolean) {
+    this.#page = page
+    this.#isOpening = isOpening
+    page.on('dialog', this.#asked)
+    page.on('download', this.#offered)
+    page.on('request', this.#requested)
+    page.on('requestfailed', this.#failed)
+    page.on('framenavigated', this.#navigated)
+  }
+
+  stop(): void {
+    this.#page.off('dialog', this.#asked)
+    this.#page.off('download', this.#offered)
+    this.#page.off('request', this.#requested)
+    this.#page.off('requestfailed', this.#failed)
+    this.#page.off('framenavigated', this.#navigated)
+  }
+
+  /** The tab is on its way to another page. */
+  get leaving(): boolean {
+    return this.#next !== null
+  }
+
+  opened(tab: T): void {
+    this.#tabs.push(tab)
+  }
+
+  /** Waits until the page has reacted to an action and a page or a tab it opened has come. */
+  async settle(step: Step, { reactMs, arriveMs }: Limits): Promise<void> {
+    const end = Date.now() + arriveMs
+    let quietSince = Date.now()
+    while (Date.now() - quietSince < reactMs && Date.now() < end) {
+      await step(() => sleep(POLL_MS))
+      if (this.leaving || this.#isOpening()) quietSince = Date.now()
+    }
+    if (!this.#arrived) return
+    this.#arrived = false
+    // The next action needs the elements of the new page.
+    const timeout = Math.max(1, end - Date.now())
+    await step(() => this.#page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {}))
+  }
+
+  /** What has happened since the last call. */
+  take(): Happened<T> {
+    const [dialogs, downloads, openedTabs] = [this.#dialogs, this.#downloads, this.#tabs]
+    this.#dialogs = []
+    this.#downloads = []
+    this.#tabs = []
+    return {
+      ...(dialogs.length > 0 ? { dialogs } : {}),
+      ...(downloads.length > 0 ? { downloads } : {}),
+      ...(openedTabs.length > 0 ? { openedTabs } : {}),
+    }
+  }
+
+  readonly #asked = (dialog: Dialog): void => {
+    this.#dialogs.push({ type: dialog.type(), message: cut(dialog.message(), MAX_MESSAGE) })
+  }
+
+  readonly #offered = (download: Download): void => {
+    this.#downloads.push(cut(download.suggestedFilename(), MAX_FILE_NAME))
+  }
+
+  readonly #requested = (request: Request): void => {
+    if (request.isNavigationRequest() && isIn(this.#page.mainFrame(), request)) this.#next = request
+  }
+
+  readonly #failed = (request: Request): void => {
+    if (request === this.#next) this.#next = null
+  }
+
+  readonly #navigated = (frame: Frame): void => {
+    if (frame !== this.#page.mainFrame()) return
+    if (this.#next) this.#arrived = true
+    this.#next = null
+  }
+}
+
+function isIn(frame: Frame, request: Request): boolean {
+  try {
+    return request.frame() === frame
+  } catch {
+    // The frame of a request can be gone already.
+    return false
+  }
+}

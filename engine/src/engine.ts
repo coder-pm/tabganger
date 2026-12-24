@@ -106,8 +106,21 @@ export class Engine implements ApiHost {
     this.limits = { ...DEFAULT_LIMITS, ...options.config.limits }
     this.tabs = new Tabs({
       limits: this.limits,
+      dataDir: this.#paths.dataDir,
       tmpDir: this.#paths.tmpDir,
       openPage: (profileId, signal) => this.#openPage(profileId, signal),
+      askUpload: ({ tabId, profileId, summary }, signal) =>
+        this.#approvals.ask(
+          {
+            kind: 'upload',
+            tabId,
+            profileId,
+            profileName: this.#profiles.get(profileId).name,
+            url: summary.target,
+            summary: { ...summary },
+          },
+          signal,
+        ),
     })
     this.#approvals = new Approvals({
       mode: options.config.approve,

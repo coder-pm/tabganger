@@ -4,7 +4,10 @@ import type { ApproveMode } from './args.ts'
 import { EngineError } from './errors.ts'
 import type { ApprovalRequest, EngineMessage } from './protocol.ts'
 
-export type Question = Pick<ApprovalRequest, 'kind' | 'profileId' | 'profileName' | 'url' | 'summary'>
+export interface Question extends Pick<ApprovalRequest, 'kind' | 'profileId' | 'profileName' | 'url' | 'summary'> {
+  /** For a question about a tab. Each tab can have one open question of a kind. */
+  tabId?: string
+}
 
 interface Options {
   mode: ApproveMode
@@ -16,6 +19,7 @@ interface Options {
 
 interface OpenQuestion {
   request: ApprovalRequest
+  tabId: string | undefined
   /** Settles the question once and takes it off the list. */
   settle: (error: ApiError | null) => void
 }
@@ -39,16 +43,18 @@ export class Approvals {
     signal.throwIfAborted()
     if (mode === 'allow') return
     if (mode === 'deny') throw denied()
-    if (this.requests.some(({ kind, profileId }) => kind === question.kind && profileId === question.profileId)) {
+    const { kind, profileId, tabId } = question
+    for (const open of this.#open.values()) {
+      if (open.request.kind !== kind || open.request.profileId !== profileId || open.tabId !== tabId) continue
       throw new ApiError(
         'approval_pending',
-        'The user is already being asked the same about this profile. Wait for the answer, then try again if you still need to.',
+        `The user is already being asked the same about this ${tabId === undefined ? 'profile' : 'tab'}. Wait for the answer, then try again if you still need to.`,
       )
     }
     const request: ApprovalRequest = {
       requestId: `r_${randomBytes(16).toString('base64url')}`,
-      kind: question.kind,
-      profileId: question.profileId,
+      kind,
+      profileId,
       profileName: question.profileName,
       url: question.url,
       expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
@@ -68,7 +74,7 @@ export class Approvals {
       else resolve()
     }
     signal.addEventListener('abort', abort, { once: true })
-    this.#open.set(requestId, { request, settle })
+    this.#open.set(requestId, { request, tabId, settle })
     send({ type: 'approval.request', ...request })
     changed()
     await promise
