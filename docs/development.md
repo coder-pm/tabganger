@@ -1,10 +1,10 @@
 # Development
 
-The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. There is no Mac app yet.
+The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. The Mac app in `app/` starts the engine and shows it in the menu bar.
 
 ## Install
 
-You need Node.js 24 or later. Run every command on this page in the `engine/` folder.
+You need Node.js 24 or later. Run the commands on this page in the `engine/` folder. The section about the Mac app names its own folders.
 
 ```sh
 npm install
@@ -107,3 +107,36 @@ npm run build
 ```
 
 `check` runs the TypeScript compiler and ESLint. `build` writes plain JavaScript to `dist/`. During development Node runs the TypeScript sources directly, so no build is needed.
+
+## The Mac app
+
+The app has not been compiled or run on a Mac yet. Only its core, `TabgangerCore`, has been built and tested, on Linux.
+
+It is a Swift package in `app/` for macOS 14 or later and needs Swift 5.9 or later. `TabgangerCore` holds everything that can be tested without a window. `Tabganger` holds the menu, the windows, the notifications and the Keychain. It is only built on a Mac.
+
+To run the app from the sources, install the engine as described above. Then run this in the `app/` folder:
+
+```sh
+TABGANGER_ENGINE="$PWD/../engine/src/main.ts" swift run Tabganger
+```
+
+`TABGANGER_ENGINE` is the path of the engine's main script. A binary started this way is not an app bundle, so it shows no notifications and can't launch at login.
+
+To build the app bundle, run this at the top of the repository:
+
+```sh
+scripts/make-app.sh
+open build/Tabganger.app
+```
+
+The script builds the engine and the app, puts both into `build/Tabganger.app` and signs it for this Mac only. After each new build macOS may ask again whether the app may read its token from the Keychain.
+
+Both ways use the same data folder, `~/Library/Application Support/Tabganger`, so only one of them can run at a time. The app does not touch `.tabganger/`. The engine's log is `~/Library/Logs/Tabganger/engine.log`.
+
+Run the tests of the core in the `app/` folder:
+
+```sh
+swift test
+```
+
+They need Node.js 24 or later on the `PATH` and the installed engine, because some of them start it.
