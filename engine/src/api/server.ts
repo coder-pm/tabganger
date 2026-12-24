@@ -17,7 +17,8 @@ const ADDRESS = '127.0.0.1'
 const BODY_LIMIT = 1024 * 1024
 // A profile name of 64 characters can need 12 bytes for each in a URL.
 const MAX_PARAMETER_LENGTH = 1_000
-const LAST_ANSWERS_MS = 500
+/** Longer than a call that has sent a form takes for its answer. */
+const LAST_ANSWERS_MS = 1_500
 
 const HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 

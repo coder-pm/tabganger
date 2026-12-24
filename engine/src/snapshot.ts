@@ -117,9 +117,13 @@ export function elementsOf(nodes: Array<SnapshotNode | string>): PageElement[] {
   })
 }
 
-/** The snapshot with a note in place of every frame whose ref is not in `seen`. */
-export function leaveOutFrames(nodes: SnapshotNode[], seen: Set<string>): SnapshotNode[] {
+/**
+ * The snapshot with a note in place of every frame whose ref is not in `seen`. Of those in `closed` the line
+ * stays and nothing of what is in them.
+ */
+export function leaveOutFrames(nodes: SnapshotNode[], seen: Set<string>, closed = new Set<string>()): SnapshotNode[] {
   const visit = (node: SnapshotNode): SnapshotNode => {
+    if (node.role === 'iframe' && closed.has(node.ref ?? '')) return { ...node, children: [] }
     if (node.role === 'iframe' && !seen.has(node.ref ?? '')) return { role: 'note', text: LEFT_OUT }
     if (!node.children) return node
     return { ...node, children: node.children.map((child) => (typeof child === 'string' ? child : visit(child))) }

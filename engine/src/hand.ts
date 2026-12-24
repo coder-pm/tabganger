@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
+import { isServiceFrame } from './challenge.ts'
 import { errorFields } from './errors.ts'
 import type { PassChallenge } from './handoff.ts'
 import type { Point, Random, Size } from './human.ts'
@@ -13,7 +14,6 @@ import { log } from './log.ts'
 import { callPage } from './page-call.ts'
 import type { Pointer } from './pointer.ts'
 import type { Hit, Submits } from './submits.ts'
-import { stale } from './submits.ts'
 import { within } from './time.ts'
 
 /** A tab that closes fails the browser calls a moment before the news arrives. */
@@ -124,17 +124,23 @@ export class Hand {
     await this.ready(element, 'enabled')
     const frame = await this.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
-    let asked = false
+    let [asked, waited] = [false, false]
     for (let n = 0; n < AIM_TRIES; n++) {
+      // The user can have sent the form in the wait, with the page that the element was in.
+      if (waited) await this.#mustBeThere(element)
       await this.bring(element)
       const spot = await this.#aim(frame, element)
       const first = spot && (await this.#checkClick(spot))
       if (!spot || !first) continue
-      if (asked && !first.allowed) throw stale()
+      if (asked && !first.allowed) throw this.#submits.stale()
       if (this.#mustAsk(first)) {
         await this.#submits.approve(first)
         // What the user has allowed does not outlast a challenge that took the page. The next try asks again.
-        if (await this.#passChallenge()) continue
+        if (await this.#passChallenge()) {
+          if (await this.#submits.hasPassed()) return
+          waited = true
+          continue
+        }
         asked = true
       }
       await this.#moveTo(spot.point)
@@ -142,11 +148,19 @@ export class Hand {
       await this.#submits.arm()
       const last = await this.#checkClick(spot)
       if (!last) continue
-      if (asked && !last.allowed) throw stale()
+      if (asked && !last.allowed) throw this.#submits.stale()
       // A button can become one that sends the form when the mouse is over it. The next try asks.
       if (!this.#mustAsk(last)) return this.#pressButton(spot)
     }
     throw notReady('stable')
+  }
+
+  async #mustBeThere(element: ElementHandle): Promise<void> {
+    try {
+      await this.with(element, () => element.evaluate(() => true))
+    } catch (error) {
+      throw error instanceof ApiError && error.code !== 'element_not_found' ? error : this.#submits.stale()
+    }
   }
 
   /**
@@ -175,12 +189,14 @@ export class Hand {
 
   /** Every key comes through here under its one name, as `parseKey` returns it. */
   async pressKey(key: string, holdMs = 0): Promise<void> {
-    if (this.#submits.asks && (key === 'Enter' || key === 'Space')) {
+    const canSend = this.#submits.asks && (key === 'Enter' || key === 'Space')
+    // Also fails when the key would go into the check of a service.
+    if (canSend || this.#page.frames().some(isServiceFrame)) {
       const hit = await this.#submits.focused(key)
-      if (this.#mustAsk(hit)) {
-        if (await this.#approveKey(hit)) return this.pressKey(key, holdMs)
+      if (canSend && this.#mustAsk(hit)) {
+        if (await this.#approveKey(hit)) return (await this.#submits.hasPassed()) ? undefined : this.pressKey(key, holdMs)
         try {
-          if (!(await this.#submits.focused(key)).allowed) throw stale()
+          if (!(await this.#submits.focused(key)).allowed) throw this.#submits.stale()
         } catch (error) {
           // As for a click.
           if (await this.#submits.hasPassed()) return
@@ -202,8 +218,9 @@ export class Hand {
     try {
       await this.#submits.approve(hit)
       if (!(await this.#passChallenge())) return false
+      if (await this.#submits.hasPassed()) return true
       // The key was meant for the page that the user was asked about.
-      if (!(await this.#step(() => document.evaluate(() => true).catch(() => false)))) throw stale()
+      if (!(await this.#step(() => document.evaluate(() => true).catch(() => false)))) throw this.#submits.stale()
       return true
     } finally {
       document.dispose().catch(() => {})

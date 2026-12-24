@@ -1,6 +1,8 @@
 import type { Frame, Page } from 'patchright'
 import { askPage } from './ask-page.ts'
+import { serviceAround } from './challenge.ts'
 import { cut } from './cut.ts'
+import { settled } from './frame-moves.ts'
 import { FrameWaits } from './frame-waits.ts'
 import { Hiding } from './hide.ts'
 import type { Step } from './jobs.ts'
@@ -32,6 +34,8 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
   const waits = new FrameWaits(page.mainFrame())
   try {
     const before = await step(() => fieldsOf(page, waits))
+    // The browser library asks every frame by itself for the snapshot.
+    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame)))))
     const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
     // Longer than what is shown, so that a secret at the end is there as a whole.
     const spare = secretTexts([...before.values()].flat()).reduce((most, { length }) => Math.max(most, length), 0)
@@ -45,17 +49,19 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     // The value of an element and the secrets that are taken out of it are from the same moment.
     const { fields: after, details } = await step(() => readFrames(page, waits, refsIn(nodes)))
 
-    // Between the two answers a frame can have got another page, whose secrets only one of them has.
-    const isSeen = (frame: Frame): boolean => (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
+    // Between the two answers a frame can have got another page, whose secrets only one of them has. What is
+    // in the check of a service is for the user alone.
+    const isSeen = (frame: Frame): boolean => !serviceAround(frame) && (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
     if (!isSeen(page.mainFrame())) throw new Error('the page did not say which fields it has')
     const refs = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
+    const closed = await step(() => refsOf(page.frames().filter(serviceAround), waits))
     const detailed = [{ ref: null, details: details.get(page.mainFrame()) ?? [] }, ...[...refs].map(([frame, ref]) => ({ ref, details: details.get(frame) ?? [] }))]
     // The fields of a frame that is left out are not in the snapshot. Their values can be elsewhere.
     const known = (found: Map<Frame, Field[]>): Field[] =>
       [...found].flatMap(([frame, fields]) => (isSeen(frame) ? fields : fields.map((field) => ({ ...field, rendered: false }))))
     const [first, last] = [known(before), known(after)]
     const slices = new Slices(step)
-    const shown = await hideSecrets(addDetails(leaveOutFrames(nodes, new Set(refs.values())), detailed), last, first, slices)
+    const shown = await hideSecrets(addDetails(leaveOutFrames(nodes, new Set(refs.values()), new Set(closed.values())), detailed), last, first, slices)
     const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInLines(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean

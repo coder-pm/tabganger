@@ -14,11 +14,12 @@ import { takesWholePage } from './challenge.ts'
 import type { PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
+import { watchMoves } from './frame-moves.ts'
 import type { FormCall, FormResult } from './form.ts'
 import { runForm } from './form.ts'
 import { takeGuardsOut } from './guard.ts'
 import { keepDrawing } from './hand.ts'
-import type { PassChallenge } from './handoff.ts'
+import type { PassChallenge, Visitor } from './handoff.ts'
 import { Handoffs } from './handoff.ts'
 import type { Happened } from './happenings.ts'
 import { Happenings } from './happenings.ts'
@@ -67,6 +68,12 @@ export interface Visit {
   allowLogin: boolean
   timeoutMs: number
   challengeMs: number
+}
+
+/** Tells about a call from outside of it. */
+export interface CallRecord {
+  /** Whether a form may have gone out that the user has allowed, as known now. */
+  mayHaveSent: () => boolean
 }
 
 /** How long a call may take and how long it waits for the user to solve a challenge. */
@@ -332,8 +339,8 @@ export class Tabs {
   }
 
   /** Checked with checkActions. */
-  act(tabId: string, actions: Action[], times: Times, caller: AbortSignal): Promise<ActionsAnswer> {
-    return this.#work(`action.${actions[0]?.type ?? 'wait'}`, tabId, times, caller, async (tab, tools) => {
+  act(tabId: string, actions: Action[], times: Times, caller: AbortSignal, record: CallRecord): Promise<ActionsAnswer> {
+    return this.#work(`action.${actions[0]?.type ?? 'wait'}`, tabId, times, caller, record, async (tab, tools) => {
       const { step } = tools
       try {
         const results = await runActions(actions, tools)
@@ -349,8 +356,8 @@ export class Tabs {
   }
 
   /** Checked with checkForm. */
-  form(tabId: string, call: FormCall, times: Times, caller: AbortSignal): Promise<FormAnswer> {
-    return this.#work('form.fill', tabId, times, caller, async (tab, tools) => {
+  form(tabId: string, call: FormCall, times: Times, caller: AbortSignal, record: CallRecord): Promise<FormAnswer> {
+    return this.#work('form.fill', tabId, times, caller, record, async (tab, tools) => {
       const { step } = tools
       const result = await runForm(call, tools)
       await this.#look(tab, step)
@@ -369,6 +376,7 @@ export class Tabs {
     tabId: string,
     { timeoutMs, challengeMs }: Times,
     caller: AbortSignal,
+    record: CallRecord,
     work: (tab: Tab, tools: ActionTools<Tab>) => Promise<T>,
   ): Promise<T> {
     const tab = this.#get(tabId)
@@ -401,9 +409,17 @@ export class Tabs {
             job,
             submitMs: this.#limits.submitMs,
             ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
-            waitMs: () => this.#limits.approvalMs + patience.leftMs,
+            waitMs: () => this.#limits.approvalMs + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
+            passChallenge: (about) => this.#passIn(about, tab, visitor),
           })
+          const visitor: Visitor = {
+            step,
+            job,
+            patience,
+            shown: (challenge) => submits.handOver(challenge !== null && takesWholePage(challenge), settle),
+          }
+          record.mayHaveSent = () => submits.mayHaveSent
           const settle = (): Promise<void> => happenings.settle(step, this.#limits)
           tab.submits = submits
           tab.wasGuarded = true
@@ -432,12 +448,7 @@ export class Tabs {
                 return handle
               },
               askUpload: (summary, url) => ask({ kind: 'upload', summary, url }),
-              passChallenge: this.#handoffs.passer(tab, {
-                step,
-                job,
-                patience,
-                shown: (challenge) => submits.handOver(challenge !== null && takesWholePage(challenge), settle),
-              }),
+              passChallenge: this.#handoffs.passer(tab, visitor),
               note: (action, error) => {
                 hasLine = true
                 this.#noteTab(tab, action, error)
@@ -464,6 +475,21 @@ export class Tabs {
       if (!hasLine) this.#noteTab(tab, first, error)
       throw error
     })
+  }
+
+  /** For a page of a call: that of its own tab or of one that the call has opened. */
+  async #passIn(page: Page, own: Tab, visitor: Visitor): Promise<boolean> {
+    const tab = [...this.#tabs.values()].find((one) => one.page === page)
+    if (!tab) return false
+    try {
+      return await this.#handoffs.pass(tab, visitor)
+    } catch (error) {
+      if (tab === own || !(error instanceof ApiError) || error.code !== 'challenge_required') throw error
+      throw new ApiError(
+        'challenge_required',
+        'A tab that this page has opened shows a check that only a person can pass. Ask the user to solve it in the browser window, then read the content before you go on.',
+      )
+    }
   }
 
   #passer(tab: Tab, step: Step, job: Job, challengeMs: number): PassChallenge {
@@ -668,6 +694,7 @@ export class Tabs {
       uploads: [],
     }
     this.#tabs.set(tab.id, tab)
+    watchMoves(page)
     page.once('close', () => this.#forget(tab))
     page.once('crash', () => {
       log.warn('a tab crashed and is closed', { profileId })

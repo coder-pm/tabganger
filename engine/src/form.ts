@@ -205,7 +205,9 @@ async function send<T>(runner: Runner<T>, fields: Found[], submit: true | Target
         const now = await submits.button(first.element, button)
         if (now) await submits.approve(now)
         // What the user has allowed does not outlast a challenge that took the page.
-      } while (await passChallenge())
+      } while ((await passChallenge()) && !(await submits.hasPassed()))
+      // The page has sent it by itself.
+      if (await submits.hasPassed()) return
     }
     await runner.hand.click(button)
   }, true)

@@ -82,6 +82,21 @@ const harmless = [
   '[',
 ]
 
+const STATES = ['valid', 'invalid', 'in-range', 'out-of-range', 'placeholder-shown', 'user-valid', 'user-invalid', 'autofill', '-webkit-autofill', 'blank', 'dir(rtl)']
+
+test('a selector with a pseudo class that depends on a value is told from others, however it is written', () => {
+  for (const state of STATES) {
+    const [first = '', rest] = [state[0], state.slice(1)]
+    const code = first.charCodeAt(0).toString(16)
+    for (const name of [state, state.toUpperCase(), `\\${code} ${rest}`, `\\0000${code}${rest}`, `/**/${state}`, `/* \\2a/ */${state}`]) {
+      for (const selector of [`#pw:${name}`, `:not(:${name})`, `form:has(> :${name})`, `a, #pw:${name}`]) assert.equal(mayTestValue(selector), true, JSON.stringify(selector))
+    }
+  }
+  for (const selector of ['.valid', '#invalid', '[aria-invalid=true]', 'a:not(.blank)', 'input:required', 'input:checked', ':disabled', 'p:first-child', '[dir=rtl]', '.a:/* */hover']) {
+    assert.equal(mayTestValue(selector), false, JSON.stringify(selector))
+  }
+})
+
 test('a selector with the word "value" in it is told from others, however it is written', () => {
   for (const selector of testing) assert.equal(mayTestValue(selector), true, JSON.stringify(selector))
   for (const selector of harmless) assert.equal(mayTestValue(selector), false, JSON.stringify(selector))

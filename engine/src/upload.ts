@@ -1,7 +1,7 @@
 import type { Dir } from 'node:fs'
 import { constants } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-import { lstat, mkdir, open, opendir, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, opendir, readdir, realpath, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { ApiError } from './api/errors.ts'
 import { isInside } from './capture.ts'
@@ -10,6 +10,7 @@ import { randomLetters } from './ids.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
+import { dataPaths } from './paths.ts'
 
 const COPY_BYTES = 1024 * 1024
 /** What tells whether a file is still the one the user was asked about. */
@@ -59,7 +60,7 @@ export class UploadFile {
     try {
       const facts = await handle.stat({ bigint: true })
       // The logins are in there.
-      if (await isInside(path, dataDir)) throw refused(IN_DATA_FOLDER)
+      for (const folder of [dataDir, ...(await linkedProfiles(dataDir))]) if (await isInside(path, folder)) throw refused(IN_DATA_FOLDER)
       if (!facts.isFile()) throw refused('The path is not a file. Send the path of one file.')
       // Another name can be one in the data folder. Nothing tells where the other names are.
       if (facts.nlink > 1n) throw refused('The file has more than one name on the disk (hard links). Make a copy of it and upload the copy.')
@@ -147,10 +148,19 @@ export class UploadCopies {
   }
 }
 
-/** Whether this file is anywhere in the folder, whatever path has led to it. Follows no link. */
+/** Where the links lead that lie among the profiles: someone can have moved a profile to another disk. */
+async function linkedProfiles(dataDir: string): Promise<string[]> {
+  const { profilesDir } = dataPaths(dataDir)
+  const entries = (await readdir(profilesDir, { withFileTypes: true }).catch(ignoreGone)) ?? []
+  const targets = await Promise.all(entries.filter((entry) => entry.isSymbolicLink()).map(({ name }) => realpath(join(profilesDir, name)).catch(ignoreGone)))
+  return targets.filter((target) => target !== null)
+}
+
+/** Whether this file is anywhere in the data folder, whatever path has led to it. Follows only the links among the profiles. */
 export async function holdsFile(folder: string, { dev, ino }: Pick<Facts, 'dev' | 'ino'>, { uploadCheckMs, uploadCheckEntries }: UploadLimits, step: Step): Promise<boolean> {
   const end = performance.now() + uploadCheckMs
   const folders = [folder]
+  const { profilesDir } = dataPaths(folder)
   let entries = 0
   const isIt = async (path: string): Promise<boolean> => {
     const facts = await lstat(path, { bigint: true }).catch(ignoreGone)
@@ -164,7 +174,7 @@ export async function holdsFile(folder: string, { dev, ino }: Pick<Facts, 'dev' 
       if (!entry) return (await Promise.all(files.map(isIt))).includes(true) || null
       if (++entries > uploadCheckEntries || performance.now() > end) throw notChecked()
       const path = join(place, entry.name)
-      if (entry.isDirectory()) folders.push(path)
+      if (entry.isDirectory() || (place === profilesDir && entry.isSymbolicLink())) folders.push(path)
       else if (!entry.isSymbolicLink()) files.push(path)
     }
     return (await Promise.all(files.map(isIt))).includes(true)

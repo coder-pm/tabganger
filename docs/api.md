@@ -277,7 +277,7 @@ The engine leaves out the values of fields that hold a secret, so that a passwor
 
 For an editable element its `aria-label` counts as a name too. All of its text is left out.
 
-Such a value is also taken out of the names, texts, placeholders, hints and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, but the host always stays. A date with such a value in it is left out. If another field or an editable element holds the value, it is shown without its own value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
+Such a value is also taken out of the names, texts, placeholders, hints and link addresses of other elements in `snapshot` and `elements`, out of `title` and out of `text`. In a link the percent-encoded value is found too, up to three levels deep, as in an address inside of another one. The host always stays. A date with such a value in it is left out. If another field or an editable element holds the value, it is shown without its own value. A value with fewer than 4 characters is only taken out where no letter and no digit is next to it, so the code `12` does not change `2012`. Of a secret `select` all options are taken out of `text`, because a missing one would tell which is chosen. If a secret field can be seen on the page and the engine can't tell which element of the snapshot it is, it leaves out the values of all fields. A missing value does not mean that a field is empty.
 
 If the secret fields of a page have more than 500 different values, the names, texts, placeholders, hints, dates and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role, their state and their `ref`. `text` and `title` are cleaned as always.
 
@@ -327,7 +327,7 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 - If the page does not have the element, the call gets 404 `element_not_found` at once. Read the content again. For an element that comes later, put a `wait` before the action.
 - If a selector matches more than one element, the call gets 400 `bad_request` with their number.
-- If the page has a [secret field](#values-that-are-left-out), a selector with the word `value` anywhere in it, such as `[value="b"]`, gets 400 `bad_request`. Whether such a selector matches can tell what the field holds. The engine does not look at the place of the word, so `#value`, `.value-box` and `[data-value]` are refused there too. Upper case and CSS escapes make no difference. The same goes for a secret field in a frame or an open shadow root. Use the `ref` or another selector.
+- If the page has a [secret field](#values-that-are-left-out), a selector with the word `value` anywhere in it, such as `[value="b"]`, gets 400 `bad_request`. Whether such a selector matches can tell what the field holds. The engine does not look at the place of the word, so `#value`, `.value-box` and `[data-value]` are refused there too. The same goes for the pseudo classes that depend on what a field holds: `:valid`, `:invalid`, `:user-valid`, `:user-invalid`, `:in-range`, `:out-of-range`, `:placeholder-shown`, `:autofill`, `:-webkit-autofill`, `:blank` and `:dir()`. Upper case and CSS escapes make no difference. A secret field in a frame or an open shadow root counts too. Use the `ref` or another selector.
 - A click on a file input or its label gets 400 `bad_request`, because it would open a window of the system. Use `upload`. If a script of the page opens that window, it gets no file.
 - An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element.
 
@@ -386,7 +386,7 @@ If an action fails, `error.index` has its position in the list, starting with 0.
 
 ### Uploads
 
-`path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there. A file with more than one name on the disk (a hard link) is refused with 400 `bad_request`, because the other name can be in that folder. Make a copy of it and upload the copy.
+`path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there. If a link in its folder `profiles` leads to a profile in another place, the files there are refused too. A file with more than one name on the disk (a hard link) is refused with 400 `bad_request`, because the other name can be in that folder. Make a copy of it and upload the copy.
 
 A path can lead to another file from one moment to the next. The engine therefore looks through its data folder for up to 20 seconds and 2,000,000 entries and compares every file with the one it has opened. If the file is one of them, the call gets 400 `bad_request` with the message that it is in the data folder. If the engine can't finish the check, the call gets 400 `bad_request` with the message that the engine could not check the file. Nobody is asked in either case.
 
@@ -480,7 +480,7 @@ Of a file it shows the name and the size. It shows up to 500 fields and says how
 - A value is cut after 10,000 characters and its real length is shown. The address the form goes to has the same limit.
 - A name, a label or a type is cut after 200 characters.
 - If the secret fields of the form have more than 500 different values, all fields are shown as masked and the names and labels are left out. Of the address the form goes to only the start up to the host stays.
-- The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown.
+- The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown. The value of a secret field is taken out of every address.
 
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
 
@@ -492,7 +492,9 @@ The call waits for the answer. That time does not count towards `timeoutMs`.
 
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
-In all these cases that form was not sent. Another form of the same call can have been sent before. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
+In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) comes after the user allowed the form, the user gets the page and can send the form by hand. The engine does not see that. If the page or the form is another one after the challenge, the call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent. Read the content first.
+
+Another form of the same call can have been sent before an error. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. It also goes for 503 `shutting_down` when the engine stops and for 401 `unauthorized` when the token changes during the call. If a call ends while the page can't say whether it got the form that the user allowed, `submitted` is `true` too, because the form can be on its way. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
 
 A page can send the form by itself after the user has allowed it, for example when the mouse comes over the button. Then the engine does not press the button and `submitted` is `true`.
 
@@ -511,8 +513,9 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script makes a form in a new shadow root or writes the page anew and sends the form within a tenth of a second. The engine looks for new places with forms about every 75 milliseconds. On a page with tens of thousands of elements the gap can be longer.
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open
-- a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds for an answer of the user, plus what was left of `challengeTimeoutMs`, plus half a second. A call can last longer than that when the user answers several questions about its other tabs one after another.
+- a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds for an answer of the user, plus 8 seconds and what was left of `challengeTimeoutMs` for a challenge, plus half a second. A call can last longer than that when the user answers several questions about its other tabs one after another.
 - the page shows a [challenge](#challenges) that takes the whole page. The user has the page then, so the engine holds no form in any tab of the call until the challenge is gone.
+- a challenge that takes the whole page sends its own form. The page has to be one that came after the last click or key.
 - a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome and a script sends it
 
 A page can also change what is sent after the user allowed it. The engine checks the form again when the submit handlers of the page have run. It does not see
@@ -521,7 +524,7 @@ A page can also change what is sent after the user allowed it. The engine checks
 - a change by a submit listener that then hides the event from all other listeners
 - a change of the character set (`accept-charset`) or of the text direction (`dirname`)
 
-When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds, plus what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 17 minutes. The tab stays open.
+When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds, plus 8 seconds and what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 17 minutes. The tab stays open.
 
 The mouse does not wait for a frame of another site that hangs. A turn of the wheel over such a frame does, so the action `scroll` can run out of time there.
 
@@ -613,19 +616,21 @@ The engine looks for a challenge
 - before each action, before each field of a form and before it sends the form
 - after the user has allowed a form or an upload, before the click, the key or the upload goes on
 - about once a second while it types a long text, turns the wheel or scrolls a page for a capture
+- about once a second during the action `wait`
+- before it asks the user about a form that a script tried to send, also in a tab that the page has opened
 
 A challenge that appears between two looks can still get what the engine does until the next one. If the engine finds a challenge:
 
 1. The engine waits up to 8 seconds for it to pass. Many checks pass without the user.
 2. If the challenge is still there, the tab gets an entry in `attention`, the browser window comes to the front with this tab in it and the call stays open. The engine looks at the page every second.
 3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone. An action, a form or a capture that was under way then gets its usual error, such as 409 `page_changed`.
-4. If the user does not solve it in the time of the call, the call gets 409 `challenge_required` with the `tabId`. The tab and its entry stay, also after `POST /capture`.
+4. If the user does not solve it in the time of the call, the call gets 409 `challenge_required` with the `tabId`. The tab and its entry stay, also after `POST /capture`. If the challenge is in a tab that the page has opened, the message says so and `attention` has the id of that tab.
 
 After a `challenge_required` ask the user to solve the challenge in the browser window. Then repeat the call on this tab. After `POST /capture` that is `POST /tabs/{tabId}/capture`. In a list of actions `error.index` names the action that did not run or was not finished because of the challenge. In a form it names the field. It is not there when the challenge came before the first field or after the last one.
 
-The [question about forms](#forms-that-are-sent) depends on the kind. The picture tasks of reCAPTCHA and hCaptcha lie over an ordinary page. A form that this page sends is still stopped and the user is asked about it, also during the wait. All other kinds take the whole page. While the user is needed there, the engine stops no forms in any tab of the call, because it would stop those that the user sends. Before that it asks about each form that it has already stopped. If the user had just allowed a form when such a challenge came, the user is asked about it again after the challenge.
+The [question about forms](#forms-that-are-sent) depends on the kind. The picture tasks of reCAPTCHA and hCaptcha lie over an ordinary page. A form that this page sends is still stopped and the user is asked about it, also during the wait. All other kinds take the whole page. While the user is needed there, the engine stops no forms in any tab of the call, because it would stop those that the user sends. Before that it asks about each form that it has already stopped. It does not ask about the form that the challenge sends by itself, which goes out. If the user had just allowed a form when such a challenge came, the user is asked about it again after the challenge. If the page has sent that form before the user got the page, nobody is asked again, the engine does not press the button and `submitted` is `true`. The engine never presses the button a second time after a challenge without a new answer.
 
-`challengeTimeoutMs` is a whole number from 0 to 600000. The default is 120000. With 0 the call does not wait for the user and answers after the 8 seconds. For `GET /tabs/{id}/content` it is a value in the query, as in `/content?challengeTimeoutMs=0`. For all other calls it is a field of the body. The time is for the whole call, also when a list of actions meets several challenges. None of this waiting counts towards `timeoutMs`. Give your HTTP client a time limit that is longer than both together.
+`challengeTimeoutMs` is a whole number from 0 to 600000. The default is 120000. With 0 the call does not wait for the user and answers after the 8 seconds. For `GET /tabs/{id}/content` it is a value in the query, as in `/content?challengeTimeoutMs=0`. For all other calls it is a field of the body. The time is for the whole call, also when a list of actions meets several challenges. The time between two looks and the time for an answer do not count towards `timeoutMs`. The looks themselves do, so a page that hangs ends the call with 504 `timeout`. Give your HTTP client a time limit that is longer than both together.
 
 After such a call has ended, also because its client went away, the engine looks every 30 seconds for another 15 minutes and at each call on the tab that opens, reads, captures or changes a page. When the challenge is gone, so is the entry. When the 15 minutes are over, the engine removes the entry and closes the tab if `POST /capture` had opened it. The entry also goes away when the tab or its browser closes.
 
@@ -659,9 +664,15 @@ After such a call has ended, also because its client went away, the engine looks
 | `blocked` | a page with little text and no fields that says "blocked by network security" |
 | `generic` | a page with little text and no fields that asks whether you are a human or a robot |
 
-Little text means fewer than 600 characters that can be seen. A field is a text field, a check box, a list or another element for input that can be seen in the page itself. Fields in frames do not count. The waiting page of Cloudflare is known by its script. Its title and its elements count only on a page with little text and the elements only when they can be seen.
+Little text means fewer than 600 characters that can be seen. A field is a text field, a check box, a list or another element for input that can be seen in the page itself. Fields in frames do not count, with one exception: the check box of Cloudflare is judged by the document that it is in. The waiting page of Cloudflare is known by its script. Its title and its elements count only on a page with little text and the elements only when they can be seen.
 
-The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. Such a page stays closed to content, captures, forms and actions as long as it has the sign. The badge of reCAPTCHA and the check boxes of reCAPTCHA and hCaptcha do not count. The check box of Cloudflare does not count on a page with fields, such as one to log in or to sign up. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
+The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. Such a page stays closed to content, captures, forms and actions as long as it has the sign. The badge of reCAPTCHA and the check boxes of reCAPTCHA and hCaptcha do not count. The check box of Cloudflare does not count when the page or the frame that it is in has fields, such as a form to log in or to sign up. It also does not count once it is solved. The engine knows that by the field `cf-turnstile-response` in the same page or frame. If a page with little text and no fields has this box and gives that field another name, it stays closed also after the user has solved it. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
+
+### Check boxes and picture tasks in a page
+
+Many ordinary pages have the check box of reCAPTCHA, hCaptcha or Cloudflare or a frame of DataDome in them. Such a page can be used, but what is in the frame of the service is for the user alone. The engine sends no click and no key into it, whether an action names a ref, a selector or a point that the frame covers, or a key is pressed while the focus is in the frame. The same goes for a form and an upload. The call gets 409 `challenge_required` at once and does not wait. Its message names the service. The tab gets no entry in `attention`. Ask the user to do the check in the browser window, then read the content again.
+
+`snapshot` has the line of the frame and nothing of what is in it. `elements` has nothing of it either.
 
 ## What the user must allow
 
@@ -692,7 +703,7 @@ A question can be answered once. It ends without an answer after 120 seconds, wh
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`. It also stays open when an action gave up by itself, as described under [Actions](#actions).
 - When the client disconnects, the page stops loading and a capture ends without a file. Actions stop where they are. What they have done stays. If the page does not stop soon, its tab is closed. A tab that the call was about to open is closed, unless the user has to solve a [challenge](#challenges) in it.
 - Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
-- When the token changes, every call that is still open gets 401.
+- When the token changes, every call that is still open gets 401. When the engine stops, it gets 503 `shutting_down`. An error of actions or a form can take a second then, because the engine finds out first whether a form was sent.
 
 ## Errors
 
@@ -702,7 +713,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer has no `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -722,6 +733,7 @@ Every error has this shape:
 | 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked, or a form was gone before that |
 | 409 | `approval_pending` | the user is already being asked about this profile, this tab or its page |
 | 409 | `page_changed` | the tab went to another page during a capture or while text was typed |
+| 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate` |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
 | 429 | `too_many_tabs` | the profile has 20 tabs open |

@@ -134,6 +134,8 @@ export interface PageTools {
   arm(call: number, until: number, forms?: unknown[]): number
   /** Ends what this question allowed. Returns whether it was stopped, because the page had changed it. */
   settle(id: number): boolean
+  /** Whether a submit is held that nobody has taken. */
+  holds(): boolean
   /** Takes the next submit that was held. `lost`: its form is not in the page any more. */
   next(): 'held' | 'lost' | 'none'
   /**
@@ -141,8 +143,15 @@ export interface PageTools {
    * empty field. `stale`: it is not what the user has allowed any more.
    */
   release(id: number): 'sent' | 'refused' | 'stale'
-  /** Takes the guard of this call and of those before it out. That of a later call stays. */
-  disarm(call: number): void
+  /** Sends the next form that was held. For a challenge that sends its own, about which nobody is asked. */
+  letGo(): void
+  /** How long the page has been there, in milliseconds. */
+  age(): number
+  /**
+   * Takes the guard of this call and of those before it out. That of a later call stays. With `keepsHeld`
+   * it is only for a while: the guard also stays when it holds a form. Returns false then.
+   */
+  disarm(call: number, keepsHeld?: boolean): boolean
 }
 
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
@@ -780,7 +789,8 @@ export const PAGE_TOOLS = String.raw`(() => {
     }
     return known
   }
-  const takeOut = () => {
+  /** The watch over the form of a call stays when the guard comes back later. */
+  const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
     ignore(window, 'pagehide', takeOut)
     for (const root of roots) ignore(root, 'submit', onSubmit)
@@ -788,7 +798,7 @@ export const PAGE_TOOLS = String.raw`(() => {
     held = []
     found = null
     closeQuestion()
-    unexpect()
+    if (comesBack !== true) unexpect()
   }
   const unexpect = () => {
     if (!expecting) return
@@ -994,6 +1004,12 @@ export const PAGE_TOOLS = String.raw`(() => {
       closeQuestion()
       return question.changed
     },
+    holds: () => held.length > 0,
+    letGo() {
+      const { id } = (this.next() === 'held' && this.question()) || {}
+      if (id !== undefined && this.allow(id)) this.release(id)
+    },
+    age: () => performance.now(),
     next() {
       const one = held.shift()
       if (!one) return 'none'
@@ -1018,9 +1034,11 @@ export const PAGE_TOOLS = String.raw`(() => {
         this.settle(id)
       }
     },
-    disarm(call) {
+    disarm(call, keepsHeld = false) {
+      if (keepsHeld && owner <= call && held.length > 0) return false
       ended = Math.max(ended, call)
-      if (owner <= call) takeOut()
+      if (owner <= call) takeOut(keepsHeld)
+      return true
     },
   }
 })()`

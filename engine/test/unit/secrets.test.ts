@@ -127,6 +127,31 @@ test('a value is taken out of placeholders and addresses, however it is encoded'
   ])
 })
 
+test('a value is taken out of an address that is in another one, and what a removal puts together too', async () => {
+  const urlOf = async (value: string, url: string): Promise<string | undefined> =>
+    ((await hideSecrets([{ role: 'link', url }], [field({ type: 'password', value, rendered: false })]))[0] as SnapshotNode).url
+  const secret = 'pa@ss word'
+  let encoded = secret
+  for (let level = 1; level <= 3; level++) {
+    encoded = encodeURIComponent(encoded)
+    assert.equal(await urlOf(secret, `https://example.com/?next=${encoded}&b=1`), 'https://example.com/?next=&b=1', String(level))
+  }
+  // As a form encodes it, inside of an address.
+  assert.equal(await urlOf(secret, 'https://example.com/?next=%2Flogin%3Fp%3Dpa%2540ss%2Bword'), 'https://example.com/?next=%2Flogin%3Fp%3D')
+  assert.equal(await urlOf('abcd', 'https://example.com/?q=ab%61bcdcd'), 'https://example.com/?q=')
+  assert.equal(await urlOf('abcd', 'https://example.com/?q=ababababcdcdcdcd'), 'https://example.com/?q=')
+  // Text that only looks encoded stays as it is.
+  assert.equal(await urlOf(secret, 'https://example.com/?q=100%25%20%zz+%2525'), 'https://example.com/?q=100%25%20%zz+%2525')
+})
+
+test('the chosen option of a list is not marked when there are too many secrets to look for', async () => {
+  const nodes: SnapshotNode[] = [{ role: 'combobox', name: 'PIN', ref: 'e1', children: [{ role: 'option', name: 'one' }, { role: 'option', name: 'two', selected: true, ref: 'e3' }] }]
+  const many = Array.from({ length: 501 }, (_, n) => field({ type: 'password', value: `secret-${n}`, rendered: false }))
+  const shown = await hideSecrets(nodes, [field({ ref: 'e1', type: 'select-one', name: 'pin', value: 'two' }), ...many])
+  assert.ok(!snapshotText(shown).includes('selected'), snapshotText(shown))
+  assert.ok(elementsOf(shown).every(({ selected }) => selected === undefined))
+})
+
 test('the host of an address stays and a name in front of it does not', async () => {
   const nodes: SnapshotNode[] = [{ role: 'link', url: 'https://ada:example@example.com/example' }]
   assert.deepEqual(await hideSecrets(nodes, [field({ type: 'password', value: 'example', rendered: false })]), [{ role: 'link', url: 'https://ada:@example.com/' }])

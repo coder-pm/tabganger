@@ -9,6 +9,9 @@ export const MAX_SECRETS = 500
 const ORIGIN = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)([^/?#]*@)?([^/?#]*)/i
 /** How many characters are read before the clock is. */
 const READ_AT_ONCE = 1_024
+/** How often a value in an address can be percent-encoded and is still found. */
+const MAX_LEVELS = 3
+const [PLUS, SPACE] = [0x2b, 0x20]
 
 type IsLetter = (text: string, at: number, isBefore: boolean) => boolean
 
@@ -58,21 +61,53 @@ export class Hiding {
     return gone ? without(left, gone) : left
   }
 
-  /** Takes them out of the path, the query and the fragment of an address, also percent-encoded. */
+  /** Takes them out of the path, the query and the fragment of an address, also percent-encoded up to three times. */
   async hideInUrl(url: string): Promise<string> {
     const [start = '', scheme = '', user = '', host = ''] = ORIGIN.exec(url) ?? []
     return scheme + (await this.#hideInPart(user)) + host + (await this.#hideInPart(url.slice(start.length)))
   }
 
+  /** What was on both sides of a value can be one too, so it looks again until there is none. */
   async #hideInPart(part: string): Promise<string> {
-    const left = await this.hideInLines(part)
-    if (!/[%+]/.test(left) || this.#long.length + this.#short.length === 0) return left
+    for (let before = part; ; ) {
+      const left = await this.#hideEncoded(await this.hideInLines(before))
+      if (left === before) return left
+      before = left
+    }
+  }
+
+  async #hideEncoded(text: string): Promise<string> {
+    if (!/[%+]/.test(text) || this.#long.length + this.#short.length === 0) return text
     this.#encoded ??= this.#encode()
     const { long, short } = await this.#encoded
     // The bytes that the text stands for, so it does not matter which of them are encoded and how.
-    const { bytes, starts } = await this.#bytesOf(left, true)
-    const gone = await this.#find(bytes, long, short, isLetterByte)
-    return gone ? without(left, gone, starts) : left
+    let read = await this.#bytesOf(text, true)
+    for (let level = 1; ; level++) {
+      const gone = await this.#find(read.bytes, long, short, isLetterByte)
+      if (gone) return without(text, gone, read.starts)
+      // An address in the query of another one is encoded once more.
+      if (level === MAX_LEVELS || !read.bytes.includes('%')) return text
+      read = await this.#decoded(read)
+    }
+  }
+
+  /** The bytes that these stand for when they are percent-encoded themselves. */
+  async #decoded({ bytes, starts }: Bytes): Promise<Bytes> {
+    const [parts, places]: [string[], number[]] = [[], []]
+    for (let at = 0; at < bytes.length; ) {
+      const codes: number[] = []
+      for (const end = at + READ_AT_ONCE; at < end && at < bytes.length; ) {
+        const isByte = bytes[at] === '%' && /^[0-9a-f]{2}$/i.test(bytes.slice(at + 1, at + 3))
+        const code = isByte ? parseInt(bytes.slice(at + 1, at + 3), 16) : bytes.charCodeAt(at)
+        codes.push(code === PLUS ? SPACE : code)
+        places.push(starts[at] ?? 0)
+        at += isByte ? 3 : 1
+      }
+      parts.push(String.fromCharCode(...codes))
+      if (this.#slices.isOver) await this.#slices.next()
+    }
+    places.push(starts.at(-1) ?? 0)
+    return { bytes: parts.join(''), starts: places }
   }
 
   async #encode(): Promise<{ long: string[]; short: string[] }> {
@@ -117,7 +152,7 @@ export class Hiding {
         const next = at + (isByte ? 3 : code > 0xffff ? 2 : 1)
         const bytes = isByte ? [parseInt(text.slice(at + 1, next), 16)] : code < 0x80 ? [code] : [...Buffer.from(String.fromCodePoint(code))]
         for (const [n, byte] of bytes.entries()) {
-          codes.push(byte === 0x2b ? 0x20 : byte)
+          codes.push(byte === PLUS ? SPACE : byte)
           starts.push(n === 0 ? at : next)
         }
         at = next

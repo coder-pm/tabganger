@@ -64,6 +64,39 @@ test('a selector that tests a value is refused on a page with a secret field', a
   assert.equal(await page.inputValue('[name=q]'), 'words')
 })
 
+test('a pseudo class that tells two values of a secret field apart is refused', async (t) => {
+  const acting = await startActing(t)
+  // Each finds the field with the first value and not with the second one.
+  const cases: Array<[selector: string, attributes: string, has: string, hasNot: string]> = [
+    ['#pw:valid', 'pattern="s.*"', 'secret', 'other'],
+    ['#pw:invalid', 'pattern="s.*"', 'other', 'secret'],
+    ['#pw:\\69 nvalid', 'pattern="s.*"', 'other', 'secret'],
+    ['#pw:/**/invalid', 'pattern="s.*"', 'other', 'secret'],
+    ['form:has(:invalid) #pw', 'pattern="s.*"', 'other', 'secret'],
+    ['#pw:user-valid', 'pattern="s.*"', 'secret', 'other'],
+    ['#pw:user-invalid', 'pattern="s.*"', 'other', 'secret'],
+    ['#pw:placeholder-shown', 'placeholder="p"', '', 'secret'],
+    ['#pw:dir(rtl)', 'dir="auto"', '\u05d0', 'secret'],
+    ['#pw:in-range', 'type="number" name="cvv" min="1" max="500"', '400', '600'],
+    ['#pw:out-of-range', 'type="number" name="cvv" min="1" max="500"', '600', '400'],
+  ]
+  for (const [selector, attributes, has, hasNot] of cases) {
+    const page = await acting.open(given(`<form><input id="pw" ${attributes} ${attributes.includes('type=') ? '' : 'type="password"'}><input id="next"></form>`))
+    for (const [text, count] of [[has, 1], [hasNot, 0]] as const) {
+      await page.click('#pw')
+      await page.keyboard.type('1')
+      await page.fill('#pw', text)
+      await page.click('#next')
+      assert.equal(await page.evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`), count, `${selector} ${text}`)
+      const { message } = await acting.fails(400, 'bad_request', [{ type: 'wait', selector, state: 'attached' }])
+      assert.match(message, /pseudo class.*secret field/, selector)
+    }
+  }
+  // Without a secret field they can be used.
+  await acting.open(given('<input id="mail" type="email" required>'))
+  await acting.act([{ type: 'type', selector: 'input:invalid', text: 'a@example.com' }])
+})
+
 test('a value can be tested on a page without a secret field, also in a frame or a shadow root', async (t) => {
   const acting = await startActing(t)
   const radios = '<input type="radio" name="r" value="a"><input type="radio" name="r" value="b"><input type="hidden" name="token" value="t">'

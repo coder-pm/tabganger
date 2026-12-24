@@ -1,5 +1,7 @@
 import type { CDPSession, Frame, Page } from 'patchright'
+import { ApiError } from './api/errors.ts'
 import { isServiceFrame } from './challenge.ts'
+import { isMoving } from './frame-moves.ts'
 import type { FrameWaits } from './frame-waits.ts'
 import { LOOK_MS } from './frame-waits.ts'
 import { callIfThere, callPage, install } from './page-call.ts'
@@ -24,6 +26,8 @@ interface Options {
   /** The moment until which the call can still go on, as known now. */
   until: () => number
   waits: FrameWaits
+  /** Called when a frame that was too slow for `leave` says that it still held a form. */
+  lost: () => void
 }
 
 /** What the last search in a frame and the frames inside of it has found. */
@@ -60,14 +64,16 @@ export class Guard {
   readonly #finds = new Map<Frame, Finds>()
   readonly #until: () => number
   readonly #waits: FrameWaits
+  readonly #lost: () => void
   readonly #beat: NodeJS.Timeout
   #over = false
 
-  constructor({ page, isLeaving, until, waits }: Options) {
+  constructor({ page, isLeaving, until, waits, lost }: Options) {
     this.#page = page
     this.isLeaving = isLeaving
     this.#until = until
     this.#waits = waits
+    this.#lost = lost
     page.on('framenavigated', this.#arrived)
     this.#beat = setInterval(this.#round, BEAT_MS)
     this.#round()
@@ -84,7 +90,9 @@ export class Guard {
         const armed = this.#armFrame(frame)
         // While the page leaves, it does not answer and still has the guard.
         if (!(await this.#waits.answers(frame, armed, { isLeaving }))) return
-        if (!(await armed)) throw new Error('a frame did not take the guard')
+        if (await armed) return
+        // Nothing may be done beside a frame without the guard.
+        throw frame === this.#page.mainFrame() ? new Error('the page did not take the guard') : unreachable()
       }),
     )
     // Those that are under way may have begun too early.
@@ -98,13 +106,36 @@ export class Guard {
    * its guard stops by itself, because nobody moves its end on any more.
    */
   async end(): Promise<void> {
+    await this.#stop((frame) => callPage(frame, 'disarm', this.#call))
+  }
+
+  /**
+   * The same but leaves the guard where it holds a form. Returns whether it is out of every frame. If it is
+   * not, another guard has to take over.
+   */
+  async leave(): Promise<boolean> {
+    const holding = new Set<Frame>()
+    let isOver = false
+    await this.#stop(async (frame) => {
+      if (await callPage(frame, 'disarm', this.#call, true)) return
+      holding.add(frame)
+      if (!isOver) return
+      // Nobody waits for this answer any more, so nobody can be asked about the form.
+      this.#lost()
+      await callPage(frame, 'disarm', this.#call)
+    })
+    isOver = true
+    return holding.size === 0
+  }
+
+  async #stop(takeOut: (frame: Frame) => Promise<unknown>): Promise<void> {
     this.#over = true
     clearInterval(this.#beat)
     this.#page.off('framenavigated', this.#arrived)
     const { isLeaving } = this
     await Promise.all(
       [...this.#forms.keys()].map((frame) => {
-        const ended = callPage(frame, 'disarm', this.#call).catch(() => {})
+        const ended = takeOut(frame).catch(() => {})
         return this.#waits.answers(frame, ended, { limitMs: END_LIMIT_MS, isLeaving })
       }),
     )
@@ -127,9 +158,12 @@ export class Guard {
     return this.#page.frames().filter((frame) => !isServiceFrame(frame))
   }
 
-  /** Leaves out what has not answered since the last round. */
+  /**
+   * Leaves out what has not answered since the last round. Also what is on its way to another page, so that
+   * no question meets the moment of its arrival. The page that is still there has the guard.
+   */
   readonly #round = (): void => {
-    for (const frame of this.#frames()) if (!this.#arming.has(frame)) void this.#armFrame(frame)
+    for (const frame of this.#frames()) if (!this.#arming.has(frame) && !isMoving(frame)) void this.#armFrame(frame)
     this.#search()
   }
 
@@ -283,6 +317,13 @@ export class Guard {
     this.#finds.delete(frame)
     session?.detach().catch(() => {})
   }
+}
+
+function unreachable(): ApiError {
+  return new ApiError(
+    'frame_unreachable',
+    'The engine can not reach a frame of this page any more, so it can not watch the forms in it. Load the page again with "navigate", then read the content.',
+  )
 }
 
 async function isForm(session: CDPSession, nodeId: number): Promise<boolean> {

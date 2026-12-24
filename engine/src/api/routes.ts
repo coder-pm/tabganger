@@ -7,11 +7,15 @@ import type { FormCall } from '../form.ts'
 import { checkForm } from '../form.ts'
 import type { Limits } from '../limits.ts'
 import type { AttentionEntry, BrowserView, ProfileView } from '../protocol.ts'
-import type { Tabs, Times, Visit } from '../tabs.ts'
+import type { CallRecord, Tabs, Times, Visit } from '../tabs.ts'
+import { within } from '../time.ts'
 import { parseWebUrl } from '../urls.ts'
 import { actionSchema } from './action-schema.ts'
-import { ApiError } from './errors.ts'
+import { ApiError, EndedError } from './errors.ts'
 import { object } from './schema.ts'
+
+/** How long a call that something from outside has ended may take to say by itself what it has done. */
+const OWN_ERROR_MS = 1_000
 
 /** A profile as agents see it. */
 export type ApiProfile = Omit<ProfileView, 'pid'>
@@ -212,7 +216,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     (request) => {
       const { actions, ...times } = request.body
       checkActions(actions)
-      return answer(request, tabs.act(request.params.id, actions, toTimes(times, limits.actionMs), request.caller))
+      return answerSending(request, (record) => tabs.act(request.params.id, actions, toTimes(times, limits.actionMs), request.caller, record))
     },
   )
 
@@ -222,7 +226,7 @@ export function addRoutes(api: FastifyInstance, host: ApiHost): void {
     (request) => {
       const { fields, submit = false, ...times } = request.body
       checkForm({ fields, submit })
-      return answer(request, tabs.form(request.params.id, { fields, submit }, toTimes(times, limits.actionMs), request.caller))
+      return answerSending(request, (record) => tabs.form(request.params.id, { fields, submit }, toTimes(times, limits.actionMs), request.caller, record))
     },
   )
 
@@ -283,4 +287,20 @@ async function sendFile(caller: AbortSignal, reply: FastifyReply, work: Promise<
 /** Stops waiting for the work when the call has ended, for example because the engine stops. */
 function answer<T>(request: FastifyRequest, work: Promise<T>): Promise<T> {
   return unlessAborted(work, request.caller)
+}
+
+/**
+ * The same for a call that can send a form. Its own error knows whether it has, so there is a moment for
+ * that one to come.
+ */
+async function answerSending<T>({ caller }: FastifyRequest, start: (record: CallRecord) => Promise<T>): Promise<T> {
+  const record: CallRecord = { mayHaveSent: () => false }
+  const work = start(record)
+  try {
+    return await unlessAborted(work, caller)
+  } catch (error) {
+    if (!caller.aborted || error !== caller.reason || !(error instanceof EndedError) || error.reason === 'client_gone') throw error
+    await within(work, OWN_ERROR_MS)
+    throw record.mayHaveSent() ? error.afterSubmit() : error
+  }
 }

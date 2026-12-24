@@ -114,10 +114,13 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
 /** The browser's own id of what the main frame shows. A page that is on its way to another one has none. */
 async function documentOf(protocol: CDPSession, step: Step): Promise<string | null> {
   let id: string | null = null
-  const asking = protocol.send('Page.getFrameTree').then(({ frameTree }) => {
-    id = frameTree.frame.loaderId
+  // Asked inside of the step: one that throws at once would leave the failure of the question to nobody.
+  await step(() => {
+    const asking = protocol.send('Page.getFrameTree').then(({ frameTree }) => {
+      id = frameTree.frame.loaderId
+    })
+    return within(asking, LEAVING_LIMIT_MS)
   })
-  await step(() => within(asking, LEAVING_LIMIT_MS))
   return id
 }
 

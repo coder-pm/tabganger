@@ -191,6 +191,8 @@ function withoutTexts(node: SnapshotNode): SnapshotNode {
 /** The same with the elements in it. */
 function statesOnly(node: SnapshotNode): SnapshotNode {
   const left = withoutTexts(node)
+  // The place of the chosen option tells the value of a secret list.
+  if (node.role === 'option') delete left.selected
   if (node.children) left.children = node.children.filter((child) => typeof child !== 'string').map(statesOnly)
   return left
 }

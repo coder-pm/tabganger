@@ -103,6 +103,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
     },
     waitMs: () => 0,
     isLeaving: () => false,
+    passChallenge: () => Promise.resolve(false),
   })
   await submits.arm()
   await page.evaluate(`document.getElementById('f').requestSubmit()`)

@@ -10,6 +10,7 @@ import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
+import { playServices, SERVICES } from '../helpers/services.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
@@ -201,8 +202,11 @@ test('without time for the user the call ends after the grace time', async (t) =
 
 test('no call does anything in a page with a challenge', async (t) => {
   const acting = await stuck(t)
-  // The mouse of the computer can be over the window.
-  const before = await touched(acting)
+  // The mouse of the computer can be over the window. The browser tells the page about it now and then, always
+  // at the same place. The engine goes from place to place.
+  await acting.page.evaluate(`globalThis.places = new Set(); addEventListener('mousemove', ({ screenX, screenY }) => { places.add(screenX + ' ' + screenY) }, true)`)
+  const others = async (): Promise<string> => ((await touched(acting)) ?? '').replace(/mousemove/g, '').trim()
+  const before = await others()
   const none = { challengeTimeoutMs: 0 }
   const path = `/tabs/${acting.tabId}`
   const failures = [
@@ -217,7 +221,9 @@ test('no call does anything in a page with a challenge', async (t) => {
     failures.push(failure)
   }
   assert.ok(failures.every(({ tabId }) => tabId === acting.tabId))
-  assert.equal(await touched(acting), before)
+  assert.equal(await others(), before)
+  const places = await acting.page.evaluate<string[]>('[...places]')
+  assert.ok(places.length <= 1, places.join())
   assert.equal(entries(acting).length, 1)
 
   // Each of them goes on once the challenge is gone.
@@ -359,7 +365,7 @@ test('the time for the user is checked in every call', async (t) => {
 })
 
 const NONE = { challengeTimeoutMs: 0 }
-const TURNSTILE = 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv/x/auto/normal'
+const TURNSTILE = SERVICES.Cloudflare
 const SIGN = `document.title = 'Just a moment...'`
 const UNSIGN = `document.title = 'Cleared'`
 const WORDS = 'Words of an ordinary page. '.repeat(40)
@@ -370,19 +376,6 @@ const wait = (ms: number): object => ({ type: 'wait', ms })
 const counting = (...types: string[]): string =>
   `<script>for (const type of ${JSON.stringify(types)}) addEventListener(type, () => { if (document.title.startsWith('Just')) document.body.dataset.count = Number(document.body.dataset.count ?? 0) + 1 }, true)</script>`
 const counted = async (acting: Acting): Promise<number> => Number((await acting.page.getAttribute('body', 'data-count')) ?? 0)
-
-/** The test answers in place of the services. Nothing goes out. Returns the paths that a form was sent to. */
-async function playServices(acting: Acting, body: string): Promise<string[]> {
-  const posts: string[] = []
-  await acting.open('/')
-  for (const host of ['challenges.cloudflare.com', 'newassets.hcaptcha.com']) {
-    await acting.engine.context(acting.profileId).route(`https://${host}/**`, async (route) => {
-      if (route.request().method() === 'POST') posts.push(new URL(route.request().url()).pathname)
-      await route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>Box</title>${body}` })
-    })
-  }
-  return posts
-}
 
 test('a short page to log in with the box of Cloudflare can be used, also once the box is solved', async (t) => {
   const acting = await start(t)

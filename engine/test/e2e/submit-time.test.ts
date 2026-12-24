@@ -111,12 +111,20 @@ test('a form is held in a page that waits for its next page while the user takes
 
 test('the guard in a page that waits for the next one stops with the time of the call', async (t) => {
   // The time that the user could still take for an answer or a challenge counts too, so there is next to none.
-  const acting = await start(t, { approvalMs: 100 })
+  const acting = await start(t, { approvalMs: 100, challengeGraceMs: 100 })
   // Nothing from outside gets into such a page, so its own script sends the form in place of the user.
   await acting.open(scripted(FORM + GO, onGo(`location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 15500)`)))
   await acting.act([click('#go')], { timeoutMs: 14_000, challengeTimeoutMs: 0 })
   assert.deepEqual(acting.site.posts, [])
   await waitFor('the post', () => acting.site.posts.length === 1, 5_000)
+})
+
+test('the guard in a page that waits for the next one also stays for the time that a challenge may take to pass', async (t) => {
+  const acting = await start(t, { approvalMs: 100, challengeGraceMs: 6_000 })
+  await acting.open(scripted(FORM + GO, onGo(`location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 15500)`)))
+  await acting.act([click('#go')], { timeoutMs: 14_000, challengeTimeoutMs: 0 })
+  await sleep(8_000)
+  assert.deepEqual(acting.site.posts, [])
 })
 
 test('a closed shadow root is found when the word for a form goes away with it', async (t) => {

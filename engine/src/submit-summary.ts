@@ -46,26 +46,27 @@ export interface SubmitSummary {
 
 /**
  * `page` and `frame` are the addresses of the page and of the frame with the form. The value of a secret
- * field is in no part of the summary.
+ * field is in no part of the summary and not in the `url`, which is the address of the page.
  */
-export async function submitSummary(facts: SubmitFacts, page: string, frame: string, slices = new Slices()): Promise<SubmitSummary> {
-  const clean = await withoutSecrets(facts, shownAddress(frame), slices)
+export async function submitSummary(facts: SubmitFacts, page: string, frame: string, slices = new Slices()): Promise<{ summary: SubmitSummary; url: string }> {
+  const { url, ...clean } = await withoutSecrets(facts, shownAddress(page), shownAddress(frame), slices)
   for (let limit = MAX_VALUE; ; limit = Math.floor(limit / 2)) {
     if (slices.isOver) await slices.next()
     const summary = shortened(clean, frame !== page, limit)
-    if (limit === 0 || Buffer.byteLength(JSON.stringify(summary)) <= MAX_BYTES) return summary
+    if (limit === 0 || Buffer.byteLength(JSON.stringify(summary)) <= MAX_BYTES) return { summary, url }
   }
 }
 
 type CleanFacts = Omit<SubmitFacts, 'fields' | 'target' | 'secrets'> & {
   target: string
+  url: string
   frame: string
   fields: Array<SubmitFacts['fields'][number] & { masked: boolean }>
   isCut: boolean
 }
 
 /** With too many secret values to look for, every field counts as secret and no text is left. The host stays. */
-async function withoutSecrets({ target, button, fields, secrets, ...rest }: SubmitFacts, frame: string, slices: Slices): Promise<CleanFacts> {
+async function withoutSecrets({ target, button, fields, secrets, ...rest }: SubmitFacts, page: string, frame: string, slices: Slices): Promise<CleanFacts> {
   const masked = fields.map((field) => isSecretInForm({ ...field, name: field.names }))
   const values = new Set([...secrets, ...fields.flatMap(({ value, values = [] }, n) => (masked[n] ? [value ?? '', ...values] : []))].filter((value) => value !== ''))
   const hiding = new Hiding(values, slices, MAX_SECRETS)
@@ -78,6 +79,7 @@ async function withoutSecrets({ target, button, fields, secrets, ...rest }: Subm
     ...rest,
     isCut: hiding.isTooMuch,
     target: await hiding.hideInUrl(target ?? frame),
+    url: await hiding.hideInUrl(page),
     frame: await hiding.hideInUrl(frame),
     button: button && { label: await hiding.hide(button.label), name: await hiding.hide(button.name), value: await hiding.hideInLines(button.value) },
     fields: await all(fields, async (field, n) => {
@@ -96,7 +98,7 @@ async function withoutSecrets({ target, button, fields, secrets, ...rest }: Subm
   }
 }
 
-function shortened({ target, frame, method, button, fields, more, isCut }: CleanFacts, isInFrame: boolean, limit: number): SubmitSummary {
+function shortened({ target, frame, method, button, fields, more, isCut }: Omit<CleanFacts, 'url'>, isInFrame: boolean, limit: number): SubmitSummary {
   const value = (text: string): string => cut(text, limit)
   const label = (text: string): string => cut(text, Math.min(limit, MAX_LABEL))
   return {

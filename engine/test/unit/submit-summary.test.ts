@@ -24,7 +24,7 @@ const facts = (fields: FieldFacts[], parts: Partial<SubmitFacts> = {}): SubmitFa
 
 test('the value of a masked field is in no other part of the summary', async () => {
   const secret = 'Zq9 ü+(1)'
-  const summary = await submitSummary(
+  const { summary } = await submitSummary(
     facts(
       [
         field({ type: 'password', name: 'login', label: `Password ${secret}`, value: secret, length: 9 }),
@@ -52,8 +52,13 @@ test('the value of a masked field is in no other part of the summary', async () 
   assert.deepEqual([copy?.masked, copy?.length, hidden?.masked, hidden?.length], [true, 9, true, 13])
 })
 
+test('the value of a masked field is not in the address of the question', async () => {
+  const { url } = await submitSummary(facts([field({ type: 'password', value: 'hidden-marker' })]), 'https://example.com/reset/hidden-marker/now?q=1', PAGE)
+  assert.equal(url, 'https://example.com/reset//now')
+})
+
 test('a short secret leaves the host and longer words alone', async () => {
-  const { target, fields } = await submitSummary(
+  const { summary: { target, fields } } = await submitSummary(
     facts([field({ name: 'cvv', value: '12' }), field({ label: 'Code (12)', value: '2012' }), field({ value: '12' })], { target: 'https://12.example.com/2012?c=12&d=%31%32&e=%3112' }),
     PAGE,
     PAGE,
@@ -64,7 +69,7 @@ test('a short secret leaves the host and longer words alone', async () => {
 
 test('a secret at the place of a cut leaves no half of it', async () => {
   const secret = 'secret-marker-0123456789'
-  const { fields } = await submitSummary(
+  const { summary: { fields } } = await submitSummary(
     facts([field({ type: 'password', value: secret }), field({ label: 'l'.repeat(190) + secret, value: 'v'.repeat(9_990) + secret })]),
     PAGE,
     PAGE,
@@ -78,9 +83,9 @@ test('every text has a limit', async () => {
     target: `https://example.com/${long}`,
     button: { label: long, name: long, value: long },
   })
-  const summary = await submitSummary(all, `data:text/html,${long}`, `https://example.com/${long}`)
+  const { summary } = await submitSummary(all, `data:text/html,${long}`, `https://example.com/${long}`)
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 950_000)
-  const { target, frame = '', fields } = await submitSummary({ ...all, fields: all.fields.slice(0, 1) }, PAGE, `https://example.com/${long}`)
+  const { summary: { target, frame = '', fields } } = await submitSummary({ ...all, fields: all.fields.slice(0, 1) }, PAGE, `https://example.com/${long}`)
   assert.deepEqual([target.length, frame.length], [10_000, 2_000])
   assert.deepEqual([fields[0]?.name.length, fields[0]?.label.length, fields[0]?.type.length, fields[0]?.value?.length], [200, 200, 200, 10_000])
 })

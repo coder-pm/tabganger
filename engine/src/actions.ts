@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
 import type { ActivityAction } from './activity.ts'
 import { ApiError } from './api/errors.ts'
+import { mustNotBeService } from './challenge.ts'
 import { hasSecretField, rememberPasswords } from './content.ts'
 import { cut } from './cut.ts'
 import { errorFields } from './errors.ts'
@@ -231,9 +232,9 @@ export class Runner<T> {
   /** What the action does can make the text of a password field visible. */
   async #remember(): Promise<void> {
     const end = Date.now() + REMEMBER_MS
-    const remembering = rememberPasswords(this.#page, this.#tools.submits.waits)
     // A page that is on its way to another one does not answer.
     await this.#step(async () => {
+      const remembering = rememberPasswords(this.#page, this.#tools.submits.waits)
       while (!(await within(remembering, POLL_MS))) if (this.#tools.happenings.leaving || Date.now() > end) return
     })
   }
@@ -367,6 +368,7 @@ export class Runner<T> {
       throw new ApiError('bad_request', 'The element is not a file input that takes a file now. Choose an enabled input of the type "file".')
     }
     const opening = UploadFile.open(path, dataDir, limits, this.#step)
+    opening.catch(() => {})
     try {
       await this.#attach(await this.#step(() => opening), element, frame)
     } finally {
@@ -427,32 +429,47 @@ export class Runner<T> {
 
   async #wait(action: Of<'wait'>): Promise<void> {
     const { ms, selector, state = 'visible' } = action
+    const { job, limits } = this.#tools
     if (ms !== undefined) {
       this.hand.needs(ms, 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.')
-      await this.#step(() => sleep(ms))
-      return
-    }
-    const { job, limits } = this.#tools
-    const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - SPARE_MS))
-    if (selector === undefined) {
-      try {
-        await this.#step(() => this.#page.waitForLoadState('load', { timeout: limit }))
-      } catch (error) {
-        throw isTimeoutError(error) ? waitedInVain('The page is still loading.') : error
+      let end = performance.now() + ms
+      for (let left = ms; left > 0; left = end - performance.now()) {
+        end += await this.#passChallenge()
+        await this.#step(() => sleep(Math.min(limits.challengeLookMs, end - performance.now())))
       }
       return
     }
-    const end = Date.now() + limit
+    const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - SPARE_MS))
+    let end = performance.now() + limit
+    if (selector === undefined) {
+      for (;;) {
+        end += await this.#passChallenge()
+        const left = Math.max(1, end - performance.now())
+        try {
+          return await this.#step(() => this.#page.waitForLoadState('load', { timeout: Math.min(limits.challengeLookMs, left) }))
+        } catch (error) {
+          if (!isTimeoutError(error)) throw error
+          if (performance.now() >= end) throw waitedInVain('The page is still loading.')
+        }
+      }
+    }
     for (;;) {
+      end += await this.#passChallenge()
       // A page that changes at this moment is asked again.
       const found = await this.#mustNotTell(selector)
         .then(() => this.#step(() => this.#count(selector)))
         .catch((error: unknown) => (error instanceof ApiError ? Promise.reject(error) : null))
       const [attached, visible] = [(found?.all ?? 0) > 0, (found?.visible ?? 0) > 0]
       if (found && { attached, detached: !attached, visible, hidden: !visible }[state]) return
-      if (Date.now() >= end) throw waitedInVain('The page did not get into this state.')
+      if (performance.now() >= end) throw waitedInVain('The page did not get into this state.')
       await this.#step(() => sleep(POLL_MS))
     }
+  }
+
+  /** Looks for a challenge now and then in a wait. Returns the time that the end of one took, which is not a part of the wait. */
+  async #passChallenge(): Promise<number> {
+    const began = performance.now()
+    return (await this.#tools.passChallenge('now and then')) ? performance.now() - began : 0
   }
 
   /** The element an action names. Never waits: a ref that is gone would hold the call until its end. */
@@ -474,7 +491,12 @@ export class Runner<T> {
     if (ref === undefined || !/^(f\d+)?e\d+$/.test(ref)) throw elementGone()
     // Also fails when the frame of the ref is gone.
     const element = await this.#step(() => this.#page.$(`aria-ref=${ref}`).catch(() => null))
-    if (element) return this.#tools.keep(element)
+    if (element) {
+      this.#tools.keep(element)
+      const frame = await this.#step(() => element.ownerFrame().catch(() => null))
+      if (frame) mustNotBeService(frame)
+      return element
+    }
     await this.#step(() => sleep(NEWS_MS))
     throw elementGone()
   }
@@ -484,7 +506,7 @@ export class Runner<T> {
     if (!mayTestValue(selector) || !(await this.#step(() => hasSecretField(this.#page, this.#tools.submits.waits)))) return
     throw new ApiError(
       'bad_request',
-      'The selector has the word "value" in it, which is not allowed on a page with a secret field, so use a ref or another selector.',
+      'The selector has the word "value" in it or a pseudo class that depends on a value, such as ":invalid". That is not allowed on a page with a secret field, so use a ref or another selector.',
     )
   }
 

@@ -1,9 +1,13 @@
 import type { Frame, Page } from 'patchright'
+import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
+import { settled } from './frame-moves.ts'
 import { within } from './time.ts'
 
 /** A page that has not answered by then counts as one that does not answer. */
 const LOOK_LIMIT_MS = 1_000
+/** The same for a frame that holds the box of Cloudflare. The rest of the look has to fit in too. */
+const HOLDER_LIMIT_MS = 500
 /** Text of a page that has little else than the challenge, in characters. */
 const SHORT_PAGE = 600
 /** The least width and height of a frame that asks the user for something, in CSS pixels. */
@@ -41,10 +45,39 @@ const FRAMES = {
   datadome: SERVICES.datadome,
 }
 
+type Service = keyof typeof SERVICES
+
+const SERVICE_NAMES: Record<Service, string> = { cloudflare: 'Cloudflare', recaptcha: 'reCAPTCHA', hcaptcha: 'hCaptcha', datadome: 'DataDome' }
+
+/** The service that a frame inside of a page belongs to. */
+function serviceOf(frame: Frame): Service | null {
+  const address = URL.parse(frame.url())
+  if (frame.parentFrame() === null || address === null) return null
+  return (Object.keys(SERVICES) as Service[]).find((service) => SERVICES[service](address)) ?? null
+}
+
 /** Whether a frame inside of a page belongs to one of the services. Its forms are no business of the engine. */
 export function isServiceFrame(frame: Frame): boolean {
-  const address = URL.parse(frame.url())
-  return frame.parentFrame() !== null && address !== null && Object.values(SERVICES).some((isOne) => isOne(address))
+  return serviceOf(frame) !== null
+}
+
+/** The service that the frame or one around it belongs to. */
+export function serviceAround(frame: Frame): Service | null {
+  for (let one: Frame | null = frame; one; one = one.parentFrame()) {
+    const service = serviceOf(one)
+    if (service) return service
+  }
+  return null
+}
+
+/** Fails when the frame is a part of a service. No click and no key may go there. */
+export function mustNotBeService(frame: Frame): void {
+  const service = serviceAround(frame)
+  if (!service) return
+  throw new ApiError(
+    'challenge_required',
+    `This part of the page is a check of ${SERVICE_NAMES[service]} that only the user can do. Ask the user to do it in the browser window, then read the content again.`,
+  )
 }
 
 /** Whether the challenge takes the place of the page. The others lie over an ordinary page. */
@@ -57,6 +90,8 @@ interface FrameFacts {
   width: number
   height: number
   isVisible: boolean
+  /** For the box of Cloudflare in a frame of the page: that frame has fields that can be seen or the answer of the box. */
+  isInUse?: boolean
 }
 
 /** What the signs of a challenge are looked for in. */
@@ -95,12 +130,9 @@ function placeOf(element: PageNode): Omit<FrameFacts, 'src'> {
   return { width, height, isVisible }
 }
 
-const PAGE_FACTS = `(() => {
+/** In a page or a frame: how many fields can be seen and whether the box of Cloudflare has its answer. */
+const FORM_FACTS = `
   const placeOf = ${String(placeOf)}
-  // Read like everything on a document, so that no element with such a name can take the place of one.
-  const [title, body, scripts] = ['title', 'body', 'scripts'].map((name) => Reflect.get(Document.prototype, name, document))
-  const text = String(body?.innerText ?? '').replace(/\\s+/g, ' ').trim()
-  const lower = text.toLowerCase()
   const all = (tree, selector) => [...(tree === document ? Document : DocumentFragment).prototype.querySelectorAll.call(tree, selector)]
   // The document and every open shadow root in it.
   const trees = [document]
@@ -114,6 +146,21 @@ const PAGE_FACTS = `(() => {
     element instanceof HTMLInputElement
       ? !noFields.includes(element.type)
       : element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || Reflect.get(HTMLElement.prototype, 'isContentEditable', element)
+  const fields = inTrees('input, textarea, select, [contenteditable]').filter((element) => isField(element) && placeOf(element).isVisible).length
+  const isTurnstileSolved = inTrees('input[name="${TURNSTILE_FIELD}"]').some((input) => input.value !== '')
+`
+
+const IS_IN_USE = `(() => {
+  ${FORM_FACTS}
+  return fields > 0 || isTurnstileSolved
+})()`
+
+const PAGE_FACTS = `(() => {
+  ${FORM_FACTS}
+  // Read like everything on a document, so that no element with such a name can take the place of one.
+  const [title, body, scripts] = ['title', 'body', 'scripts'].map((name) => Reflect.get(Document.prototype, name, document))
+  const text = String(body?.innerText ?? '').replace(/\\s+/g, ' ').trim()
+  const lower = text.toLowerCase()
   return {
     title,
     textLength: text.length,
@@ -123,8 +170,8 @@ const PAGE_FACTS = `(() => {
       const element = Document.prototype.getElementById.call(document, id)
       return element ? [{ id, isVisible: placeOf(element).isVisible }] : []
     }),
-    fields: inTrees('input, textarea, select, [contenteditable]').filter((element) => isField(element) && placeOf(element).isVisible).length,
-    isTurnstileSolved: inTrees('input[name="${TURNSTILE_FIELD}"]').some((input) => input.value !== ''),
+    fields,
+    isTurnstileSolved,
   }
 })()`
 
@@ -147,10 +194,24 @@ async function frameFacts(frame: Frame): Promise<FrameFacts | null> {
     for (let outer = frame.parentFrame(); isVisible && outer?.parentFrame(); outer = outer.parentFrame()) {
       isVisible = (await placeOfFrame(outer)).isVisible
     }
-    return { src: frame.url(), ...own, isVisible }
+    const holder = frame.parentFrame()
+    const isInFrame = serviceOf(frame) === 'cloudflare' && holder !== null && holder.parentFrame() !== null
+    return { src: frame.url(), ...own, isVisible, ...(isInFrame ? { isInUse: await isInUse(holder) } : {}) }
   } catch {
     return null
   }
+}
+
+/** A frame that does not answer counts as one that is not in use. */
+async function isInUse(holder: Frame): Promise<boolean> {
+  let isIt = false
+  const asking = settled(holder)
+    .then(() => holder.evaluate<boolean>(IS_IN_USE))
+    .then((answer) => {
+      isIt = answer
+    })
+  await within(asking, HOLDER_LIMIT_MS).catch(() => {})
+  return isIt
 }
 
 async function placeOfFrame(frame: Frame): Promise<Omit<FrameFacts, 'src'>> {
@@ -170,11 +231,12 @@ export function kindOf({ url, title, textLength, phrases, scripts, elements, fra
   const isShort = textLength < SHORT_PAGE
   /** Someone who has to log in or sign up there sees fields. */
   const isBare = isShort && fields === 0
-  const hasFrame = (kind: keyof typeof FRAMES, least = 0): boolean =>
-    frames.some(({ src, width, height, isVisible }) => {
+  const framesOf = (kind: keyof typeof FRAMES, least = 0): FrameFacts[] =>
+    frames.filter(({ src, width, height, isVisible }) => {
       const address = URL.parse(src)
       return isVisible && width >= least && height >= least && address !== null && FRAMES[kind](address)
     })
+  const hasFrame = (kind: keyof typeof FRAMES, least = 0): boolean => framesOf(kind, least).length > 0
   const hasElement = (ids: string[]): boolean => elements.some(({ id, isVisible }) => isVisible && ids.includes(id))
   const says = (known: string[]): boolean => isBare && known.some((phrase) => phrases.includes(phrase))
   if (
@@ -182,8 +244,8 @@ export function kindOf({ url, title, textLength, phrases, scripts, elements, fra
     scripts.some((src) => src.includes('/cdn-cgi/challenge-platform/') && src.includes('/orchestrate/')) ||
     // An ordinary page can have such a title or such an id too.
     (isShort && (TITLES.includes(title.trim().toLowerCase()) || hasElement(CLOUDFLARE_IDS))) ||
-    // The box is also a part of ordinary forms and stays there once it is solved.
-    (isBare && !isTurnstileSolved && hasFrame('cloudflare'))
+    // The box is also a part of ordinary forms and stays there once it is solved. Its form can be in a frame.
+    (isBare && framesOf('cloudflare').some(({ isInUse = isTurnstileSolved }) => !isInUse))
   ) {
     return 'cloudflare'
   }

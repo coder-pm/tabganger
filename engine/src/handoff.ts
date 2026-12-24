@@ -96,7 +96,7 @@ export class Handoffs<T extends ChallengedTab> {
    * `challenge_required` when the challenge is still there after the time of the call.
    */
   async pass(tab: T, visitor: Visitor): Promise<boolean> {
-    const { step, job } = visitor
+    const { step } = visitor
     const known = this.#marks.get(tab.id)
     const kind = await step(() => lookForChallenge(tab.page))
     if (known && kind === null && (await step(() => this.#look(tab.page))) === null) {
@@ -107,7 +107,7 @@ export class Handoffs<T extends ChallengedTab> {
     const challenge = kind ?? known?.entry.challenge
     if (!challenge) return false
     if (!known) this.#options.note(tab, 'challenge.seen', challenge)
-    await job.offTheClock(() => this.#wait(tab, challenge, visitor))
+    await this.#wait(tab, challenge, visitor)
     return true
   }
 
@@ -154,11 +154,14 @@ export class Handoffs<T extends ChallengedTab> {
     )
   }
 
-  /** The time that the user takes for a question about a form is not in `tookMs`. */
-  async #waitUntilGone(page: Page, { step, shown }: Visitor, ms: number, seen: (kind: ChallengeKind) => void): Promise<{ isGone: boolean; tookMs: number }> {
+  /**
+   * The time that the user takes for a question about a form is not in `tookMs`. The clock of the call only
+   * stands still between two looks, so that a page that hangs in one of them ends the call.
+   */
+  async #waitUntilGone(page: Page, { step, job, shown }: Visitor, ms: number, seen: (kind: ChallengeKind) => void): Promise<{ isGone: boolean; tookMs: number }> {
     let started = performance.now()
     for (let left = ms; left > 0; left = started + ms - performance.now()) {
-      await step(() => sleep(Math.min(this.#options.limits.challengeLookMs, left)))
+      await job.offTheClock(() => step(() => sleep(Math.min(this.#options.limits.challengeLookMs, left))))
       const look = async (): Promise<ChallengeKind | null | undefined> => {
         const kind = await step(() => this.#look(page))
         if (kind) seen(kind)

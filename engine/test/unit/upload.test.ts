@@ -111,6 +111,26 @@ test('a file of the data folder is known by the file itself, whatever path has l
   assert.equal(await holdsFile(join(folder, 'nothing'), lstatSync(path, { bigint: true }), limits, step), false)
 })
 
+test('a file of a profile that was moved behind a link is one of the data folder', async (t) => {
+  const { folder, dataDir } = await setup(t)
+  const moved = join(folder, 'moved')
+  mkdirSync(join(moved, 'Default'), { recursive: true })
+  mkdirSync(join(dataDir, 'profiles'))
+  const secret = join(moved, 'Default', 'Cookies')
+  writeFileSync(secret, 'secret')
+  symlinkSync(moved, join(dataDir, 'profiles', 'p_1'))
+  symlinkSync(join(folder, 'gone'), join(dataDir, 'profiles', 'p_2'))
+  // Its place tells that already, before the engine looks through the folder.
+  for (const path of [secret, join(dataDir, 'profiles', 'p_1', 'Default', 'Cookies')]) {
+    await assert.rejects(UploadFile.open(path, dataDir, { ...limits, uploadCheckEntries: 0 }, step), { code: 'bad_request', message: /^(?!.*could not check).*data folder/ })
+  }
+  assert.equal(await holdsFile(dataDir, statSync(secret, { bigint: true }), limits, step), true)
+  // A file that only lies beside the profile can be uploaded.
+  const beside = join(folder, 'beside')
+  writeFileSync(beside, 'x')
+  await (await UploadFile.open(beside, dataDir, limits, step)).close()
+})
+
 test('a file is refused when the engine can not look through its data folder', async (t) => {
   const { dataDir, path } = await setup(t)
   for (const name of ['a', 'b', 'c']) writeFileSync(join(dataDir, name), name)
