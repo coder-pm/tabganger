@@ -1,0 +1,13 @@
+{
+  "type": "approval.request",
+  "requestId": "r_example",
+  "kind": "profile.rename",
+  "profileId": "p_k3v5x2m4q7ab",
+  "profileName": "work",
+  "url": null,
+  "expiresAt": "2026-12-23T21:01:00.000Z",
+  "summary": {
+    "from": "work",
+    "to": "lab-a"
+  }
+}

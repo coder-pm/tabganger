@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "browser_launch_failed",
+    "message": "The browser could not be started for this profile. The engine log has the reason."
+  }
+}

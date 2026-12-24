@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "name_taken",
+    "message": "Another profile already has this name. Choose another name."
+  }
+}

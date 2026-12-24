@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "shutting_down",
+    "message": "The engine is shutting down."
+  }
+}

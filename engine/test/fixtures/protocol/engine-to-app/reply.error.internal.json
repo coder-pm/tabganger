@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "internal",
+    "message": "Something went wrong in the engine. Its log has the details."
+  }
+}

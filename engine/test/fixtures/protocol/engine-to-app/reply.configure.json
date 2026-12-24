@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "id": "1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "protocol": 1,
+    "dataDir": "/tmp/tabganger-example"
+  }
+}

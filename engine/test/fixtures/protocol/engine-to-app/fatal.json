@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "data_dir_in_use",
+  "message": "Another engine (process 4242) is using the data folder /tmp/tabganger-example. Stop it and try again."
+}

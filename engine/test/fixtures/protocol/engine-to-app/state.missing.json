@@ -1,0 +1,20 @@
+{
+  "type": "state",
+  "engine": {
+    "version": "0.1.0",
+    "protocol": 1
+  },
+  "browser": {
+    "status": "missing",
+    "progress": null,
+    "error": null
+  },
+  "api": {
+    "listening": false,
+    "port": 7717,
+    "error": null
+  },
+  "profiles": [],
+  "attention": [],
+  "approvals": []
+}

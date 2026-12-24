@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "configure_missing",
+  "message": "The engine got no settings from the app in time."
+}

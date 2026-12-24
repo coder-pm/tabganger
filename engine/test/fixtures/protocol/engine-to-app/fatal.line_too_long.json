@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "line_too_long",
+  "message": "The engine got a message over 1 MB."
+}

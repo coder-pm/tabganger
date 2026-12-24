@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "unknown_command",
+    "message": "The engine does not know this command."
+  }
+}

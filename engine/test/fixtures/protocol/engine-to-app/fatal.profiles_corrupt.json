@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "profiles_corrupt",
+  "message": "The profile list can't be read: /tmp/tabganger-example/profiles.json. The engine left it as it is. Restore it from a backup or move it away to start with an empty list."
+}

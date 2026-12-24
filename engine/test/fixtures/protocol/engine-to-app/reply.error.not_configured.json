@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "not_configured",
+    "message": "The engine has no settings yet. Send \"configure\" first."
+  }
+}

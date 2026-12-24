@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "name_invalid",
+    "message": "The name is empty. Enter a name."
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "type": "state",
+  "engine": {
+    "version": "0.1.0",
+    "protocol": 1
+  },
+  "browser": {
+    "status": "ready",
+    "progress": null,
+    "error": null
+  },
+  "api": {
+    "listening": true,
+    "port": 7717,
+    "error": null
+  },
+  "profiles": [
+    {
+      "id": "p_k3v5x2m4q7ab",
+      "name": "work",
+      "askBeforeSubmit": true,
+      "createdAt": "2026-12-23T21:00:00.000Z",
+      "status": "running",
+      "pid": 4242
+    }
+  ],
+  "attention": [
+    {
+      "kind": "challenge",
+      "challenge": "cloudflare",
+      "profileId": "p_k3v5x2m4q7ab",
+      "tabId": "t_example",
+      "url": "https://example.com/",
+      "since": "2026-12-23T21:00:00.000Z"
+    }
+  ],
+  "approvals": [
+    {
+      "requestId": "r_example",
+      "kind": "profile.rename",
+      "profileId": "p_k3v5x2m4q7ab",
+      "profileName": "work",
+      "url": null,
+      "expiresAt": "2026-12-23T21:01:00.000Z",
+      "summary": {
+        "from": "work",
+        "to": "lab-a"
+      }
+    }
+  ]
+}

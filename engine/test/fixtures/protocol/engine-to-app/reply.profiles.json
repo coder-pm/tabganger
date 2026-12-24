@@ -1,0 +1,17 @@
+{
+  "type": "reply",
+  "id": "2",
+  "ok": true,
+  "result": {
+    "profiles": [
+      {
+        "id": "p_k3v5x2m4q7ab",
+        "name": "work",
+        "askBeforeSubmit": true,
+        "createdAt": "2026-12-23T21:00:00.000Z",
+        "status": "stopped",
+        "pid": null
+      }
+    ]
+  }
+}

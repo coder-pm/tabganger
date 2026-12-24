@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "data_dir_unusable",
+  "message": "The folder /tmp/tabganger-example holds other files, so the engine does not use it as its data folder. Choose an empty or new folder."
+}

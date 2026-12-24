@@ -1,0 +1,8 @@
+{
+  "type": "settings.update",
+  "id": "10",
+  "token": "example-token-0000000000000000000000000000",
+  "port": 7718,
+  "captureDir": "/tmp/tabganger-example/captures",
+  "defaultProfile": null
+}

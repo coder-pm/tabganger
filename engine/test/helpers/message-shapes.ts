@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { BROWSER_STATUSES, ERROR_CODES, FATAL_CODES, PROFILE_STATUSES } from '../../src/protocol.ts'
+
+type Check = (value: unknown, path: string) => void
+
+const is =
+  (type: string): Check =>
+  (value, path) =>
+    assert.equal(typeof value, type, path)
+const text = is('string')
+const flag = is('boolean')
+const number = is('number')
+const nullable =
+  (check: Check): Check =>
+  (value, path) => {
+    if (value !== null) check(value, path)
+  }
+const oneOf =
+  (...values: unknown[]): Check =>
+  (value, path) =>
+    assert.ok(values.includes(value), `${path}: ${JSON.stringify(value)}`)
+const list =
+  (check: Check): Check =>
+  (value, path) => {
+    assert.ok(Array.isArray(value), path)
+    value.forEach((entry, index) => check(entry, `${path}[${index}]`))
+  }
+/** Exactly these fields, none missing and none extra. */
+const object =
+  (fields: Record<string, Check>, extra: string[] = []): Check =>
+  (value, path) => {
+    assert.ok(typeof value === 'object' && value !== null, path)
+    const names = Object.keys(value).filter((name) => !extra.includes(name))
+    assert.deepEqual(names.sort(), Object.keys(fields).sort(), path)
+    for (const [name, check] of Object.entries(fields)) {
+      check((value as Record<string, unknown>)[name], `${path}.${name}`)
+    }
+  }
+const anyObject: Check = (value, path) => assert.ok(typeof value === 'object' && value !== null, path)
+
+const profile = object({
+  id: (value, path) => assert.match(String(value), /^p_[a-z2-7]{12}$/, path),
+  name: text,
+  askBeforeSubmit: flag,
+  createdAt: (value, path) => assert.equal(new Date(String(value)).toISOString(), value, path),
+  status: oneOf(...PROFILE_STATUSES),
+  pid: nullable(number),
+})
+
+const approval = {
+  requestId: text,
+  kind: oneOf('profile.delete', 'profile.rename', 'submit', 'upload'),
+  profileId: text,
+  profileName: text,
+  url: nullable(text),
+  expiresAt: text,
+  summary: anyObject,
+}
+
+const errorCode = oneOf(...ERROR_CODES)
+
+const result: Check = (value, path) => {
+  anyObject(value, path)
+  const fields = Object.keys(value as object)
+  if (fields.length === 0) return
+  if (fields.includes('profiles')) object({ profiles: list(profile) })(value, path)
+  else if (fields.includes('profile')) object({ profile })(value, path)
+  else object({ version: text, protocol: oneOf(1), dataDir: text })(value, path)
+}
+
+const MESSAGES: Record<string, Check> = {
+  reply: (value, path) => {
+    const { ok } = value as { ok: unknown }
+    const outcome: Record<string, Check> =
+      ok === true ? { result } : { error: object({ code: errorCode, message: text }) }
+    object({ type: text, id: text, ok: flag, ...outcome })(value, path)
+  },
+  state: object({
+    type: text,
+    engine: object({ version: text, protocol: oneOf(1) }),
+    browser: object({
+      status: oneOf(...BROWSER_STATUSES),
+      progress: nullable((value, path) => assert.ok(typeof value === 'number' && value >= 0 && value <= 1, path)),
+      error: nullable(text),
+    }),
+    api: object({ listening: flag, port: number, error: nullable(text) }),
+    profiles: list(profile),
+    attention: list(
+      object({ kind: text, profileId: text, tabId: text, url: text, since: text }, ['challenge']),
+    ),
+    approvals: list(object(approval)),
+  }),
+  fatal: object({
+    type: text,
+    code: oneOf(...FATAL_CODES),
+    message: text,
+  }),
+  'approval.request': object({ type: text, ...approval }),
+  'approval.closed': object({
+    type: text,
+    requestId: text,
+    reason: oneOf('timeout', 'client_gone', 'tab_closed', 'profile_closed', 'stale', 'token_changed', 'shutdown'),
+  }),
+}
+
+export const ENGINE_MESSAGE_TYPES = Object.keys(MESSAGES)
+
+/**
+ * The shape of every message the engine sends. The fixtures and all messages that the tests get
+ * from a real engine go through this one check, so the two can't drift apart.
+ */
+export function assertEngineMessage(message: unknown): void {
+  const { type } = message as { type: string }
+  const check = MESSAGES[type]
+  assert.ok(check, `unknown message type ${type}`)
+  check(message, type)
+}

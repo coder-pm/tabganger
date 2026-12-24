@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "already_configured",
+    "message": "The engine already has its settings."
+  }
+}

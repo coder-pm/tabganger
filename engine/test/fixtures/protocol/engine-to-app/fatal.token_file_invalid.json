@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "token_file_invalid",
+  "message": "The token file /tmp/tabganger-example/api-token can't be used: its permissions must be 0600."
+}

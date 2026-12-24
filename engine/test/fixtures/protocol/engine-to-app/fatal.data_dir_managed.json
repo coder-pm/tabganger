@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "data_dir_managed",
+  "message": "The Tabganger app uses the data folder /tmp/tabganger-example. Choose another one with --data-dir."
+}

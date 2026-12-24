@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "delete_incomplete",
+    "message": "The profile is gone from the list but its folder could not be removed: /tmp/tabganger-example/profiles/p_k3v5x2m4q7ab. The engine tries again at its next start."
+  }
+}

@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative, sep } from 'node:path'
+import { test } from 'node:test'
+import { InstallProgress } from '../../src/browser/install.ts'
+import type { LaunchOptions } from '../../src/browser/driver.ts'
+import { launchSettings, parseBrowserPid, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
+import { onCleanup, tempDir } from '../helpers/cleanup.ts'
+
+function progressOf(chunks: string[]): number[] {
+  const values: number[] = []
+  const progress = new InstallProgress((fraction) => values.push(fraction))
+  for (const chunk of chunks) progress.push(chunk)
+  return values
+}
+
+const BROWSER = 'Downloading Chrome for Testing 161.0.8219.4 (playwright chromium v1260) from https://example.com/a.zip\n'
+const FFMPEG = 'Downloading FFmpeg (playwright ffmpeg v1013) from https://example.com/b.zip\n'
+
+test('only the browser file drives the progress', () => {
+  const output = [
+    BROWSER,
+    '|■■■■                    |  10% of 127.8 MiB\n|■■■■■■',
+    '■■                | 100% of 127.8 MiB\n',
+    FFMPEG,
+    '|■■                      |  40% of 1 MiB\n',
+  ]
+  assert.deepEqual(progressOf(output), [0.1, 1])
+})
+
+test('a retry of the browser file never moves the progress back', () => {
+  const output = [BROWSER, '| 10% of 9 MiB\n', '| 40% of 9 MiB\n', BROWSER, '| 10% of 9 MiB\n', '| 50% of 9 MiB\n']
+  assert.deepEqual(progressOf(output), [0.1, 0.4, 0.5])
+})
+
+test('a folder that holds another build or half of this one counts as missing', async (t) => {
+  const browsersDir = tempDir(t)
+  const otherBuild = join(browsersDir, 'chromium-1')
+  mkdirSync(otherBuild)
+  writeFileSync(join(otherBuild, 'INSTALLATION_COMPLETE'), '')
+  const driver = new PatchrightDriver({ browsersDir, tmpDir: join(browsersDir, 'tmp') })
+  assert.deepEqual(await driver.status(), { installed: false })
+
+  // The build this driver needs, unpacked but without the marker that is written last.
+  const { chromium } = await import('patchright')
+  const executable = chromium.executablePath()
+  mkdirSync(dirname(executable), { recursive: true })
+  writeFileSync(executable, '')
+  assert.deepEqual(await driver.status(), { installed: false })
+  const build = relative(browsersDir, executable).split(sep)[0] ?? ''
+  writeFileSync(join(browsersDir, build, 'INSTALLATION_COMPLETE'), '')
+  assert.deepEqual(await driver.status(), { installed: true })
+})
+
+test('the browser process is the one without a type', () => {
+  const folder = '/tmp/data folder/profiles/p_aaaaaaaaaaaa'
+  const ps = [
+    `  11 /x/chrome --type=renderer --user-data-dir=${folder} --lang=en`,
+    `  12 /x/chrome --user-data-dir=${folder}b about:blank`,
+    `  13 /x/chrome --user-data-dir=${folder} about:blank`,
+  ]
+  assert.equal(parseBrowserPid(ps.join('\n'), folder), 13)
+  assert.equal(parseBrowserPid(ps.slice(0, 2).join('\n'), folder), null)
+})
+
+test('the browser process is found when ps does not print the path as it is', () => {
+  const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
+  const line = (pid: number, path: string, rest = 'about:blank') => `  ${pid} /x/chrome --user-data-dir=${path} ${rest}`
+  for (const printed of ['/tmp/Zo\\303\\253', '/tmp/Zo??']) {
+    const ps = [
+      line(11, `${printed}/profiles/p_aaaaaaaaaaaa`, '--type=renderer'),
+      line(12, `${printed}/profiles/p_bbbbbbbbbbbb`),
+      line(13, `${printed}/profiles/p_aaaaaaaaaaaa`),
+    ]
+    assert.equal(parseBrowserPid(ps.join('\n'), folder), 13)
+    // The same profile in a copied data folder. A guess could end the wrong browser.
+    ps.push(line(14, '/tmp/copy/profiles/p_aaaaaaaaaaaa'))
+    assert.equal(parseBrowserPid(ps.join('\n'), folder), null)
+    ps.push(line(15, folder))
+    assert.equal(parseBrowserPid(ps.join('\n'), folder), 15)
+  }
+})
+
+test('a browser process that is not found is logged', (t) => {
+  let log = ''
+  t.mock.method(process.stderr, 'write', (text: string) => {
+    log += text
+    return true
+  })
+  new PatchrightDriver({ browsersDir: '/tmp/none', tmpDir: '/tmp/none' }).kill('/tmp/none/profiles/p_aaaaaaaaaaaa')
+  assert.match(log, /warn the browser process was not found profileId=p_aaaaaaaaaaaa\n/)
+})
+
+test('the browser gets exactly these settings', () => {
+  const options: LaunchOptions = {
+    userDataDir: '/tmp/data/profiles/p_aaaaaaaaaaaa',
+    downloadsDir: '/tmp/downloads',
+    sandbox: true,
+    keychain: 'mock',
+  }
+  const { userDataDir, settings } = launchSettings(options, '/tmp/data/tmp/downloads-1')
+  assert.equal(userDataDir, options.userDataDir)
+  assert.deepEqual(settings, {
+    headless: false,
+    viewport: null,
+    chromiumSandbox: true,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+    colorScheme: null,
+    reducedMotion: null,
+    forcedColors: null,
+    contrast: null,
+    downloadsPath: '/tmp/data/tmp/downloads-1',
+    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache'],
+  })
+  assert.deepEqual(launchSettings({ ...options, sandbox: false }, '/tmp/data/tmp/downloads-1').settings, {
+    ...settings,
+    chromiumSandbox: false,
+  })
+  assert.deepEqual(launchSettings({ ...options, keychain: 'system' }, '/tmp/data/tmp/downloads-1').settings, {
+    ...settings,
+    ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
+  })
+})
+
+test('a profile folder that is not writable has its own reason', async (t) => {
+  const browsersDir = tempDir(t)
+  const userDataDir = join(browsersDir, 'profile')
+  mkdirSync(userDataDir, { mode: 0o500 })
+  onCleanup(t, () => chmodSync(userDataDir, 0o700))
+  const driver = new PatchrightDriver({ browsersDir, tmpDir: join(browsersDir, 'tmp') })
+  await assert.rejects(driver.launch({ userDataDir, downloadsDir: browsersDir, sandbox: true, keychain: 'mock' }), {
+    reason: 'profile_not_writable',
+  })
+})
+
+test('a download gets a number when its name is taken', async (t) => {
+  const folder = tempDir(t)
+  const names = []
+  for (let n = 0; n < 3; n++) names.push(basename(await reserveFile(folder, 'report.txt')))
+  assert.deepEqual(names, ['report.txt', 'report (1).txt', 'report (2).txt'])
+})
+
+test('a long download name is cut to what a file name can hold', async (t) => {
+  const folder = tempDir(t)
+  const names = async (suggested: string): Promise<string[]> => {
+    const files = [await reserveFile(folder, suggested), await reserveFile(folder, suggested)]
+    return files.map((file) => basename(file))
+  }
+  // Three bytes for each character: 274 bytes in all.
+  const invoice = '\u8acb\u6c42\u66f8'.repeat(30)
+  assert.deepEqual(await names(`${invoice}.pdf`), [`${invoice.slice(0, 83)}.pdf`, `${invoice.slice(0, 82)} (1).pdf`])
+  assert.deepEqual(await names(`${'a'.repeat(300)}.txt`), [`${'a'.repeat(251)}.txt`, `${'a'.repeat(247)} (1).txt`])
+  // Four bytes and two code units for each character.
+  assert.deepEqual(await names('\u{1f98a}'.repeat(80)), ['\u{1f98a}'.repeat(63), `${'\u{1f98a}'.repeat(62)} (1)`])
+  assert.deepEqual(await names(`b.${'c'.repeat(300)}`), [`b.${'c'.repeat(253)}`, `b.${'c'.repeat(249)} (1)`])
+})
+
+test('a download name from a site can not leave the downloads folder', async (t) => {
+  const folder = tempDir(t)
+  for (const name of ['../../escape.txt', '..', '/etc/passwd', '.zshrc', '']) await reserveFile(folder, name)
+  assert.equal(readdirSync(folder).length, 5)
+  assert.ok(readdirSync(folder).every((name) => !name.startsWith('.')))
+})

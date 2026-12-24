@@ -1,0 +1,5 @@
+{
+  "type": "fatal",
+  "code": "protocol_unsupported",
+  "message": "The engine speaks protocol 1. The app and the engine are from different versions. Install Tabganger again."
+}

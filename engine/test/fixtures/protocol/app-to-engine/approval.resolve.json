@@ -1,0 +1,6 @@
+{
+  "type": "approval.resolve",
+  "id": "11",
+  "requestId": "r_example",
+  "allow": true
+}

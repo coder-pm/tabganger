@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "profile_not_found",
+    "message": "This profile does not exist."
+  }
+}

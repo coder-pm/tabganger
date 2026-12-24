@@ -1,0 +1,86 @@
+import type { BrowserDriver, BrowserSession, LaunchOptions } from '../../src/browser/driver.ts'
+
+export class FakeSession implements BrowserSession {
+  readonly pid = 4242
+  shown = 0
+  closes = 0
+  kills = 0
+  /** Set to make close() wait until the browser ends some other way. */
+  stuck = false
+  /** Set to make kill() do nothing. */
+  unkillable = false
+  readonly #listeners: Array<() => void> = []
+  #ended = false
+
+  show(): Promise<void> {
+    if (this.#ended) return Promise.reject(new Error('ended'))
+    this.shown++
+    return Promise.resolve()
+  }
+
+  background(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  close(): Promise<void> {
+    this.closes++
+    if (this.stuck) return new Promise((resolve) => this.onClosed(resolve))
+    this.end()
+    return Promise.resolve()
+  }
+
+  kill(): void {
+    this.kills++
+    if (!this.unkillable) this.end()
+  }
+
+  onClosed(listener: () => void): void {
+    if (this.#ended) queueMicrotask(listener)
+    else this.#listeners.push(listener)
+  }
+
+  /** What happens when the user closes the last tab. */
+  end(): void {
+    if (this.#ended) return
+    this.#ended = true
+    for (const listener of this.#listeners) listener()
+  }
+}
+
+/** Stands in for the browser. Launches and downloads wait until the test lets them go on. */
+export class FakeDriver implements BrowserDriver {
+  installed = true
+  launches: LaunchOptions[] = []
+  sessions: FakeSession[] = []
+  /** The profile folders whose browser was killed during its launch. */
+  kills: string[] = []
+  onKill: () => void = () => {}
+  onLaunch: (session: FakeSession) => void = () => {}
+  beforeLaunch: () => Promise<void> = () => Promise.resolve()
+  installs = 0
+  onInstall: (onProgress: (fraction: number) => void, signal: AbortSignal) => Promise<void> = () =>
+    Promise.resolve()
+
+  status(): Promise<{ installed: boolean }> {
+    return Promise.resolve({ installed: this.installed })
+  }
+
+  install(onProgress: (fraction: number) => void, signal: AbortSignal): Promise<void> {
+    this.installs++
+    return this.onInstall(onProgress, signal)
+  }
+
+  async launch(options: LaunchOptions): Promise<BrowserSession> {
+    this.launches.push(options)
+    await this.beforeLaunch()
+    const session = new FakeSession()
+    this.sessions.push(session)
+    this.onLaunch(session)
+    return session
+  }
+
+  kill(userDataDir: string): void {
+    this.kills.push(userDataDir)
+    this.onKill()
+  }
+}

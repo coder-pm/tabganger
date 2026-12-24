@@ -1,0 +1,29 @@
+{
+  "name": "tabganger-engine",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts --standalone --data-dir ../.tabganger",
+    "test": "node --test --test-timeout=180000 \"test/**/*.test.ts\"",
+    "test:unit": "node --test --test-timeout=180000 \"test/unit/**/*.test.ts\"",
+    "test:smoke": "node --test --test-timeout=180000 \"test/smoke/**/*.test.ts\"",
+    "test:e2e": "node --test --test-timeout=180000 \"test/e2e/**/*.test.ts\"",
+    "check": "tsc --noEmit && eslint .",
+    "build": "tsc -p tsconfig.build.json",
+    "browser:install": "PLAYWRIGHT_BROWSERS_PATH=\"$PWD/../.tabganger/browsers\" patchright install chromium --no-shell"
+  },
+  "dependencies": {
+    "patchright": "1.66.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0"
+  }
+}
