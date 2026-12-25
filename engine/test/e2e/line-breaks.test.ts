@@ -115,7 +115,17 @@ test('typing stops at the next line break when the page takes the text a moment 
     })
   }
   await t.test('also after the last character', async () => {
-    await acting.openNext(editor(50))
+    // This page takes the text at the first key after the break. So the look right after the break still finds
+    // it, however slow the computer is, and only the look after the last character can miss it.
+    const atNextKey = page(
+      EDITOR,
+      `let isSent = false
+      by('text').onkeydown = (event) => {
+        if (event.key === 'Enter') { event.preventDefault(); post(by('text').innerText); isSent = true }
+        else if (isSent) { isSent = false; by('text').textContent = '' }
+      }`,
+    )
+    await acting.openNext(atNextKey)
     const { message } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
     assert.equal(message, TOOK_LATER)
     const [question] = await run(acting, [click('#post')], [false], 403)
