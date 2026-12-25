@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net'
 import { CHALLENGE_PAGES, challengePage } from './challenge-pages.ts'
 import { COMPOSER_PAGES } from './composer-pages.ts'
 import { FORM_PAGES } from './form-pages.ts'
+import { Forum } from './forum.ts'
+import { escapeHtml } from './html.ts'
 import { SUBMIT_PAGES } from './submit-pages.ts'
 
 export interface Site {
@@ -101,6 +103,10 @@ const ROUTES: Record<string, Handler> = {
   'POST /challenge': (_request, response) => page(response, 'Cleared', '<p>Welcome</p>'),
   // For a script. The page stays.
   'POST /sent': (_request, response) => response.end(),
+  // Shows it after the time in the query.
+  'POST /slow': ({ query }, response) => {
+    setTimeout(() => page(response, 'Posted', '<p>Posted</p>'), Number(query.get('ms'))).unref()
+  },
   // Shows what arrived.
   'POST /posted': (_request, response) => page(response, 'Posted', '<p>Posted</p>'),
   'POST /uploaded': ({ body }, response) => {
@@ -366,7 +372,9 @@ function square(colour: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="${colour}"/></svg>`
 }
 
-export async function startSite(): Promise<Site> {
+/** Without a port it takes any free one. */
+export async function startSite(port = 0): Promise<Site> {
+  const forum = new Forum()
   const posts: Site['posts'] = []
   const dropped: Site['dropped'] = []
   const asked: Site['asked'] = []
@@ -380,14 +388,15 @@ export async function startSite(): Promise<Site> {
       })
       const handler = ROUTES[`${message.method} ${path}`]
       if (handler) return handler({ body, cookies: parseCookies(message.headers.cookie), query }, response)
+      if (answerForum(forum, message.method, path, body, response)) return
       response.statusCode = 404
       page(response, 'Not found', '<p>Not found</p>')
     })
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(port, '127.0.0.1', resolve))
+  const { port: opened } = server.address() as AddressInfo
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: `http://127.0.0.1:${opened}`,
     posts,
     dropped,
     asked,
@@ -397,6 +406,19 @@ export async function startSite(): Promise<Site> {
         server.closeAllConnections()
       }),
   }
+}
+
+/** Returns false when the forum has no such page. */
+function answerForum(forum: Forum, method: string | undefined, path: string, body: string, response: ServerResponse): boolean {
+  if (method === 'POST') {
+    const answer = forum.post(path, body)
+    if (answer && 'redirect' in answer) redirect(response, answer.redirect)
+    else if (answer) response.end(answer.html)
+    return answer !== null
+  }
+  const shown = forum.page(path)
+  if (shown) page(response, shown.title, shown.body)
+  return shown !== null
 }
 
 async function readBody(message: IncomingMessage): Promise<string> {
@@ -419,8 +441,4 @@ function redirect(response: ServerResponse, path: string): void {
   response.statusCode = 303
   response.setHeader('Location', path)
   response.end()
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`)
 }

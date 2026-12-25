@@ -26,7 +26,7 @@ export default tseslint.config(
       ],
       'no-restricted-syntax': [
         'error',
-        { selector: 'ImportExpression[source.value!="./start.ts"][source.value!="./doctor.ts"]', message: 'This file loads only ./start.ts and ./doctor.ts.' },
+        { selector: 'ImportExpression[source.value!="./start.ts"][source.value!="./doctor.ts"][source.value!="./mcp.ts"]', message: 'This file loads only ./start.ts, ./doctor.ts and ./mcp.ts.' },
       ],
     },
   },
@@ -36,7 +36,7 @@ export default tseslint.config(
     rules: {
       'no-restricted-imports': [
         'error',
-        { patterns: [{ regex: '^(?!node:|\\./)', message: 'The client imports only its own files and modules of Node.js.' }] },
+        { patterns: [{ regex: '^(?!node:|\\./|@modelcontextprotocol/server(/stdio)?$|zod$)', message: 'The client imports only its own files, modules of Node.js, the MCP SDK and zod.' }] },
       ],
     },
   },

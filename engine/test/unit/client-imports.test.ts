@@ -6,7 +6,9 @@ import ts from 'typescript'
 
 const SRC = join(import.meta.dirname, '../../src')
 /** The parts of Node.js that the client uses. All of them are in Node.js 20.3. */
-const MODULES = ['node:dns/promises', 'node:fs', 'node:http', 'node:net', 'node:os', 'node:path', 'node:util']
+const MODULES = ['node:console', 'node:dns/promises', 'node:fs', 'node:http', 'node:net', 'node:os', 'node:path', 'node:util']
+/** What is installed with the client. Both run on Node.js 20. */
+const PACKAGES = ['@modelcontextprotocol/server', '@modelcontextprotocol/server/stdio', 'zod']
 
 /** Follows every import, also the ones of types and with import(). Returns the files and all that is not a file. */
 function walk(starts: string[], left: string[] = []): { files: string[]; others: string[] } {
@@ -36,12 +38,12 @@ const client = readdirSync(join(SRC, 'client'), { recursive: true, encoding: 'ut
 test('the client imports nothing from the rest of the engine', () => {
   const { files, others } = walk(client)
   assert.deepEqual(files, [...client].sort())
-  assert.deepEqual(others.filter((name) => !MODULES.includes(name)), [])
+  assert.deepEqual(others.filter((name) => ![...MODULES, ...PACKAGES].includes(name)), [])
 })
 
 test('only start loads the engine', () => {
   const { files, others } = walk(['cli/main.ts'], ['cli/start.ts'])
   assert.ok(files.includes('client/http.ts'), 'the walk follows import()')
-  assert.deepEqual(files.filter((file) => !client.includes(file)), ['cli/doctor.ts', 'cli/main.ts', 'cli/visible.ts'])
-  assert.deepEqual(others.filter((name) => !MODULES.includes(name)), [])
+  assert.deepEqual(files.filter((file) => !client.includes(file)), ['cli/doctor.ts', 'cli/main.ts', 'cli/mcp.ts', 'cli/visible.ts'])
+  assert.deepEqual(others.filter((name) => ![...MODULES, ...PACKAGES].includes(name)), [])
 })

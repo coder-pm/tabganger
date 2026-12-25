@@ -49,6 +49,30 @@ jobs:
           xvfb-run -a -s "-screen 0 1440x900x24" npm test
       - run: npm run test:built
 
+  client-node-20:
+    name: MCP server on Node.js 20 (Linux x64)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      # The engine needs Node.js 24. What runs beside an agent does not.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      - run: node test/built/mcp.built.js
+
   engine-macos:
     name: Engine (macOS arm64)
     runs-on: macos-26

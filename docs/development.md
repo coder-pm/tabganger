@@ -1,6 +1,6 @@
 # Development
 
-The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. The source of the Mac app is in `app/`. It is meant to start the engine and show it in the menu bar. It has not been compiled or run on a Mac yet.
+The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. [Connect an agent](agents.md) describes the MCP server, `tabganger mcp`. The source of the Mac app is in `app/`. It is meant to start the engine and show it in the menu bar. It has not been compiled or run on a Mac yet.
 
 The engine and its tests have only been run on Linux so far, with the sandbox of the browser off. They have not been run on macOS yet.
 
@@ -107,6 +107,12 @@ Ctrl+S holds the output of a terminal. From the next line that Tabganger prints,
 
 A program that can type into this terminal can answer a question.
 
+## Run the MCP server
+
+`tabganger mcp` serves five tools for an agent on stdin and stdout. An agent program starts it. After `npm run build` the command is `node bin/tabganger.js mcp`. From the sources it is `node src/cli/main.ts mcp`. Do not use `npm run` for it, because npm prints lines on stdout. It needs Node.js 20.3 or later, or 24 or later from the sources. [Connect an agent](agents.md) describes its option, its variables and the tools.
+
+`npm run site` starts the test site on port 7727 with a small forum to try an agent on. The forum is at `http://127.0.0.1:7727/forum`.
+
 ## Check the way to the engine
 
 `tabganger doctor` says why an agent can or can't reach the engine. Run it where the agent runs, for example in its container. It works with Node.js 20.3 or later:
@@ -176,7 +182,9 @@ The tests of the `tabganger` command as it is built are not part of `npm test`, 
 npm run test:built
 ```
 
-One of them runs the command in a terminal that the `script` program of Linux makes. It is skipped on other systems and when `script` is missing.
+`test/built/mcp.built.js` calls the tools of the built MCP server against a small server that plays the engine. It is plain JavaScript and runs on Node.js 20 too, with `node test/built/mcp.built.js` after a build.
+
+Another one runs the command in a terminal that the `script` program of Linux makes. It is skipped on other systems and when `script` is missing.
 
 These environment variables change a run:
 

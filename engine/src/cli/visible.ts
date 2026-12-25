@@ -15,6 +15,8 @@ const EMOJI = /^(?!\p{ASCII})\p{Emoji}$/u
 const LINE_BREAK = /\r\n|\r|\n/
 const LONG_GAP = /\p{Zs}{9,}/gu
 const BLANK = /^\p{Zs}*$/u
+/** A word of the command line in a message is cut after this many characters. */
+const MAX_SHOWN_WORD = 100
 /** How many empty lines in a row are shown as they are. */
 const EMPTY_LINES = 2
 
@@ -39,6 +41,11 @@ export function visibleLines(text: string): string[] {
     at++
   }
   return shown
+}
+
+/** A word of the command line for a message about it. */
+export function shownWord(word: string): string {
+  return visible(word.slice(0, MAX_SHOWN_WORD))
 }
 
 /**

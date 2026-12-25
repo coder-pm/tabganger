@@ -31,7 +31,7 @@ test('an old Node.js is told which one is needed', () => {
     }
   }
   for (const version of ['20.3.0', '20.11.0', '23.9.0']) {
-    const stderr = `The engine needs Node.js 24 or later. This is Node.js ${version}. \`tabganger doctor\` works with this version.\n`
+    const stderr = `The engine needs Node.js 24 or later. This is Node.js ${version}. \`tabganger mcp\` and \`tabganger doctor\` work with this version.\n`
     assert.deepEqual(run(['start', '--foreground'], version), { status: 1, stdout: '', stderr })
     assert.deepEqual(run(['--version'], version), { status: 0, stdout: '0.1.0\n', stderr: '' })
   }
@@ -81,7 +81,7 @@ test('the built doctor runs on every Node.js that the command takes', () => {
   })
   assert.deepEqual([child.status, child.stderr], [1, ''])
   assert.match(child.stdout, /^Address: ok\. .*\nToken: failed\. .*\n$/)
-  assert.match(run(['start'], '20.3.0').stderr, / `tabganger doctor` works with this version\.\n$/)
+  assert.match(run(['start'], '20.3.0').stderr, / `tabganger mcp` and `tabganger doctor` work with this version\.\n$/)
 })
 
 test('the package holds the built command and no entry with the switches of the tests', () => {
