@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 
 const USAGE = `Usage:
   tabganger start --foreground [options]   run the engine in this terminal window
+  tabganger doctor                         say why an agent here can or can't reach Tabganger
   tabganger help                           show this text
   tabganger --version                      show the version
 
@@ -11,6 +12,11 @@ Options for start:
   --data-dir <folder>   profiles, logins, browser and token
   --port <number>       port of the API, 7717 if not given
   --verbose             show every line of the log
+
+Variables for doctor:
+  TABGANGER_URL         address of the API, http://127.0.0.1:7717 if not set
+  TABGANGER_TOKEN_FILE  file with the token
+  TABGANGER_TOKEN       the token itself, used when TABGANGER_TOKEN_FILE is not set
 `
 
 const [command, ...rest] = process.argv.slice(2)
@@ -18,13 +24,21 @@ if (command === 'start') {
   const { start } = await import('./start.ts')
   const problem = start(rest)
   if (problem !== null) refuse(`${problem}\n\n`)
+} else if (command === 'doctor') {
+  const { runDoctor } = await import('./doctor.ts')
+  const problem = await runDoctor(rest, version())
+  if (problem !== null) refuse(`${problem}\n\n`)
 } else if (command === 'help') {
   process.stdout.write(USAGE)
 } else if (command === '--version') {
-  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
-  process.stdout.write(`${version}\n`)
+  process.stdout.write(`${version()}\n`)
 } else {
   refuse()
+}
+
+function version(): string {
+  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
+  return version
 }
 
 function refuse(reason = ''): void {

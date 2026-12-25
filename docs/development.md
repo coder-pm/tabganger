@@ -107,6 +107,34 @@ Ctrl+S holds the output of a terminal. From the next line that Tabganger prints,
 
 A program that can type into this terminal can answer a question.
 
+## Check the way to the engine
+
+`tabganger doctor` says why an agent can or can't reach the engine. Run it where the agent runs, for example in its container. It works with Node.js 20.3 or later:
+
+```sh
+npm run tabganger -- doctor
+```
+
+After `npm run build` the same command is `node bin/tabganger.js doctor`. It has no options. These variables tell it where the engine is:
+
+| Variable | What it holds |
+|---|---|
+| `TABGANGER_URL` | The address of the API without a path, for example `http://host.docker.internal:7717`. Without it the address is `http://127.0.0.1:7717`. |
+| `TABGANGER_TOKEN_FILE` | The path of a file with the token. |
+| `TABGANGER_TOKEN` | The token itself. |
+
+The token comes from the first of these sources that is set:
+
+1. the file in `TABGANGER_TOKEN_FILE`
+2. `TABGANGER_TOKEN`
+3. `api-token` in the default [data folder](#the-data-folder) of this computer, only when the address is `127.0.0.1` or `localhost`
+
+A variable that is set and can't be used is an error, also when it is empty. The next source is not tried then. An engine that runs with `--data-dir` keeps its token in that folder, so name the file in `TABGANGER_TOKEN_FILE`.
+
+The command checks the address, the token, the name of the host, the port, the program that answers there and whether it accepts the token. It prints a line for each and stops at the first that fails, with what to do. The first call goes out without the token, so that another program on this port does not get it. The command never prints the token.
+
+When all is well it prints the version of the engine and its own, the state of the browser and the names of the profiles. It warns when the two versions differ. In a container it also warns when there is a Docker socket and when the folder of the token file also holds the profiles. The exit code is 0 when the engine accepted the token, 1 when a check failed and 2 when the command got an option.
+
 ## The data folder
 
 `.tabganger/` is in `.gitignore`. It holds:

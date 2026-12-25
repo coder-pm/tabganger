@@ -1,7 +1,7 @@
 // Tests of bin/tabganger.js and the built files. `npm run test:built` builds first and runs them.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
@@ -9,7 +9,8 @@ import { BROWSERS_DIR } from '../helpers/environment.ts'
 import { pickPort } from '../helpers/ports.ts'
 import { waitFor } from '../helpers/wait.ts'
 
-const BIN = join(import.meta.dirname, '../../bin/tabganger.js')
+const ENGINE = join(import.meta.dirname, '../..')
+const BIN = join(ENGINE, 'bin/tabganger.js')
 const VERSION = join(import.meta.dirname, '../helpers/node-version.ts')
 
 function run(args: string[], version = '', bin = BIN): { status: number | null; stdout: string; stderr: string } {
@@ -30,7 +31,7 @@ test('an old Node.js is told which one is needed', () => {
     }
   }
   for (const version of ['20.3.0', '20.11.0', '23.9.0']) {
-    const stderr = `The engine needs Node.js 24 or later. This is Node.js ${version}.\n`
+    const stderr = `The engine needs Node.js 24 or later. This is Node.js ${version}. \`tabganger doctor\` works with this version.\n`
     assert.deepEqual(run(['start', '--foreground'], version), { status: 1, stdout: '', stderr })
     assert.deepEqual(run(['--version'], version), { status: 0, stdout: '0.1.0\n', stderr: '' })
   }
@@ -69,6 +70,36 @@ test('the built command answers like the sources', () => {
     stdout: '',
     stderr: 'Start Tabganger in a terminal window. It asks you there before a form or a post is sent.\n',
   })
+})
+
+test('the built doctor runs on every Node.js that the command takes', () => {
+  // The token file is empty, so the checks end before the network.
+  const child = spawnSync(process.execPath, ['--import', VERSION, BIN, 'doctor'], {
+    encoding: 'utf8',
+    timeout: 20_000,
+    env: { ...process.env, TEST_NODE_VERSION: '20.3.0', TABGANGER_URL: 'http://127.0.0.1:1', TABGANGER_TOKEN_FILE: '/dev/null' },
+  })
+  assert.deepEqual([child.status, child.stderr], [1, ''])
+  assert.match(child.stdout, /^Address: ok\. .*\nToken: failed\. .*\n$/)
+  assert.match(run(['start'], '20.3.0').stderr, / `tabganger doctor` works with this version\.\n$/)
+})
+
+test('the package holds the built command and no entry with the switches of the tests', () => {
+  // Without scripts, because prepack would build into the folder that other tests use right now.
+  const { stdout, stderr } = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: ENGINE, encoding: 'utf8', timeout: 60_000 })
+  const [pack] = JSON.parse(stdout || `"${stderr}"`) as Array<{ files: Array<{ path: string }> }>
+  const files = pack?.files.map(({ path }) => path) ?? []
+  assert.deepEqual(files.filter((path) => !path.startsWith('dist/')).sort(), ['bin/tabganger.js', 'package.json'])
+  const built = readdirSync(join(ENGINE, 'src'), { recursive: true, encoding: 'utf8' })
+    .filter((path) => path.endsWith('.ts') && path !== 'main.ts')
+    .map((path) => `dist/${path.replace(/ts$/, 'js')}`)
+  assert.deepEqual(built.filter((path) => !files.includes(path)), [])
+  assert.ok(!files.includes('dist/main.js'))
+  assert.ok(existsSync(join(ENGINE, 'dist/main.js')), 'the app still has its entry')
+
+  const { name, private: isPrivate, bin, engines, scripts } = JSON.parse(readFileSync(join(ENGINE, 'package.json'), 'utf8')) as Record<string, unknown>
+  assert.deepEqual([name, isPrivate, bin, engines], ['tabganger-engine', true, { tabganger: 'bin/tabganger.js' }, { node: '>=20.3' }])
+  assert.equal((scripts as Record<string, string>).prepack, 'npm run build')
 })
 
 const skip =

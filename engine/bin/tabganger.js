@@ -13,7 +13,7 @@ function fail(message) {
 if (parts[0] < 20 || (parts[0] === 20 && parts[1] < 3)) {
   fail('Tabganger needs Node.js 20.3 or later. This is Node.js ' + version + '.')
 } else if (needsNew && parts[0] < 24) {
-  fail('The engine needs Node.js 24 or later. This is Node.js ' + version + '.')
+  fail('The engine needs Node.js 24 or later. This is Node.js ' + version + '. `tabganger doctor` works with this version.')
 } else {
   import('../dist/cli/main.js').catch(function (error) {
     // Only this file. Without a package the message would send the user the wrong way.

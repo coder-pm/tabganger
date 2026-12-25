@@ -26,7 +26,17 @@ export default tseslint.config(
       ],
       'no-restricted-syntax': [
         'error',
-        { selector: 'ImportExpression[source.value!="./start.ts"]', message: 'This file loads only ./start.ts.' },
+        { selector: 'ImportExpression[source.value!="./start.ts"][source.value!="./doctor.ts"]', message: 'This file loads only ./start.ts and ./doctor.ts.' },
+      ],
+    },
+  },
+  {
+    // It runs next to the agent, where Node.js can be too old for the engine.
+    files: ['src/client/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [{ regex: '^(?!node:|\\./)', message: 'The client imports only its own files and modules of Node.js.' }] },
       ],
     },
   },

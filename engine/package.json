@@ -3,9 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
+  "bin": {
+    "tabganger": "bin/tabganger.js"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "!dist/main.js"
+  ],
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=20.3"
   },
   "scripts": {
     "start": "node src/main.ts --standalone --data-dir ../.tabganger",
@@ -17,6 +25,7 @@
     "test:built": "npm run build && node --test --test-timeout=180000 \"test/built/**/*.built.ts\"",
     "check": "tsc --noEmit && eslint .",
     "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "browser:install": "PLAYWRIGHT_BROWSERS_PATH=\"$PWD/../.tabganger/browsers\" patchright install chromium --no-shell"
   },
   "dependencies": {

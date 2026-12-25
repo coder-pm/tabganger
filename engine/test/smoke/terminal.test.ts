@@ -44,7 +44,7 @@ test('the command has a help text, a version and an answer to every other word',
   assert.deepEqual([help.status, help.stderr], [0, ''])
   assert.match(help.stdout, /^Usage:\n {2}tabganger start --foreground/)
   assert.deepEqual(tabganger('--version'), { status: 0, stdout: '0.1.0\n', stderr: '' })
-  for (const args of [[], ['nonsense'], ['mcp'], ['doctor']]) assert.deepEqual(tabganger(...args), { status: 2, stdout: '', stderr: help.stdout })
+  for (const args of [[], ['nonsense'], ['mcp']]) assert.deepEqual(tabganger(...args), { status: 2, stdout: '', stderr: help.stdout })
 })
 
 test('start wants --foreground and a terminal', (t) => {
