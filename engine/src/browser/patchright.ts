@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { basename, join, parse, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Frame, Page } from 'patchright'
+import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Page } from 'patchright'
 import { errorFields } from '../errors.ts'
 import { unlessAborted } from '../jobs.ts'
 import { log } from '../log.ts'
@@ -12,8 +12,7 @@ import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
 import { LaunchError } from './driver.ts'
 import { keepFrameSessions } from './frame-sessions.ts'
-import type { Identity } from './identity.ts'
-import { readIdentity } from './identity.ts'
+import { readIdentity, registerIdentity, sendReadHints } from './identity.ts'
 import { installBrowser } from './install.ts'
 
 const SHOW_LIMIT_MS = 5_000
@@ -30,14 +29,24 @@ const IDENTITY_LIMIT_MS = 15_000
 const MAX_FILE_NAME = 255
 const MAX_EXTENSION = 32
 
+/**
+ * What a window asks the user about. The other kinds, such as writing the clipboard, are granted without a
+ * question and would stop working.
+ */
+const ASKED_PERMISSIONS = [
+  { name: 'notifications' },
+  { name: 'geolocation' },
+  { name: 'midi', sysex: true },
+  { name: 'clipboard-read' },
+  { name: 'window-management' },
+  { name: 'local-fonts' },
+  { name: 'idle-detection' },
+  { name: 'camera' },
+  { name: 'microphone' },
+]
+
 const PS_ARGUMENTS = ['-axww', '-o', 'pid=,ppid=,args=']
 const PS_OPTIONS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 5_000 } as const
-
-/**
- * What Patchright says of a frame in the process of its parent. The other two come when the frame has just moved on
- * and its last target is gone. The next move is reported too.
- */
-const NO_OWN_TARGET = /does not have a separate CDP session|No target with given id found|Target page, context or browser has been closed/
 
 interface Library {
   browsersDir: string
@@ -71,12 +80,14 @@ type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContex
 
 /**
  * Every setting the browser is started with. `downloadsPath` is where Patchright keeps its copies.
- * `userAgent` is what the browser says in place of its own.
+ * `userAgent` is what the browser says in place of its own. `hasHints` means that the library sends the detailed
+ * hints that belong to it. Without that its option would make some up.
  */
 export function launchSettings(
   options: LaunchOptions,
   downloadsPath: string,
   userAgent?: string,
+  hasHints = false,
 ): { userDataDir: string; settings: ContextOptions } {
   const { headless } = options
   const ignoreDefaultArgs = [
@@ -90,6 +101,7 @@ export function launchSettings(
       headless,
       // Without it Patchright starts the headless shell, another browser that is not installed.
       ...(headless ? { channel: 'chromium' } : {}),
+      ...(userAgent !== undefined && hasHints ? { userAgent } : {}),
       viewport: null,
       // Off by default in Patchright. This browser holds logins and loads untrusted pages.
       chromiumSandbox: options.sandbox,
@@ -112,7 +124,7 @@ export function launchSettings(
         `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
         // Without a window the screen would be 800 by 600.
         ...(headless ? ['--screen-info={1440x900}'] : []),
-        // Only this switch reaches every kind of worker.
+        // Only this switch reaches a shared worker.
         ...(userAgent === undefined ? [] : [`--user-agent=${userAgent}`]),
       ],
       ...(ignoreDefaultArgs.length > 0 ? { ignoreDefaultArgs } : {}),
@@ -125,19 +137,36 @@ interface DriverOptions {
   tmpDir: string
   /** Another server to download the browser from. For tests. */
   downloadHost?: string
+  /** How long the start may take that only reads the identity. For tests. */
+  identityLimitMs?: number
+  /** Puts the detailed hints into the messages of the library. For tests. */
+  sendReadHints?: (page: Page) => boolean
+}
+
+/** What the browser would say with a window. */
+interface WindowUserAgent {
+  userAgent: string
+  /** Whether the library sends the detailed hints that belong to it. */
+  hasHints: boolean
 }
 
 export class PatchrightDriver implements BrowserDriver {
   readonly #browsersDir: string
   readonly #tmpDir: string
   readonly #downloadHost: string | undefined
-  /** What the browser would say with a window. Never rejects. Null until a start without one needs it. */
-  #identity: Promise<Identity | null> | null = null
+  readonly #identityLimitMs: number
+  readonly #sendReadHints: (page: Page) => boolean
+  /** Never rejects. Null until a start without a window needs it. */
+  #identity: Promise<WindowUserAgent | null> | null = null
+  /** The folder of the browser that only reads the identity, while it runs. */
+  #readingFolder: string | null = null
 
   constructor(options: DriverOptions) {
     this.#browsersDir = options.browsersDir
     this.#tmpDir = options.tmpDir
     this.#downloadHost = options.downloadHost
+    this.#identityLimitMs = options.identityLimitMs ?? IDENTITY_LIMIT_MS
+    this.#sendReadHints = options.sendReadHints ?? sendReadHints
   }
 
   async status(): Promise<{ installed: boolean }> {
@@ -170,7 +199,7 @@ export class PatchrightDriver implements BrowserDriver {
     await mkdir(this.#tmpDir, { recursive: true, mode: 0o700 })
     const identity = options.headless ? await this.#windowIdentity(chromium, options) : null
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
-    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, identity?.hasHints)
     let context: BrowserContext
     try {
       context = await chromium.launchPersistentContext(userDataDir, settings)
@@ -178,16 +207,18 @@ export class PatchrightDriver implements BrowserDriver {
       await removeFolder(downloadsPath)
       throw new LaunchError(launchFailure(error))
     }
-    return PatchrightSession.start(context, options, downloadsPath, identity)
+    return PatchrightSession.start(context, options, downloadsPath)
   }
 
   kill(userDataDir: string): void {
-    const pid = findBrowserPidNow(userDataDir)
-    if (pid !== null) killBrowser(pid)
+    killBrowserOf(userDataDir)
+    // This start can still wait for the reading, whose browser has another folder. All profiles share it, so
+    // another one that starts in the same moment then goes on without the identity and with the warning.
+    if (this.#readingFolder !== null) killBrowserOf(this.#readingFolder)
   }
 
   /** Read once for all profiles. After a failure the next start tries again. */
-  #windowIdentity(chromium: BrowserType, options: LaunchOptions): Promise<Identity | null> {
+  #windowIdentity(chromium: BrowserType, options: LaunchOptions): Promise<WindowUserAgent | null> {
     this.#identity ??= this.#readIdentity(chromium, options).catch((error: unknown) => {
       log.warn('the user agent of a browser with a window was not read, pages see HeadlessChrome', errorFields(error))
       this.#identity = null
@@ -197,30 +228,34 @@ export class PatchrightDriver implements BrowserDriver {
   }
 
   /** Starts the browser for a moment with a folder of its own. */
-  async #readIdentity(chromium: BrowserType, options: LaunchOptions): Promise<Identity> {
+  async #readIdentity(chromium: BrowserType, options: LaunchOptions): Promise<WindowUserAgent> {
     const folder = await mkdtemp(join(this.#tmpDir, 'identity-'))
     // The folder is thrown away, so the keychain of the system stays out of it.
     const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder)
     const reading = (async () => {
-      const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: IDENTITY_LIMIT_MS })
+      const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: this.#identityLimitMs })
       try {
         keepSessionsOf(context)
-        return await readIdentity(context, folder)
+        const identity = await readIdentity(context, folder)
+        const [page] = context.pages()
+        if (!identity || !page) throw new Error('the browser did not say everything')
+        registerIdentity(identity)
+        return { userAgent: identity.userAgent, hasHints: this.#sendReadHints(page) }
       } finally {
         await context.close()
       }
     })()
+    this.#readingFolder = folder
     try {
-      if (!(await within(reading, IDENTITY_LIMIT_MS))) {
+      if (!(await within(reading, this.#identityLimitMs))) {
         // Its end lets the reading fail, which closes what is left.
-        this.kill(folder)
+        killBrowserOf(folder)
         await within(reading.catch(() => {}), CLOSE_LIMIT_MS)
         throw new Error('the browser does not answer')
       }
-      const identity = await reading
-      if (!identity) throw new Error('the browser did not say everything')
-      return identity
+      return await reading
     } finally {
+      this.#readingFolder = null
       await removeFolder(folder)
     }
   }
@@ -259,12 +294,6 @@ export class PatchrightSession implements BrowserSession {
   #downloading = 0
   /** Speaks with the browser itself. Null when it does not answer that way. */
   #browser: CDPSession | null = null
-  /** What pages are told about the browser. Null when they see it as it is. */
-  readonly #identity: Identity | null
-  /** For each tab, settles when its page has the identity. Never rejects. */
-  readonly #identified = new WeakMap<Page, Promise<void>>()
-  /** The same for frames, with the session that holds it. Null for a frame that the session of its page covers. */
-  readonly #identifiedFrames = new WeakMap<Frame, Promise<CDPSession | null>>()
 
   private constructor(
     context: BrowserContext,
@@ -272,10 +301,8 @@ export class PatchrightSession implements BrowserSession {
     pid: number | null,
     options: LaunchOptions,
     downloadsPath: string,
-    identity: Identity | null,
   ) {
     this.context = context
-    this.#identity = identity
     this.pid = pid
     this.hasWindow = !options.headless
     this.#userDataDir = options.userDataDir
@@ -289,12 +316,7 @@ export class PatchrightSession implements BrowserSession {
     })
   }
 
-  static async start(
-    context: BrowserContext,
-    options: LaunchOptions,
-    downloadsPath: string,
-    identity: Identity | null,
-  ): Promise<PatchrightSession> {
+  static async start(context: BrowserContext, options: LaunchOptions, downloadsPath: string): Promise<PatchrightSession> {
     keepSessionsOf(context)
     // Listen before the first await, or an early end of the browser goes unnoticed.
     const ended = new Promise<void>((resolve) => context.once('close', () => resolve()))
@@ -306,8 +328,8 @@ export class PatchrightSession implements BrowserSession {
     const quiet = (): void => {}
     context.on('dialog', quiet)
     const pid = await findBrowserPid(options.userDataDir)
-    const session = new PatchrightSession(context, ended, pid, options, downloadsPath, identity)
-    await Promise.race([session.#watchTargets(), ended])
+    const session = new PatchrightSession(context, ended, pid, options, downloadsPath)
+    await Promise.race([session.#watchTargets().then(() => session.#leavePermissionsOpen()), ended])
     context.off('download', early)
     context.on('download', (download) => void session.#take(download))
     for (const download of downloads) void session.#take(download)
@@ -317,14 +339,12 @@ export class PatchrightSession implements BrowserSession {
     // The only tab can be gone already.
     void session.#endWithoutTab()
     context.on('page', (page) => {
-      void session.#identify(page)
       session.#watchEnd(page)
       session.#adopting.set(
         page,
         session.#adopt(page).catch((error: unknown) => log.warn('a new tab was not looked at', errorFields(error))),
       )
     })
-    await Promise.race([Promise.all(context.pages().map((page) => session.#identify(page))), ended])
     return session
   }
 
@@ -388,66 +408,6 @@ export class PatchrightSession implements BrowserSession {
     void this.#ended.then(listener)
   }
 
-  /** Gives a page the identity once. It stays when the tab goes to another site. */
-  #identify(page: Page): Promise<void> {
-    const identity = this.#identity
-    if (!identity) return Promise.resolve()
-    const known = this.#identified.get(page)
-    if (known) return known
-    const identified = this.#sendIdentity(page, identity).then(
-      () => {},
-      (error: unknown) => {
-        if (!page.isClosed()) this.#warnOfIdentity(error)
-      },
-    )
-    this.#identified.set(page, identified)
-    page.on('framenavigated', (frame) => this.#identifyFrame(frame, identity))
-    // A tab that a page has opened can hold frames by now.
-    for (const frame of page.frames()) this.#identifyFrame(frame, identity)
-    return identified
-  }
-
-  /**
-   * A frame of another site has a process of its own, which the session of the page does not reach. Called
-   * each time the frame has moved, because it can change its process then. One step at a time for each frame.
-   */
-  #identifyFrame(frame: Frame, identity: Identity): void {
-    if (frame.parentFrame() === null) return
-    const before = this.#identifiedFrames.get(frame) ?? Promise.resolve(null)
-    const identified = before
-      .then((session) => this.#sendToFrame(frame, identity, session))
-      .catch((error: unknown) => {
-        const isCovered = error instanceof Error && NO_OWN_TARGET.test(error.message)
-        if (!isCovered && !frame.isDetached() && !frame.page().isClosed()) this.#warnOfIdentity(error)
-        return null
-      })
-    this.#identifiedFrames.set(frame, identified)
-  }
-
-  async #sendToFrame(frame: Frame, identity: Identity, session: CDPSession | null): Promise<CDPSession> {
-    if (session) {
-      try {
-        await session.send('Emulation.setUserAgentOverride', identity)
-        return session
-      } catch {
-        // The frame has left the process of this session.
-        session.detach().catch(() => {})
-      }
-    }
-    return this.#sendIdentity(frame, identity)
-  }
-
-  /** The browser forgets the identity when the session ends, so it stays open as long as its target. */
-  async #sendIdentity(target: Page | Frame, identity: Identity): Promise<CDPSession> {
-    const session = await this.context.newCDPSession(target)
-    await session.send('Emulation.setUserAgentOverride', identity)
-    return session
-  }
-
-  #warnOfIdentity(error: unknown): void {
-    if (!this.#closing && !this.#gone.signal.aborted) log.warn('a tab did not get the user agent of the window mode', errorFields(error))
-  }
-
   async #showAnyTab(): Promise<void> {
     // One crashed tab says nothing about the browser.
     for (const page of this.context.pages().reverse()) {
@@ -467,10 +427,7 @@ export class PatchrightSession implements BrowserSession {
       // On Linux the browser ends with its last tab. Asking a dying browser for a tab is a race.
       if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
       if (this.#closing) throw new Error('the browser is closing')
-      const page = await this.context.newPage()
-      // Before the first address, so that its request and its first script see it too.
-      await this.#identify(page)
-      return page
+      return await this.context.newPage()
     } finally {
       this.#opening--
       void this.#endWithoutTab()
@@ -553,6 +510,22 @@ export class PatchrightSession implements BrowserSession {
       this.#browser = protocol
     } catch (error) {
       log.warn('the browser does not report its new tabs', errorFields(error))
+    }
+  }
+
+  /**
+   * Without a window the browser answers a page that asks for a permission with a no and stores it in the profile,
+   * where it also counts for a window. With this setting the request ends and nothing is stored. The browser drops
+   * the setting with the session that made it, so it goes over the one that stays.
+   */
+  async #leavePermissionsOpen(): Promise<void> {
+    if (this.hasWindow) return
+    try {
+      const browser = this.#browser
+      if (!browser) throw new Error('no connection to the browser')
+      await Promise.all(ASKED_PERMISSIONS.map((permission) => browser.send('Browser.setPermission', { permission, setting: 'prompt' })))
+    } catch (error) {
+      log.warn('a page that asks for a permission can leave a no in the profile', errorFields(error))
     }
   }
 
@@ -774,6 +747,11 @@ function parentOf(line: string): number {
 /** A line of ps without its two process ids. */
 function commandOf(line: string): string {
   return line.replace(/^\s*\S+\s+\S+\s+/, '')
+}
+
+function killBrowserOf(userDataDir: string): void {
+  const pid = findBrowserPidNow(userDataDir)
+  if (pid !== null) killBrowser(pid)
 }
 
 function killBrowser(pid: number): void {

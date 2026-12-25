@@ -197,6 +197,11 @@ test('the browser gets exactly these settings', () => {
     ...windowless,
     args: [...windowless.args, '--user-agent=Mozilla/5.0 Chrome/1'],
   })
+  assert.deepEqual(launchSettings({ ...options, headless: true }, '/tmp/data/tmp/downloads-1', 'Mozilla/5.0 Chrome/1', true).settings, {
+    ...windowless,
+    userAgent: 'Mozilla/5.0 Chrome/1',
+    args: [...windowless.args, '--user-agent=Mozilla/5.0 Chrome/1'],
+  })
 })
 
 test('a launch that fails without a screen has its own reason', () => {

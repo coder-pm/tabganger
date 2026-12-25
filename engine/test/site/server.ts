@@ -115,8 +115,16 @@ const ROUTES: Record<string, Handler> = {
     const [, name = '', content = ''] = /filename="([^"]*)"[^]*?\r\n\r\n([^]*)\r\n--/.exec(body) ?? []
     page(response, 'Uploaded', `<p id="file">${escapeHtml(name)} ${Buffer.byteLength(content)}</p>`)
   },
-  // The HTML that a test has put into the query. See `given`.
-  'GET /given': ({ query }, response) => page(response, 'Given', query.get('body') ?? ''),
+  // The HTML that a test has put into the query. See `given`. With `hints` the site asks for detailed client hints.
+  'GET /given': ({ query }, response) => {
+    if (query.has('hints')) response.setHeader('Accept-CH', 'Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version-List')
+    page(response, 'Given', query.get('body') ?? '')
+  },
+  // The same for a script, for example of a service worker.
+  'GET /script': ({ query }, response) => {
+    response.setHeader('Content-Type', 'text/javascript')
+    response.end(query.get('body') ?? '')
+  },
   // The browser stays where it is.
   'GET /no-content': (_request, response) => {
     response.statusCode = 204

@@ -115,7 +115,8 @@ The browser reports the same user agent as with a window. The engine reads it fr
 
 This still differs from a browser with a window:
 
-- A shared worker and a service worker see no architecture, no bitness and no full version in the detailed client hints (`navigator.userAgentData.getHighEntropyValues`). A script that runs in the first moment of a frame from another site sees none either.
+- A shared worker sees no architecture, no bitness and no full version in the detailed client hints (`navigator.userAgentData.getHighEntropyValues`).
+- A page that asks for a permission such as notifications or the location gets no answer from a person. The request ends at once without the permission and nothing is stored in the profile.
 - The screen is 1440 by 900 at scale 1 on every computer.
 - There is no sound.
 

@@ -2,7 +2,7 @@
 // the frame. A frame that moves on quickly can get a new session before its old one ends. In Patchright 1.66.1
 // the end of the old one takes the entry of the new one out of the map, and the library loses track of the
 // frame. Playwright 1.67 has the fix: a session removes only its own entry. This file does the same from
-// outside and goes when Patchright has the fix. It is the only one that touches private names of the library.
+// outside and goes when Patchright has the fix. Only this file and `identity.ts` touch private names of the library.
 import type { Page } from 'patchright'
 import { log } from '../log.ts'
 

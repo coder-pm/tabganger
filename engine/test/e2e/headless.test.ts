@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import type { IncomingHttpHeaders } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { after, test } from 'node:test'
-import { setTimeout as sleep } from 'node:timers/promises'
+import type { BrowserType } from 'patchright'
+import { sendReadHints, sentUserAgents } from '../../src/browser/identity.ts'
 import { PatchrightSession } from '../../src/browser/patchright.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { ProfileView } from '../../src/protocol.ts'
-import type { Acting } from '../helpers/acting.ts'
-import { startActing } from '../helpers/acting.ts'
+import { within } from '../../src/time.ts'
+import { Acting, startActing } from '../helpers/acting.ts'
+import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR } from '../helpers/environment.ts'
+import { TestEngine, WatchedDriver } from '../helpers/in-process.ts'
 import { captureLog } from '../helpers/log.ts'
 import { decodePng } from '../helpers/png.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
 import type { Page } from '../helpers/user.ts'
 import { browsersIn, waitFor } from '../helpers/wait.ts'
 import { escapeHtml } from '../site/html.ts'
-import { given } from '../site/server.ts'
+import { given, startSite } from '../site/server.ts'
 
 /**
  * A folder with what the engine downloads and nothing else. The folder of the tests can also hold the headless
@@ -225,44 +229,57 @@ const SAY = `const say = async () => ({
 })`
 /** The first script of the page asks. */
 const SAYS = `<script>${SAY}; window.said = {}; const note = (name) => (value) => { said[name] = value }; say().then(note('page'))</script>`
-/** A frame of another site is told a moment after its first script. */
-const FRAME = `<script>${SAY}
-  const tell = async (left) => {
-    const said = await say()
-    if (said.hints.architecture === '' && left > 0) setTimeout(tell, 50, left - 1)
-    else parent.postMessage(said, '*')
-  }
-  tell(100)
-</script>`
+/** A frame of another site passes on what its first script was told. */
+const FRAME = `<script>${SAY}; say().then((said) => parent.postMessage(said, '*'))</script>`
+const SERVICE_WORKER = `/script?body=${encodeURIComponent(`${SAY}; onmessage = ({ ports: [port] }) => say().then((said) => port.postMessage(said))`)}`
 const EVERYONE = `${SAYS}<button id="open" type="button" onclick="window.open(${escapeHtml(JSON.stringify(given(SAYS)))})">Open</button><script>
   const blob = (code) => URL.createObjectURL(new Blob([${JSON.stringify(SAY)} + ';' + code], { type: 'text/javascript' }))
   new Worker(blob('say().then(postMessage)')).onmessage = ({ data }) => note('worker')(data)
   new SharedWorker(blob('onconnect = ({ ports: [port] }) => say().then((said) => port.postMessage(said))')).port.onmessage = ({ data }) => note('sharedWorker')(data)
+  navigator.serviceWorker.register(${JSON.stringify(SERVICE_WORKER)})
+  navigator.serviceWorker.ready.then(({ active }) => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = ({ data }) => note('serviceWorker')(data)
+    active.postMessage('say', [port2])
+  })
   addEventListener('message', ({ data }) => note('frame')(data))
   const frame = document.createElement('iframe')
   frame.src = 'http://localhost:' + location.port + ${JSON.stringify(given(FRAME))}
   document.body.append(frame)
 </script>`
 
-const saidIn = <Name extends string>(page: Page, ...names: Name[]): Promise<Record<Name, Said>> =>
+/** What the scripts of a page have noted. */
+const saidIn = <Name extends string>(page: Pick<Page, 'evaluate'>, ...names: Name[]): Promise<Record<Name, Said>> =>
   waitFor(names.join(), () => page.evaluate<Record<Name, Said> | null>(`${JSON.stringify(names)}.every((name) => window.said?.[name]) ? window.said : null`, undefined, { isolatedContext: false }))
 
-/** What the site and every part of a page are told, with the tab that a click opens. */
-async function told(acting: Acting): Promise<{ headers: Record<string, unknown>; said: Record<'page' | 'worker' | 'sharedWorker' | 'frame' | 'popup', Said> }> {
-  const before = acting.site.asked.length
-  const page = await acting.open(given(EVERYONE))
-  assert.equal(acting.site.asked[before], '/given')
-  const { 'user-agent': userAgent, 'sec-ch-ua': brands, 'sec-ch-ua-platform': platform } = acting.site.headers[before] ?? {}
-  const said = await saidIn(page, 'page', 'worker', 'sharedWorker', 'frame')
+interface Told {
+  /** Of the first request of the page, of the tab that a click opens and of a tab that the engine opens after both. */
+  headers: Record<'page' | 'popup' | 'tab', IncomingHttpHeaders>
+  said: Record<'page' | 'worker' | 'sharedWorker' | 'serviceWorker' | 'frame' | 'popup', Said>
+}
+
+/** What the site and every part of a page are told. The scripts ask once, at their start. */
+async function told(acting: Acting): Promise<Told> {
+  const { asked, headers } = acting.site
+  /** The headers of the first page that the site was asked for after this many requests. */
+  const headersAfter = (count: number): IncomingHttpHeaders => {
+    const at = asked.indexOf('/given', count)
+    assert.notEqual(at, -1)
+    return Object.fromEntries(Object.entries(headers[at] ?? {}).filter(([name]) => name === 'user-agent' || name.startsWith('sec-ch-')))
+  }
+  const beforePage = asked.length
+  const page = await acting.open(`${given(EVERYONE)}&hints`)
+  const said = await saidIn(page, 'page', 'worker', 'sharedWorker', 'serviceWorker', 'frame')
+  const beforePopup = asked.length
   await acting.act([click('#open')])
   const opened = await waitFor('the opened tab', () => (acting.page === page ? null : acting.page))
-  await saidIn(opened, 'page')
-  // Its first script can come before the engine.
-  const popup = await waitFor('the hints in the opened tab', async () => {
-    const now = await opened.evaluate<Said>(`(async () => { ${SAY}; return say() })()`)
-    return now.hints.architecture === '' ? null : now
-  })
-  return { headers: { userAgent, brands, platform }, said: { ...said, popup } }
+  const { page: popup } = await saidIn(opened, 'page')
+  const beforeTab = asked.length
+  await acting.open(given('<p>Tab</p>'))
+  return {
+    headers: { page: headersAfter(beforePage), popup: headersAfter(beforePopup), tab: headersAfter(beforeTab) },
+    said: { ...said, popup },
+  }
 }
 
 test('sites are told the same about the browser as with a window', async (t) => {
@@ -276,32 +293,17 @@ test('sites are told the same about the browser as with a window', async (t) => 
 
   assert.match(shown.said.page.userAgent, / Chrome\//)
   assert.notEqual(shown.said.page.hints.architecture, '')
-  assert.deepEqual(windowless.headers, shown.headers)
-  assert.equal(windowless.headers.userAgent, shown.said.page.userAgent)
-  // A known gap: the engine does not reach a shared worker, so the browser leaves its detailed hints empty.
+  for (const name of ['sec-ch-ua', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-ua-bitness', 'sec-ch-ua-full-version-list']) {
+    assert.match(shown.headers.popup[name]?.toString() ?? '', /\w/, name)
+  }
+  assert.deepEqual(windowless.headers.popup, shown.headers.popup)
+  assert.deepEqual(windowless.headers.tab, shown.headers.tab)
+  for (const name of ['user-agent', 'sec-ch-ua', 'sec-ch-ua-platform']) assert.equal(windowless.headers.page[name], shown.headers.page[name], name)
+  assert.equal(windowless.headers.page['user-agent'], shown.said.page.userAgent)
+  // A known gap: the library does not reach a shared worker, so the browser leaves its detailed hints empty.
   const { sharedWorker, ...others } = windowless.said
   assert.deepEqual([sharedWorker.userAgent, sharedWorker.hints.architecture], [shown.said.page.userAgent, ''])
   for (const [name, said] of Object.entries(others)) assert.deepEqual(said, shown.said.page, name)
-})
-
-test('a new tab loads nothing before it has the user agent of a window', async (t) => {
-  const acting = await start(t)
-  await acting.open('/')
-  // The browser takes its time for it.
-  const context = acting.engine.context(acting.profileId)
-  const newSession = context.newCDPSession.bind(context)
-  t.mock.method(context, 'newCDPSession', async (target: Parameters<typeof newSession>[0]) => {
-    const session = await newSession(target)
-    const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>
-    return Object.assign(session, {
-      send: async (method: string, params?: object) => {
-        if (method === 'Emulation.setUserAgentOverride') await sleep(500)
-        return send(method, params)
-      },
-    })
-  })
-  const { page } = await saidIn(await acting.open(given(SAYS)), 'page')
-  assert.notEqual(page.hints.architecture, '')
 })
 
 test('a frame has the hints of the window wherever it goes', async (t) => {
@@ -309,22 +311,164 @@ test('a frame has the hints of the window wherever it goes', async (t) => {
   const page = await acting.open(given(`${SAYS}<iframe id="frame"></iframe>`))
   const { page: expected } = await saidIn(page, 'page')
   const other = acting.site.url.replace('127.0.0.1', 'localhost')
-  const sessions = t.mock.method(acting.engine.context(acting.profileId), 'newCDPSession')
   const log = captureLog(t)
   // Of another site, the same once more, of the site of the page and of another one again.
-  for (const [origin, asks] of [[other, 1], [other, 0], [acting.site.url, 1], [other, 1]] as const) {
-    const before = sessions.mock.callCount()
-    const path = given(`<p>${before}</p>`)
-    await page.evaluate(`document.getElementById('frame').src = ${JSON.stringify(origin + path)}`)
-    const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === origin + path))
-    const hints = await waitFor('the hints of the frame', async () => {
-      const now = await frame.evaluate<Said>(`(async () => { ${SAY}; return say() })()`)
-      return now.hints.architecture === '' ? null : now.hints
-    })
-    assert.deepEqual(hints, expected.hints)
-    assert.equal(sessions.mock.callCount() - before, asks, `${origin} after ${before}`)
+  for (const [n, origin] of [other, other, acting.site.url, other].entries()) {
+    const url = new URL(origin + given(`${SAYS}<p>${n}</p>`)).href
+    await page.evaluate(`document.getElementById('frame').src = ${JSON.stringify(url)}`)
+    const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === url))
+    const { page: said } = await saidIn(frame, 'page')
+    assert.deepEqual(said, expected, `move ${n} to ${origin}`)
   }
   assert.doesNotMatch(log(), / warn /)
+})
+
+/** The same as `start`, with a driver that has options for tests. */
+async function startWith(t: TestContext, options: Partial<ConstructorParameters<typeof WatchedDriver>[0]>): Promise<Acting> {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const dataDir = tempDir(t)
+  const driver = new WatchedDriver({ browsersDir: browsers, tmpDir: join(dataDir, 'tmp'), ...options })
+  const engine = await new TestEngine(t, driver, dataDir, { limits: TIMES }).start()
+  const context = (profileId: string): PatchrightSession['context'] => {
+    const session = driver.sessions.get(join(dataDir, 'profiles', profileId))
+    assert.ok(session)
+    return session.context
+  }
+  const acting = new Acting(Object.assign(engine, { driver, context }), site, dataDir, await engine.create('work'))
+  await setHeadless(acting, true)
+  return acting
+}
+
+type Launch = BrowserType['launchPersistentContext']
+
+/** Calls the listener after each start of a browser, before the engine has it. */
+async function watchLaunches(t: TestContext, listener: (folder: string, options: Parameters<Launch>[1]) => void): Promise<void> {
+  const { chromium } = await import('patchright')
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', async (folder: string, options: Parameters<Launch>[1]) => {
+    const context = await launch(folder, options)
+    listener(folder, options)
+    return context
+  })
+}
+
+test('when the library can not be changed, pages see the user agent of a window without the detailed hints', async (t) => {
+  const userAgents: unknown[] = []
+  await watchLaunches(t, (folder, options) => {
+    if (folder.includes('/profiles/')) userAgents.push(options && 'userAgent' in options)
+  })
+  const acting = await startWith(t, { sendReadHints: () => sendReadHints({} as Page) })
+  const log = captureLog(t)
+  for (let n = 0; n < 2; n++) {
+    const { page } = await saidIn(await acting.open(given(SAYS)), 'page')
+    assert.match(page.userAgent, / Chrome\//)
+    assert.equal(page.hints.architecture, '')
+    assert.match(commandLine(acting), / --user-agent=Mozilla/)
+    await close(acting)
+  }
+  assert.deepEqual(userAgents, [false, false])
+  assert.deepEqual(log().match(/ warn .*/g), [' warn the browser library is not as expected, pages see the user agent of a window and empty detailed hints'])
+})
+
+test('a profile with a window is sent no user agent, also beside one without', async (t) => {
+  const acting = await start(t)
+  const before = sentUserAgents()
+  await acting.open('/')
+  const between = sentUserAgents()
+  assert.ok(between > before, 'the profile without a window is sent one')
+
+  const profileId = await acting.engine.create('shown')
+  await acting.agent.openTab(profileId, acting.site.url + given(EVERYONE))
+  const page = acting.engine.context(profileId).pages().at(-1)
+  assert.ok(page)
+  await saidIn(page, 'page', 'worker', 'serviceWorker', 'frame')
+  const [line = '', ...others] = browsersIn(join(acting.dataDir, 'profiles', profileId))
+  assert.deepEqual(others, [])
+  assert.match(line, /--user-data-dir=/)
+  assert.doesNotMatch(line, /--user-agent| --headless/)
+  assert.equal(sentUserAgents(), between)
+})
+
+/** Asks for two permissions on a click and writes the clipboard. */
+const ASKS = `<button id="ask" type="button">Ask</button><script>
+  document.getElementById('ask').onclick = async () => {
+    const written = await navigator.clipboard.writeText('x').then(() => 'written', ({ name }) => name)
+    const notifications = await Notification.requestPermission()
+    const location = await new Promise((resolve) => navigator.geolocation.getCurrentPosition(() => resolve('position'), ({ code }) => resolve(code)))
+    window.answers = { written, notifications, location }
+  }
+</script>`
+const permissionsIn = (page: Page): Promise<unknown> =>
+  page.evaluate(`Promise.all(['notifications', 'geolocation'].map(async (name) => (await navigator.permissions.query({ name })).state)).then((states) => [...states, Notification.permission])`)
+const UNANSWERED = ['prompt', 'prompt', 'default']
+
+test('a page that asks for a permission without a window leaves no answer in the profile', async (t) => {
+  const acting = await start(t)
+  const log = captureLog(t)
+  const ask = async (): Promise<void> => {
+    const page = await acting.open(given(ASKS))
+    await acting.act([click('#ask')])
+    const answers = await waitFor('the answers', () => page.evaluate<object | null>('window.answers ?? null', undefined, { isolatedContext: false }))
+    assert.deepEqual(answers, { written: 'written', notifications: 'default', location: 1 })
+    assert.deepEqual(await permissionsIn(page), UNANSWERED)
+  }
+  await ask()
+  // The setting outlives the tab.
+  assert.equal((await acting.agent.call('DELETE', `/tabs/${acting.tabId}`)).status, 204)
+  await ask()
+  assert.deepEqual(await mode(acting), WINDOWLESS)
+  assert.doesNotMatch(log(), / warn /)
+
+  await close(acting)
+  await setHeadless(acting, false)
+  const page = await acting.open(given(ASKS))
+  assert.deepEqual(await mode(acting), { headless: false, hasWindow: true, isHeadless: false })
+  assert.deepEqual(await permissionsIn(page), UNANSWERED)
+})
+
+/** Stops the browser that only reads the identity as soon as it runs. It answers nothing and does not end. */
+async function hangReading(t: TestContext): Promise<{ isHanging: boolean }> {
+  const reading = { isHanging: false }
+  await watchLaunches(t, (folder) => {
+    if (folder.includes('/profiles/')) return
+    const [line = ''] = browsersIn(folder)
+    process.kill(Number.parseInt(line, 10), 'SIGSTOP')
+    reading.isHanging = true
+  })
+  return reading
+}
+const readingsLeft = (acting: Acting): string[] => readdirSync(join(acting.dataDir, 'tmp')).filter((name) => name.startsWith('identity-'))
+
+test('a profile starts although the reading of the identity never ends', async (t) => {
+  const reading = await hangReading(t)
+  const acting = await startWith(t, { identityLimitMs: 2_000 })
+  const log = captureLog(t)
+  const started = Date.now()
+  const page = await acting.open('/')
+  const took = Date.now() - started
+  assert.ok(reading.isHanging)
+  assert.ok(took >= 2_000 && took < 10_000, `${took} ms`)
+  assert.match(await page.evaluate<string>('navigator.userAgent'), / HeadlessChrome\//)
+  assert.deepEqual(log().match(/ warn .*/g), [' warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=Error'])
+  assert.deepEqual([browsersIn(acting.dataDir).length, readingsLeft(acting)], [1, []])
+  await close(acting)
+  assert.deepEqual(browsersIn(acting.dataDir), [])
+})
+
+test('a stop of the engine also ends a reading of the identity that hangs', async (t) => {
+  const reading = await hangReading(t)
+  const acting = await startActing(t, TIMES, { closeLimitMs: 300 }, browsers)
+  await setHeadless(acting, true)
+  const launch = t.mock.method(acting.engine.driver, 'launch')
+  const opening = acting.agent.openTab(acting.profileId, acting.site.url).catch(() => null)
+  await waitFor('the reading to hang', () => reading.isHanging)
+  await acting.engine.engine.stop()
+  await opening
+  // Well before the limit of the reading, which would end it too. On a slow computer this can outlast the stop.
+  assert.ok(await within(Promise.allSettled([launch.mock.calls[0]?.result]), 10_000), 'the start still waits')
+  await waitFor('every browser to end', () => browsersIn(acting.dataDir).length === 0)
+  assert.deepEqual(readingsLeft(acting), [])
 })
 
 test('a browser that does not say what it is starts all the same and is asked again at the next start', async (t) => {
