@@ -34,7 +34,9 @@ test('a tab whose page the user is asked about refuses other calls, also one tha
     <script>setTimeout(() => document.getElementById('x').requestSubmit(), 500)</script>`)
   await acting.open(given(`<a id="link" href="${popup}" target="_blank">Open</a>`))
   const opener = acting.tabId
-  const first = acting.act([click('#link'), wait(700)])
+  // The new tab asks half a second after it has loaded. The call has to be still open then, also on a slow
+  // computer, so it waits far longer than the tab needs.
+  const first = acting.act([click('#link'), wait(4_000)])
   const question = await acting.question()
   assert.equal(firstValue(question), 'harmless')
   const other = (await acting.agent.tabs('work')).find(({ id }) => id !== opener)
