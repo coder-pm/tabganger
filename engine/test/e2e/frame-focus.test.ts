@@ -288,7 +288,13 @@ for (const [what, field, takesText] of [
     assert.equal(await read(), takesText ? 'hello' : 'Old')
     // The advice holds: once the user is back in the window of the tab, the same call goes through.
     t.mock.restoreAll()
-    if (!takesText) await frame.evaluate('globalThis.backInFront()')
+    if (!takesText) {
+      await frame.evaluate('globalThis.backInFront()')
+      // With the windows of other tests on the same screen, a test can not keep the window in front either.
+      // So the browser is told to treat this frame as it treats one in the window in front.
+      const session = await page.context().newCDPSession(frame)
+      await session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    }
     await page.bringToFront()
     await acting.act([text])
     assert.equal(await read(), 'hello')
