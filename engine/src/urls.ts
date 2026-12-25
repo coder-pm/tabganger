@@ -80,6 +80,15 @@ export function loggedAddress(address: string): string | undefined {
   return cut(url.origin + url.pathname + (query && `?${query}`), MAX_SHOWN_ADDRESS)
 }
 
+/**
+ * The site of an address: the last two labels of its host. Null for an address without a host. For a domain
+ * such as "co.uk" that takes more than one site for the same, which is the safe side for its only caller.
+ */
+export function siteOf(address: string): string | null {
+  const { hostname = '' } = URL.parse(address) ?? {}
+  return hostname === '' ? null : hostname.split('.').slice(-2).join('.')
+}
+
 function isWeb({ protocol }: URL): boolean {
   return protocol === 'http:' || protocol === 'https:'
 }

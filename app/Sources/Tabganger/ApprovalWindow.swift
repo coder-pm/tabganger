@@ -85,7 +85,7 @@ struct ApprovalContent: View {
                     rows(view.facts)
                     if !view.fields.isEmpty {
                         Divider()
-                        Text("What the form sends").font(.headline)
+                        Text(verbatim: view.fieldsTitle).font(.headline)
                         rows(view.fields)
                     }
                     if let note = view.hiddenFieldsNote {

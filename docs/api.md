@@ -290,7 +290,7 @@ Such a value is also taken out of the names, texts, placeholders, hints and link
 
 If the secret fields of a page have more than 500 different values, the names, texts, placeholders, hints, dates and link addresses of all elements in `snapshot` and `elements` are left out. A `note` says so. The elements keep their role, their state and their `ref`. `text` and `title` are cleaned as always.
 
-A frame that does not tell the engine within 2 seconds which fields it has is left out of `snapshot` and `elements`. A `note` in its place says so. Read the content again to get it. The engine does not know the secrets of such a frame, so it can't take them out of the rest of the page.
+A frame that does not tell the engine within 2 seconds which fields it has is left out of `snapshot` and `elements`. A `note` in its place says so. Read the content again to get it. If the frame is still busy after that or on its way to a server that does not answer, the call waits for it and can end with `timeout`. The engine does not know the secrets of such a frame, so it can't take them out of the rest of the page.
 
 The rule goes by these signs. A field for a secret without any of them shows its value. If the page writes a secret in another form, for example with spaces between the digits, it stays. The address of the page in `url` stays as it is. So do the titles, addresses and dialog messages in other answers. Captures are not masked.
 

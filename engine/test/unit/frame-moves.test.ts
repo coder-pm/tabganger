@@ -39,6 +39,11 @@ test('a frame of a service whose session never comes is asked anyway after a whi
   assert.ok(asked() > 1)
 })
 
+/** In these tests every address of the host "check" is one of a service. */
+const isService = (frame: Frame, address = frame.url()): boolean => URL.parse(address)?.hostname.split('.')[0] === 'check'
+
+const frameOf = (page: unknown, url: string): Frame => ({ parentFrame: () => ({ parentFrame: () => null, url: () => 'https://page.example/' }), isDetached: () => false, page: () => page, url: () => url }) as unknown as Frame
+
 /** A page with this many frames of other sites. The browser writes down what it is told about each session. */
 function pageWith(count: number, send: () => Promise<void> = () => Promise.resolve(), ended: Promise<void> = Promise.resolve()) {
   const log: string[] = []
@@ -60,13 +65,18 @@ function pageWith(count: number, send: () => Promise<void> = () => Promise.resol
     })
   }
   const page = Object.assign(events, { isClosed: () => false, mainFrame: () => null, frames: () => frames, context: () => ({ newCDPSession }) })
-  for (let n = 0; n < count; n++) frames.push({ parentFrame: () => ({}), isDetached: () => false, page: () => page } as unknown as Frame)
-  watchMoves(page as unknown as Page)
+  for (let n = 0; n < count; n++) frames.push(frameOf(page, `https://site${n}.example/`))
+  watchMoves(page as unknown as Page, isService)
   const settle = async (): Promise<string[]> => {
-    for (const frame of frames) await settled(frame, () => false)
+    for (const frame of frames) await settled(frame, isService)
     return log.splice(0)
   }
-  return { events, frames, log, settle }
+  /** Adds a frame that is at this address. */
+  const add = (url: string): Frame => {
+    frames.push(frameOf(page, url))
+    return frames.at(-1) as Frame
+  }
+  return { events, frames, log, settle, add }
 }
 
 const on = (session: string): string => `${session} Emulation.setFocusEmulationEnabled true`
@@ -120,7 +130,7 @@ test('the end of one session turns the focus emulation on again for the other fr
 
 test('a frame on its way to another page gets no focus emulation unless it stays', async () => {
   const { events, frames, settle } = pageWith(1)
-  const request = { isNavigationRequest: () => true, frame: () => frames[0] }
+  const request = { isNavigationRequest: () => true, frame: () => frames[0], url: () => 'https://site0.example/next' }
   events.emit('request', request)
   assert.deepEqual(await settle(), ['s1 new', 's1 detach'])
   events.emit('requestfailed', request)
@@ -136,6 +146,52 @@ test('a frame of a service is asked for its session once, gives it back and gets
   // Nothing of it was kept.
   events.emit('framedetached', frame)
   assert.deepEqual(log, [])
+})
+
+const request = (frame: Frame, url: string): object => ({ isNavigationRequest: () => true, frame: () => frame, url: () => url })
+
+test('the frames of the site of a service keep no session from its request until it is gone', async () => {
+  const { events, frames, log, settle, add } = pageWith(0)
+  const [same, other] = [add('https://maps.shared.example/'), add('https://box.elsewhere.test/')]
+  assert.deepEqual(await settle(), ['s1 new', on('s1'), 's2 new', on('s2')])
+
+  const service = add('')
+  events.emit('request', request(service, 'https://shared.example/redirect'))
+  assert.deepEqual(log, [])
+  events.emit('request', request(service, 'https://check.shared.example/'))
+  assert.deepEqual(log.splice(0), ['s1 detach'])
+  // It is not there yet and its page starts at any moment.
+  await settled(same, isService)
+  await settled(other, isService)
+  assert.deepEqual(log.splice(0).toSorted(), [on('s2'), 's3 detach', 's3 new'].toSorted())
+
+  Object.assign(service, { url: () => 'https://check.shared.example/' })
+  events.emit('framenavigated', service)
+  await settled(same, isService)
+  assert.deepEqual(log.splice(0), ['s4 new', 's4 detach'])
+
+  frames.pop()
+  events.emit('framedetached', service)
+  assert.deepEqual(await settle(), ['s5 new', on('s5')])
+})
+
+test('a service that comes without a request takes the sessions of its site too', async () => {
+  const { events, log, settle, add } = pageWith(0)
+  add('https://maps.shared.example/')
+  await settle()
+  events.emit('framenavigated', add('https://check.shared.example/'))
+  assert.deepEqual(log, ['s1 detach'])
+})
+
+test('a frame without a host counts as one of the site around it', async () => {
+  const { events, frames, log, settle, add } = pageWith(0)
+  const around = add('https://maps.shared.example/')
+  const inner = add('about:srcdoc')
+  Object.assign(inner, { parentFrame: () => around })
+  frames.shift()
+  assert.deepEqual(await settle(), ['s1 new', on('s1')])
+  events.emit('request', request(add(''), 'https://check.shared.example/'))
+  assert.deepEqual(log, ['s1 detach'])
 })
 
 test('a frame that does not take the focus emulation can be asked anyway', { timeout: 20_000 }, async () => {

@@ -49,11 +49,11 @@ type Service = keyof typeof SERVICES
 
 const SERVICE_NAMES: Record<Service, string> = { cloudflare: 'Cloudflare', recaptcha: 'reCAPTCHA', hcaptcha: 'hCaptcha', datadome: 'DataDome' }
 
-/** The service that a frame inside of a page belongs to. */
-function serviceOf(frame: Frame): Service | null {
-  const address = URL.parse(frame.url())
-  if (frame.parentFrame() === null || address === null) return null
-  return (Object.keys(SERVICES) as Service[]).find((service) => SERVICES[service](address)) ?? null
+/** The service that a frame inside of a page belongs to when it is at this address. */
+function serviceOf(frame: Frame, address = frame.url()): Service | null {
+  const url = URL.parse(address)
+  if (frame.parentFrame() === null || url === null) return null
+  return (Object.keys(SERVICES) as Service[]).find((service) => SERVICES[service](url)) ?? null
 }
 
 /** Whether a frame inside of a page belongs to one of the services. Its forms are no business of the engine. */
@@ -62,12 +62,16 @@ export function isServiceFrame(frame: Frame): boolean {
 }
 
 /** The service that the frame or one around it belongs to. */
-export function serviceAround(frame: Frame): Service | null {
-  for (let one: Frame | null = frame; one; one = one.parentFrame()) {
-    const service = serviceOf(one)
-    if (service) return service
-  }
-  return null
+export function serviceAround(frame: Frame, address = frame.url()): Service | null {
+  const service = serviceOf(frame, address)
+  if (service) return service
+  const around = frame.parentFrame()
+  return around && serviceAround(around)
+}
+
+/** Whether the frame is a part of a service when it is at this address. A frame inside of one of a service is. */
+export function isOfService(frame: Frame, address = frame.url()): boolean {
+  return serviceAround(frame, address) !== null
 }
 
 /** Fails when the frame is a part of a service. No click and no key may go there. */
@@ -205,7 +209,7 @@ async function frameFacts(frame: Frame): Promise<FrameFacts | null> {
 /** A frame that does not answer counts as one that is not in use. */
 async function isInUse(holder: Frame): Promise<boolean> {
   let isIt = false
-  const asking = settled(holder, isServiceFrame)
+  const asking = settled(holder, isOfService)
     .then(() => holder.evaluate<boolean>(IS_IN_USE))
     .then((answer) => {
       isIt = answer

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError, EndedError } from './api/errors.ts'
-import { isServiceFrame, lookForChallenge, mustNotBeService, takesWholePage } from './challenge.ts'
+import { isOfService, isServiceFrame, lookForChallenge, mustNotBeService, takesWholePage } from './challenge.ts'
 import { FrameWaits, LOOK_MS } from './frame-waits.ts'
 import { Guard } from './guard.ts'
 import { Happenings } from './happenings.ts'
@@ -278,7 +278,7 @@ export class Submits {
    */
   async #countBeside(frame: Frame, count: CountOptions, mustAnswer = true): Promise<Beside> {
     const found = new Map<Frame, CountedFields>()
-    const frames = frame.page().frames().filter((one) => one !== frame && !isServiceFrame(one))
+    const frames = frame.page().frames().filter((one) => one !== frame && !isOfService(one))
     const answers = await Promise.all(frames.map((one) => this.#read(one, 'counted', count, false)))
     for (const [n, one] of frames.entries()) {
       const answer = answers[n]
@@ -365,7 +365,7 @@ export class Submits {
     if (!this.#allowed) throw this.stale()
     const { id, addresses, beside } = this.#allowed
     const press = this.#presses.next()
-    const others = [...new Set([...beside.fields.keys(), ...frame.page().frames()])].filter((one) => one !== frame && !isServiceFrame(one))
+    const others = [...new Set([...beside.fields.keys(), ...frame.page().frames()])].filter((one) => one !== frame && !isOfService(one))
     const [now, isSame, ...areSame] = await Promise.all([
       this.#addresses(frame),
       this.#read(frame, 'confirm', id, press),

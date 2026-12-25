@@ -4,16 +4,16 @@ import XCTest
 @testable import TabgangerCore
 
 final class NoticeTests: XCTestCase {
-    private func request(_ kind: String, url: String = #""https://example.com/pathmark?querymark=1#hashmark""#) throws
-        -> ApprovalRequest
-    {
+    private func request(
+        _ kind: String, url: String = #""https://example.com/pathmark?querymark=1#hashmark""#, more: String = ""
+    ) throws -> ApprovalRequest {
         let message = try event(
             """
             {"type":"approval.request","requestId":"r_1","kind":"\(kind)","profileId":"p_work","profileName":"work",\
             "url":\(url),"expiresAt":"2026-12-23T21:01:00.000Z","summary":{"target":"https://target.example/targetmark",\
             "method":"POST","submitter":{"label":"buttonmark","name":"buttonmark","value":"buttonmark"},\
             "fields":[{"name":"namemark","label":"labelmark","type":"text","value":"valuemark","length":9,\
-            "masked":false,"hidden":false}],"path":"/Users/a/filemark.pdf","size":1,"to":"newnamemark"}}
+            "masked":false,"hidden":false}],"path":"/Users/a/filemark.pdf","size":1,"to":"newnamemark"\(more)}}
             """)
         guard case .approvalRequest(let request) = message else { throw CancellationError() }
         return request
@@ -44,6 +44,16 @@ final class NoticeTests: XCTestCase {
             Notice(approval: try request("submit", url: "null")).title, "An agent wants to send a form on a site")
     }
 
+    private let press = #","post":true,"near":"nearmark","pressed":{"role":"rolemark","label":"labelmark"}"#
+
+    func testAPressIsNamedAsOne() throws {
+        XCTAssertEqual(
+            Notice(approval: try request("submit", more: press)).title, "An agent wants to send a text on example.com")
+        XCTAssertEqual(
+            Notice(approval: try request("submit", url: "null", more: press)).title,
+            "An agent wants to send a text on a site")
+    }
+
     func testNothingElseFromAPageGetsIn() throws {
         var notices = try ["submit", "upload", "profile.delete", "profile.rename", "kindmark"].flatMap {
             [
@@ -52,6 +62,7 @@ final class NoticeTests: XCTestCase {
                 Notice(approval: try request($0, url: #""data:text/html,pathmark""#)),
             ]
         }
+        notices.append(Notice(approval: try request("submit", more: press)))
         notices += Notice.attention(in: try entry("https://usermark@example.com/pathmark?querymark=1#hashmark"))
         for notice in notices {
             XCTAssertFalse("\(notice.id) \(notice.title) \(notice.body)".contains("mark"), "\(notice)")

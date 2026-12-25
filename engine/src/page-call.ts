@@ -1,5 +1,5 @@
 import type { ElementHandle, Frame } from 'patchright'
-import { isServiceFrame } from './challenge.ts'
+import { isOfService } from './challenge.ts'
 import { settled } from './frame-moves.ts'
 import type { PageTools } from './page-tools.ts'
 import { PAGE_TOOLS, TOOLS_KEY } from './page-tools.ts'
@@ -13,14 +13,14 @@ type World = Record<symbol, Record<string, (...args: unknown[]) => unknown> | un
 
 /** Puts the functions into the page of the frame if they are not there. */
 export async function install(frame: Frame): Promise<void> {
-  await settled(frame, isServiceFrame)
+  await settled(frame, isOfService)
   await frame.evaluate(PAGE_TOOLS)
 }
 
 /** Calls one of the functions in the frame. No handle to the page is left behind. */
 export async function callPage<N extends Name>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<Result<N>> {
   for (let n = 0; n < TRIES; n++) {
-    await settled(frame, isServiceFrame)
+    await settled(frame, isOfService)
     const answer = await frame.evaluate(
       async ([key, name, args]) => {
         const tools = (globalThis as unknown as World)[Symbol.for(key)]
@@ -36,7 +36,7 @@ export async function callPage<N extends Name>(frame: Frame, name: N, ...args: P
 
 /** Calls one of the functions if the page has them. Puts nothing into it. */
 export async function callIfThere<N extends Name>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<void> {
-  await settled(frame, isServiceFrame)
+  await settled(frame, isOfService)
   await frame.evaluate(([key, name, args]) => void (globalThis as unknown as World)[Symbol.for(key)]?.[name]?.(...args), [TOOLS_KEY, name, args] as [string, string, unknown[]])
 }
 

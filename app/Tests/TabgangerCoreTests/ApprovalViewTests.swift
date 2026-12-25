@@ -107,6 +107,8 @@ final class ApprovalViewTests: XCTestCase {
                 "Title (text): Hello", "Password (password): [Hidden (secret field)]", "Agree (checkbox): [Not ticked]",
                 "Photo (file, not sent because it is turned off): photo.png (1.2 KB)",
             ])
+        XCTAssertEqual(view.intro, "An agent wants to send this form in the profile “work”.")
+        XCTAssertEqual(view.fieldsTitle, "What the form sends")
         XCTAssertEqual(lines(view.hiddenFields), ["ticket (hidden): h1"])
         XCTAssertEqual(view.hiddenFieldsNote, "1 hidden field")
         XCTAssertEqual(
@@ -116,6 +118,110 @@ final class ApprovalViewTests: XCTestCase {
                 "The form holds a lot of text, so long texts are shortened here.",
             ])
         XCTAssertEqual(view.warnings, [])
+    }
+
+    func testAPressShowsWhatThePageCanSend() throws {
+        let view = try example("approval.request.submit-post")
+        XCTAssertEqual(view.title, "Send a text on example.com?")
+        XCTAssertEqual(
+            view.intro,
+            "An agent wants to press something in the profile “work”. The page can then send the texts below. "
+                + "There is no form, so nobody can tell in advance where they go.")
+        XCTAssertEqual(
+            lines(view.facts),
+            [
+                "Site: example.com", "Address: https://example.com/threads/7", "Presses (button): Post",
+                "Near: Reply to this thread",
+            ])
+        XCTAssertEqual(view.fieldsTitle, "What the page can send")
+        XCTAssertEqual(
+            lines(view.fields),
+            [
+                "Reply (editable, written by the agent): Hello",
+                "Draft (textarea, written by the agent, no longer on the page, this is what it held): First part",
+                "keys (textarea, written by the agent, the page took this text while it was typed): [Could not be shown]",
+                "Signature (editable, was already there, in a frame of example.com): Bye",
+            ])
+        XCTAssertEqual(view.hiddenFields, [])
+        XCTAssertNil(view.hiddenFieldsNote)
+        XCTAssertEqual(view.notes, [])
+        XCTAssertEqual(view.warnings, [])
+        XCTAssertEqual(view.allowLabel, "Allow")
+    }
+
+    /// A question about a press with these fields.
+    private func press(_ fields: String, more: String = "", url: String? = "https://example.com/") throws -> ApprovalView {
+        try view(
+            "submit",
+            #"{"target":"https://example.com/","method":null,"submitter":null,"post":true,"fields":\#(fields)\#(more)}"#,
+            url: url)
+    }
+
+    func testTheSmallPartsOfAPress() throws {
+        let view = try press(
+            "[]", more: #","pressed":{"role":"","label":""},"frame":"https://frame.example/a","moreFields":2,"cut":true"#)
+        XCTAssertEqual(
+            lines(view.facts).suffix(2), ["In the frame: https://frame.example/a", "Presses: [No label]"])
+        XCTAssertEqual(
+            view.notes,
+            [
+                "The page has 2 more fields that are not shown here.",
+                "The page holds a lot of text, so long texts are shortened here.",
+            ])
+        let bare = try press("7", url: nil)
+        XCTAssertEqual(bare.title, "Send a text?")
+        XCTAssertEqual(
+            lines(bare.facts),
+            ["Site: [Could not be shown]", "Address: [Could not be shown]", "Presses: [Could not be shown]"])
+        XCTAssertEqual(lines(bare.fields), ["Fields: [Could not be shown]"])
+    }
+
+    func testAFieldThatHoldsLessThanTheAgentTyped() throws {
+        let view = try press(
+            #"[{"name":"n","label":"","type":"text","value":"rest","length":4,"masked":false,"hidden":false,"byAgent":true,"taken":true}]"#)
+        XCTAssertEqual(lines(view.fields), ["n (text, written by the agent, holds less than the agent typed): rest"])
+    }
+
+    func testAFieldIsHiddenOnlyWithoutAMark() throws {
+        let field = { (name: String, mark: String) in
+            #"{"name":"\#(name)","label":"","type":"text","value":"v","length":1,"masked":false,"hidden":true\#(mark)}"#
+        }
+        let fields = [
+            field("a", #","byAgent":true"#), field("b", #","gone":true"#), field("c", #","taken":true"#),
+            field("d", #","frame":"data: (not a web address)""#), field("e", ""),
+        ].joined(separator: ",")
+        let shown = [
+            "a": "written by the agent", "b": "no longer on the page, this is what it held",
+            "c": "holds less than the agent typed", "d": "in a frame of data: (not a web address)",
+        ]
+        for (view, others, rest) in [
+            (try form("[\(fields)]"), "", "e (text): v"),
+            (try press("[\(fields)]"), "was already there, ", "e (text, was already there): v"),
+        ] {
+            XCTAssertEqual(
+                lines(view.fields),
+                ["a", "b", "c", "d"].map { "\($0) (text, \($0 == "a" ? "" : others)\(shown[$0] ?? "")): v" })
+            XCTAssertEqual(lines(view.hiddenFields), [rest])
+        }
+    }
+
+    func testAFormWithAMarkedFieldBesideIt() throws {
+        let view = try form(
+            #"[{"name":"title","label":"Title","type":"text","value":"Hi","length":2,"masked":false,"hidden":false},"#
+                + #"{"name":"t","label":"","type":"hidden","value":"h1","length":2,"masked":false,"hidden":true},"#
+                + #"{"name":"","label":"Reply","type":"editable","value":"Hello","length":5,"masked":false,"hidden":true,"#
+                + #""byAgent":true,"gone":true,"frame":"https://editor.example/a?b"}]"#)
+        XCTAssertEqual(view.title, "Send a form on example.com?")
+        XCTAssertEqual(view.fieldsTitle, "What the form sends")
+        XCTAssertEqual(
+            lines(view.fields),
+            [
+                "Title (text): Hi",
+                "Reply (editable, written by the agent, no longer on the page, this is what it held, "
+                    + "in a frame of editor.example): Hello",
+            ])
+        XCTAssertEqual(lines(view.hiddenFields), ["t (hidden): h1"])
+        XCTAssertEqual(lines(view.facts).last, "Button: [Sent with the Enter key]")
     }
 
     func testAnUploadToAFrameThatIsNotOnTheWebShowsWhatIsKnown() throws {
@@ -307,10 +413,22 @@ final class ApprovalViewTests: XCTestCase {
             "fields":[\(field(false)),\(field(true)),{"name":"\(bad)","label":"","type":"file","masked":false,\
             "hidden":false,"files":[{"name":"\(bad)","size":1}]}]}
             """
+        let marked = { (frame: String) in
+            """
+            {"name":"\(bad)","label":"\(bad)","type":"\(bad)","value":"\(bad)","length":7,"masked":false,\
+            "hidden":false,"frame":"\(frame)"}
+            """
+        }
+        let press = """
+            {"target":"\(bad)","method":null,"submitter":null,"post":true,"frame":"\(bad)","near":"\(bad)",\
+            "pressed":{"role":"\(bad)","label":"\(bad)"},"fields":[\(marked(bad)),\(marked("https://\(bad)/"))]}
+            """
         let raw = "x\n\t\u{202E}\u{2028}\u{200B}y"
         let views = [
             try view("submit", submit, url: "https://\(raw)/", profile: raw),
             try view("submit", submit, url: raw, profile: raw),
+            try view("submit", press, url: "https://\(raw)/", profile: raw),
+            try view("submit", press, url: raw, profile: raw),
             try view(
                 "upload", #"{"path":"\#(bad)","size":1,"target":"https://\#(bad)/","page":"https://\#(bad)/a"}"#,
                 profile: raw),

@@ -1,6 +1,6 @@
 import type { Frame, Page } from 'patchright'
 import { askPage } from './ask-page.ts'
-import { isServiceFrame, serviceAround } from './challenge.ts'
+import { isOfService } from './challenge.ts'
 import { cut } from './cut.ts'
 import { settled } from './frame-moves.ts'
 import { FrameWaits } from './frame-waits.ts'
@@ -47,7 +47,7 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     // Before the snapshot: if another page comes in between, the refs belong to none.
     const documentId = await step(() => documentOf(page))
     // The browser library asks every frame by itself for the snapshot.
-    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame, isServiceFrame)))))
+    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame, isOfService)))))
     const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
     // Longer than what is shown, so that a secret at the end is there as a whole.
     const spare = secretTexts([...before.values()].flat()).reduce((most, { length }) => Math.max(most, length), 0)
@@ -65,7 +65,7 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     const isSeen = seenIn(before, after, moved)
     if (!isSeen(page.mainFrame())) throw new Error('the page did not say which fields it has')
     const refs = await step(() => refsOf(page.frames().filter((frame) => frame !== page.mainFrame() && isSeen(frame)), waits))
-    const closed = await step(() => refsOf(page.frames().filter(serviceAround), waits))
+    const closed = await step(() => refsOf(page.frames().filter((frame) => isOfService(frame)), waits))
     const detailed = [{ ref: null, details: details.get(page.mainFrame()) ?? [] }, ...[...refs].map(([frame, ref]) => ({ ref, details: details.get(frame) ?? [] }))]
     // The fields of a frame that is left out are not in the snapshot. Their values can be elsewhere.
     const known = (found: Map<Frame, Field[]>): Field[] =>
@@ -126,7 +126,7 @@ export function documentOf(page: Page): Promise<number | null> {
  * secrets only one of them has. What is in the check of a service is for the user alone.
  */
 function seenIn(before: Map<Frame, Field[]>, after: Map<Frame, Field[]>, moved: Set<Frame>): (frame: Frame) => boolean {
-  return (frame) => !serviceAround(frame) && (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
+  return (frame) => !isOfService(frame) && (moved.has(frame) ? before.has(frame) && after.has(frame) : before.has(frame) || after.has(frame))
 }
 
 /** Makes every frame remember which of its elements are password fields now. */

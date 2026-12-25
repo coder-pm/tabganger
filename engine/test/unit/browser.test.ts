@@ -112,6 +112,33 @@ test('two browsers with a similar folder give no process id', () => {
   assert.equal(parseBrowserPid([line(13, 9, '/tmp/Zo??'), line(14, 13, '/tmp/copy')].join('\n'), folder), null)
 })
 
+test('a process that only has the flag in its arguments is not the browser', () => {
+  const folder = '/tmp/data folder/profiles/p_aaaaaaaaaaaa'
+  const program = '/tmp/browsers (1)/Chrome for Testing'
+  const line = (pid: number, command: string) => `  ${pid} 1 ${command} --user-data-dir=${folder} x`
+  const [search, browser, older] = [line(5, 'grep'), line(13, program), line(14, `${program} 2`)]
+  assert.equal(parseBrowserPid([search, browser].join('\n'), folder, program), 13)
+  assert.equal(parseBrowserPid([browser, search].join('\n'), folder, program), 13)
+  assert.equal(parseBrowserPid(search, folder, program), null)
+  assert.equal(parseBrowserPid(line(5, `grep ${program}`), folder, program), null)
+  assert.equal(parseBrowserPid([search, line(13, `/bin/sh ${program}`)].join('\n'), folder, program), 13)
+  // The name of the file goes on, or a sign of a pattern stands for another one.
+  assert.equal(parseBrowserPid(line(5, `${program}2`), folder, program), null)
+  assert.equal(parseBrowserPid(line(5, '/x/chromeA64'), folder, '/x/chrome.64'), null)
+  // Which one it is can't be told.
+  assert.equal(parseBrowserPid([search, browser].join('\n'), folder), null)
+  assert.equal(parseBrowserPid([browser, older].join('\n'), folder, program), null)
+})
+
+test('the file of the browser is known when ps does not print its path as it is', () => {
+  const file = '/tmp/Zo\u00eb/browsers/chrome'
+  for (const printed of ['/tmp/Zo\u00eb', '/tmp/Zo\\303\\253', '/tmp/Zo??']) {
+    const line = (pid: number, program: string) => `  ${pid} 1 ${program} --user-data-dir=${printed}/profiles/p_aaaaaaaaaaaa x`
+    const ps = [line(5, 'grep'), line(6, `${printed}/other/browsers/chrome`), line(13, `${printed}/browsers/chrome`)]
+    assert.equal(parseBrowserPid(ps.join('\n'), '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa', file), 13)
+  }
+})
+
 test('a browser process that is not found is logged', (t) => {
   let log = ''
   t.mock.method(process.stderr, 'write', (text: string) => {

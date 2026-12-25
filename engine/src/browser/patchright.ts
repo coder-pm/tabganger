@@ -28,7 +28,14 @@ const MAX_EXTENSION = 32
 const PS_ARGUMENTS = ['-axww', '-o', 'pid=,ppid=,args=']
 const PS_OPTIONS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 5_000 } as const
 
-let loaded: { browsersDir: string; chromium: Promise<BrowserType> } | null = null
+interface Library {
+  browsersDir: string
+  chromium: Promise<BrowserType>
+  /** The file of the browser, once the library has said it. */
+  executable: string | null
+}
+
+let loaded: Library | null = null
 
 /** Patchright reads the browsers folder from the environment once, so it is set before the import. */
 function loadChromium(browsersDir: string): Promise<BrowserType> {
@@ -37,8 +44,16 @@ function loadChromium(browsersDir: string): Promise<BrowserType> {
     return loaded.chromium
   }
   process.env.PLAYWRIGHT_BROWSERS_PATH = browsersDir
-  loaded = { browsersDir, chromium: import('patchright').then((module) => module.chromium) }
-  return loaded.chromium
+  const library: Library = {
+    browsersDir,
+    chromium: import('patchright').then(({ chromium }) => {
+      library.executable = chromium.executablePath()
+      return chromium
+    }),
+    executable: null,
+  }
+  loaded = library
+  return library.chromium
 }
 
 type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>
@@ -523,31 +538,41 @@ function findBrowserPidNow(userDataDir: string): number | null {
 }
 
 function foundPid(psOutput: string, userDataDir: string): number | null {
-  const pid = parseBrowserPid(psOutput, userDataDir)
+  const pid = parseBrowserPid(psOutput, userDataDir, loaded?.executable)
   if (pid === null) log.warn('the browser process was not found', { profileId: basename(userDataDir) })
   return pid
 }
 
-export function parseBrowserPid(psOutput: string, userDataDir: string): number | null {
+/** `executable` is the browser file that the engine starts, if it is known. */
+export function parseBrowserPid(psOutput: string, userDataDir: string, executable?: string | null): number | null {
   const flag = '--user-data-dir='
+  // Another process can have the flag of the browser in its arguments, such as a search for the browser.
+  const isBrowser = executable ? runs(executable) : /^/
   // Helper processes of the browser carry the same folder and a --type.
   const candidates = psOutput
     .split('\n')
     .map((line) => `${line} `)
-    .filter((line) => line.includes(flag) && !line.includes(' --type='))
+    .filter((line) => line.includes(flag) && !line.includes(' --type=') && isBrowser.test(commandOf(line)))
   // A child that the browser has just forked shows the browser's command line until it starts its
   // helper. Killing that child would not end the browser.
   const commands = new Map(candidates.map((line) => [Number.parseInt(line, 10), commandOf(line)]))
   const browsers = candidates.filter((line) => commands.get(parentOf(line)) !== commandOf(line))
-  const exact = browsers.find((line) => line.includes(`${flag}${userDataDir} `))
-  if (exact !== undefined) return Number.parseInt(exact, 10)
+  // With two matches a guess could end the wrong process.
+  const only = (lines: string[]): number | null => (lines.length === 1 ? Number.parseInt(lines[0] ?? '', 10) : null)
+  const exact = browsers.filter((line) => line.includes(`${flag}${userDataDir} `))
+  if (exact.length > 0) return only(exact)
   // Without a UTF-8 locale ps does not print an ë in the path as it is. The last folder is the
-  // profile id and always ASCII. Two matches can only be a copied data folder, and a guess could
-  // end the wrong browser.
-  const similar = browsers.filter((line) =>
-    line.slice(line.indexOf(flag)).includes(`${sep}${basename(userDataDir)} `),
-  )
-  return similar.length === 1 ? Number.parseInt(similar[0] ?? '', 10) : null
+  // profile id and always ASCII. Two matches can only be a copied data folder.
+  return only(browsers.filter((line) => line.slice(line.indexOf(flag)).includes(`${sep}${basename(userDataDir)} `)))
+}
+
+/**
+ * Matches a command that runs this file, also when ps does not print all letters of the path as they are. The
+ * system puts the shell before a file that is a script.
+ */
+function runs(file: string): RegExp {
+  const parts = file.split(/[^\x20-\x7e]+/).map((part) => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'))
+  return new RegExp(`^(/\\S+ )?${parts.join('[^/]+')} `)
 }
 
 /** The second column of a line of ps. NaN when it is not a number. */

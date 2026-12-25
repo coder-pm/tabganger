@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, ElementHandle, Frame, Page } from 'patchright'
-import { isServiceFrame } from '../../src/challenge.ts'
+import { isOfService, isServiceFrame } from '../../src/challenge.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -92,16 +93,21 @@ test('a frame of another site that goes away does not take the focus of the othe
   assert.equal(await textIn(page.frames()[1]), 'one two')
 })
 
-test('the frame of a challenge service gets no focus emulation, keeps no session and says what the screen says', async (t) => {
-  const acting = await startActing(t, TIMES)
-  await playServices(acting, '<input id="box">')
+interface FrameSession {
+  frame: Frame
+  sent: string[]
+  isBack: boolean
+}
+
+/** Every session that the engine opens for a frame from now on. */
+function watchSessions(t: TestContext, acting: Acting): FrameSession[] {
   const context = acting.engine.context(acting.profileId)
-  const sessions: Array<{ sent: string[]; isBack: boolean }> = []
+  const sessions: FrameSession[] = []
   const open = context.newCDPSession.bind(context)
   t.mock.method(context, 'newCDPSession', async (target: Page | Frame) => {
     const session = await open(target)
-    if (!('parentFrame' in target) || !isServiceFrame(target)) return session
-    const seen = { sent: [] as string[], isBack: false }
+    if (!('parentFrame' in target)) return session
+    const seen: FrameSession = { frame: target, sent: [], isBack: false }
     sessions.push(seen)
     const [send, detach] = [session.send.bind(session) as (...args: unknown[]) => Promise<unknown>, session.detach.bind(session)]
     t.mock.method(session, 'send', ((...args: unknown[]) => {
@@ -114,6 +120,18 @@ test('the frame of a challenge service gets no focus emulation, keeps no session
     })
     return session
   })
+  return sessions
+}
+
+const EMULATION = 'Emulation.setFocusEmulationEnabled'
+/** Where the frames are that got the focus emulation, each with whether its session was given back. */
+const emulated = (sessions: FrameSession[]): Array<[string, boolean]> =>
+  sessions.filter(({ sent }) => sent.includes(EMULATION)).map(({ frame, isBack }) => [frame.url(), isBack])
+
+test('the frame of a challenge service gets no focus emulation, keeps no session and says what the screen says', async (t) => {
+  const acting = await startActing(t, TIMES)
+  await playServices(acting, '<input id="box">')
+  const sessions = watchSessions(t, acting)
   const page = await acting.open(given(`<input id="input"><iframe title="Check" src="${SERVICES.hCaptcha}" width="304" height="78"></iframe>`))
   const frame = await waitFor('the frame of the service', () => page.frames().find(isServiceFrame))
   await workElsewhere(t, acting)
@@ -126,5 +144,114 @@ test('the frame of a challenge service gets no focus emulation, keeps no session
   assert.ok(sessions.length > 0)
   // Nobody waits for that.
   await waitFor('the end of the sessions', () => sessions.every(({ isBack }) => isBack))
-  assert.ok(!sessions.some(({ sent }) => sent.includes('Emulation.setFocusEmulationEnabled')), JSON.stringify(sessions))
+  assert.deepEqual(emulated(sessions), [])
+})
+
+/** A page that writes down what it is told about the focus, from its first script on. */
+const LOG = `<script>
+  const focus = []
+  const note = () => {
+    if (document.hasFocus() !== focus.at(-1)) focus.push(document.hasFocus())
+    document.documentElement.dataset.focus = JSON.stringify(focus)
+  }
+  note()
+  setInterval(note, 5)
+</script>`
+/** The host of reCAPTCHA has other pages too. */
+const NEIGHBOUR = new URL('/other', SERVICES.reCAPTCHA).href
+const INNER = 'https://inner.example/puzzle'
+const framed = (id: string, src: string): string => `<iframe id="${id}" src="${src}" width="304" height="78"></iframe>`
+const at = (page: Page, url: string): Promise<Frame> => waitFor(`the frame at ${url}`, () => page.frames().find((frame) => frame.url() === url))
+const focusLog = async (frame: Frame): Promise<boolean[]> => {
+  await sleep(200)
+  return frame.evaluate<boolean[]>('JSON.parse(document.documentElement.dataset.focus)')
+}
+
+/** An agent whose pages hold frames of services, which write down their focus. */
+async function startServices(t: TestContext, body = `<input id="box">${LOG}`): Promise<{ acting: Acting; sessions: FrameSession[] }> {
+  const acting = await startActing(t, TIMES)
+  await playServices(acting, body)
+  await acting.engine.context(acting.profileId).route(`${INNER}**`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><input id="box"><textarea>A text</textarea>${LOG}` }))
+  return { acting, sessions: watchSessions(t, acting) }
+}
+
+test('the frame of a service says what the screen says beside another frame of its site', async (t) => {
+  const { acting, sessions } = await startServices(t)
+  const page = await acting.open(given(framed('map', NEIGHBOUR) + framed('check', SERVICES.reCAPTCHA)))
+  await workElsewhere(t, acting)
+  const service = await at(page, SERVICES.reCAPTCHA)
+  await service.focus('#box')
+  await acting.content()
+  assert.deepEqual(await focusLog(service), [false])
+  assert.deepEqual(emulated(sessions), [])
+  // Once the service is gone the other frame is one like any other.
+  await page.evaluate(`document.getElementById('check').remove()`)
+  await waitFor('the end of the frame', () => page.frames().length === 2)
+  await acting.content()
+  assert.deepEqual(emulated(sessions), [[NEIGHBOUR, false]])
+})
+
+test('a service that comes later starts without the focus emulation of a frame of its site', async (t) => {
+  const { acting, sessions } = await startServices(t)
+  const page = await acting.open(given(framed('map', NEIGHBOUR)))
+  await workElsewhere(t, acting)
+  const neighbour = await at(page, NEIGHBOUR)
+  await neighbour.focus('#box')
+  await acting.content()
+  assert.deepEqual(await focusLog(neighbour), [false, true])
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(framed('check', 'about:blank'))}); document.getElementById('check').focus()`)
+  await page.evaluate(`document.getElementById('check').src = ${JSON.stringify(SERVICES.reCAPTCHA)}`)
+  assert.deepEqual(await focusLog(await at(page, SERVICES.reCAPTCHA)), [false])
+  await acting.content()
+  assert.deepEqual(await focusLog(await at(page, SERVICES.reCAPTCHA)), [false])
+  assert.deepEqual(emulated(sessions), [[NEIGHBOUR, true]])
+})
+
+test('a frame inside of the frame of a service belongs to it', async (t) => {
+  const { acting, sessions } = await startServices(t, `<textarea>A text</textarea>${framed('inner', INNER)}`)
+  const page = await acting.open(given(`<input id="text"><button id="go" type="button">Go</button>${framed('check', SERVICES.hCaptcha)}`))
+  await workElsewhere(t, acting)
+  const inner = await at(page, INNER)
+  await inner.focus('#box')
+  await acting.content()
+  assert.deepEqual(await focusLog(inner), [false])
+  // A text in the check is no text that the page can send.
+  await acting.act([{ type: 'click', selector: '#go' }])
+  assert.deepEqual(acting.questions, [])
+  // It is not in the question about another text either and does not make the answer stale.
+  const posting = acting.act([type('#text', 'Hello'), { type: 'click', selector: '#go' }])
+  const question = await acting.question()
+  assert.deepEqual((question.summary as { fields: Array<{ value?: string }> }).fields.map(({ value }) => value), ['Hello'])
+  await acting.answer(question, true)
+  await posting
+  assert.deepEqual(emulated(sessions), [])
+})
+
+test('the look for a challenge gives a frame of a service no focus emulation', async (t) => {
+  // The box of Cloudflare is judged by the frame that it is in, which belongs to a service here.
+  const { acting, sessions } = await startServices(t, framed('box', SERVICES.Cloudflare))
+  await acting.open(given(`<input>${framed('check', SERVICES.hCaptcha)}`))
+  await waitFor('the look into the frame of the service', () => sessions.some(({ frame }) => frame.url() === SERVICES.hCaptcha))
+  await acting.content()
+  assert.deepEqual(emulated(sessions), [])
+})
+
+test('the read of the content gives a frame of a service that has just come no focus emulation', async (t) => {
+  const { acting, sessions } = await startServices(t)
+  const page = await acting.open(given('<input>'))
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
+  t.mock.method(main, 'evaluate', (async (...args: unknown[]) => {
+    const isLast = Array.isArray(args[1]) && args[1][1] === 'documentId'
+    const answer = await evaluate(...args)
+    // After this the engine has asked the frames for their fields and has not taken its snapshot.
+    if (isLast && page.frames().length === 1) {
+      await evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(framed('check', SERVICES.hCaptcha))})`)
+      await at(page, SERVICES.hCaptcha)
+    }
+    return answer
+  }) as Frame['evaluate'])
+  await acting.content()
+  assert.ok(sessions.some(({ frame }) => isOfService(frame)))
+  assert.deepEqual(emulated(sessions), [])
 })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loggedAddress, parseWebUrl, sentToSignIn, shownAddress } from '../../src/urls.ts'
+import { loggedAddress, parseWebUrl, sentToSignIn, shownAddress, siteOf } from '../../src/urls.ts'
 
 test('web addresses pass in the form the browser gets', () => {
   assert.equal(parseWebUrl('https://example.com'), 'https://example.com/')
@@ -113,4 +113,11 @@ for (const [address, logged] of [
 test('a long address is cut in the activity log', () => {
   assert.equal(loggedAddress(`https://example.com/${'x'.repeat(4_980)}`)?.length, 2_000)
   assert.equal(loggedAddress(`https://example.com/?q=${'x'.repeat(4_980)}&r=1`), 'https://example.com/?q=…&r=…')
+})
+
+test('addresses of one site have the same last two labels in their host', () => {
+  assert.equal(siteOf('https://a.b.example.com:8443/x?y'), 'example.com')
+  assert.equal(siteOf('http://example.com/'), 'example.com')
+  assert.equal(siteOf('http://localhost/'), 'localhost')
+  for (const address of ['', 'about:blank', 'about:srcdoc', 'data:text/html,x']) assert.equal(siteOf(address), null, address)
 })

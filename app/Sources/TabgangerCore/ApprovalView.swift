@@ -18,7 +18,7 @@ public struct ApprovalView: Equatable, Sendable {
     public struct Row: Equatable, Identifiable, Sendable {
         public let id: Int
         public let label: String
-        /// The type of a field.
+        /// The type of a field and what the app knows about it.
         public var detail: String?
         public let value: Value
     }
@@ -28,7 +28,9 @@ public struct ApprovalView: Equatable, Sendable {
     public private(set) var warnings: [String] = []
     /// What the app says about the question.
     public private(set) var facts: [Row] = []
-    /// The fields of the form that the page shows.
+    /// The heading above the fields.
+    public private(set) var fieldsTitle = "What the form sends"
+    /// The fields that the page shows and those that the user has to know about.
     public private(set) var fields: [Row] = []
     /// The fields of the form that the page hides, for example `3 hidden fields`.
     public private(set) var hiddenFields: [Row] = []
@@ -71,6 +73,18 @@ public struct ApprovalView: Equatable, Sendable {
                 other: Self.pageText(summary["target"]))
             if let page = summary["page"] { addFact("Page", Self.pageText(page)) }
 
+        case .submit where Self.isPress(summary):
+            title = shownHost(request.url).map { "Send a text on \($0)?" } ?? "Send a text?"
+            intro = "An agent wants to press something in the profile “\(profile)”. The page can then send the texts below. There is no form, so nobody can tell in advance where they go."
+            fieldsTitle = "What the page can send"
+            addFact("Site", webHost(request.url).map { Self.shortened($0) } ?? Self.missing)
+            addFact("Address", Self.pageText(request.url.map { .string($0) }))
+            if let frame = summary["frame"] { addFact("In the frame", Self.pageText(frame)) }
+            addPressed(summary["pressed"])
+            if let near = summary["near"] { addFact("Near", Self.pageText(near)) }
+            addFields(summary["fields"], isPress: true)
+            addNotes(of: "page", moreFields: summary["moreFields"], cut: summary["cut"])
+
         case .submit:
             let site = webHost(request.url)
             title = shownHost(request.url).map { "Send a form on \($0)?" } ?? "Send a form?"
@@ -83,8 +97,8 @@ public struct ApprovalView: Equatable, Sendable {
             case let method: addFact("Method", Self.pageText(method))
             }
             addSubmitter(summary["submitter"])
-            addFields(summary["fields"])
-            addNotes(moreFields: summary["moreFields"], cut: summary["cut"])
+            addFields(summary["fields"], isPress: false)
+            addNotes(of: "form", moreFields: summary["moreFields"], cut: summary["cut"])
 
         case .unknown(let kind):
             title = "\(AppInfo.name) is too old for this question"
@@ -105,6 +119,9 @@ public struct ApprovalView: Equatable, Sendable {
         let whole = Int(seconds.rounded(.up))
         return "\(whole / 60):" + (whole % 60 < 10 ? "0" : "") + "\(whole % 60)"
     }
+
+    /// Whether the question is about a press and not about a form that is about to go out.
+    static func isPress(_ summary: [String: JSONValue]) -> Bool { summary["post"] == .bool(true) }
 
     // The parts of the window
 
@@ -144,7 +161,15 @@ public struct ApprovalView: Equatable, Sendable {
         }
     }
 
-    private mutating func addFields(_ list: JSONValue?) {
+    private mutating func addPressed(_ pressed: JSONValue?) {
+        guard case .object(let control) = pressed else { return addFact("Presses", Self.missing) }
+        let role = control["role"]?.string ?? ""
+        addFact(
+            "Presses", Self.pageText(control["label"], empty: "No label"),
+            detail: role.isEmpty ? nil : Self.shortened(role).text)
+    }
+
+    private mutating func addFields(_ list: JSONValue?, isPress: Bool) {
         guard case .array(let items) = list else {
             fields = [Row(id: 0, label: "Fields", value: Self.missing)]
             return
@@ -154,15 +179,34 @@ public struct ApprovalView: Equatable, Sendable {
                 fields.append(Row(id: index, label: "Field \(index + 1)", value: Self.missing))
                 continue
             }
-            let row = Self.fieldRow(field, index)
-            if field["hidden"] == .bool(true) { hiddenFields.append(row) } else { fields.append(row) }
+            let marks = Self.marks(field)
+            let row = Self.fieldRow(
+                field, index, marks: isPress && field["byAgent"] != .bool(true) ? ["was already there"] + marks : marks)
+            if field["hidden"] == .bool(true), marks.isEmpty { hiddenFields.append(row) } else { fields.append(row) }
         }
         if !hiddenFields.isEmpty {
             hiddenFieldsNote = hiddenFields.count == 1 ? "1 hidden field" : "\(hiddenFields.count) hidden fields"
         }
     }
 
-    private static func fieldRow(_ field: [String: JSONValue], _ index: Int) -> Row {
+    /// What the engine knows about a field besides its value.
+    private static func marks(_ field: [String: JSONValue]) -> [String] {
+        var marks: [String] = []
+        if field["byAgent"] == .bool(true) { marks.append("written by the agent") }
+        if field["gone"] == .bool(true) { marks.append("no longer on the page, this is what it held") }
+        if field["taken"] == .bool(true) {
+            // With a value the page took a part of the text, or the field takes only a few characters.
+            marks.append(
+                field["value"] == nil
+                    ? "the page took this text while it was typed" : "holds less than the agent typed")
+        }
+        if let frame = field["frame"] {
+            marks.append("in a frame of \(shownHost(frame.string) ?? pageText(frame).text)")
+        }
+        return marks
+    }
+
+    private static func fieldRow(_ field: [String: JSONValue], _ index: Int, marks: [String]) -> Row {
         let name = [field["label"]?.string, field["name"]?.string].compactMap { $0 }.first { !$0.isEmpty }
         let type = field["type"]?.string
         var detail = type.map { shortened($0).text } ?? "type unknown"
@@ -188,6 +232,7 @@ public struct ApprovalView: Equatable, Sendable {
                 detail += checked == .bool(true) ? ", ticked" : ", ticked or not could not be shown"
             }
         }
+        detail = ([detail] + marks).joined(separator: ", ")
         return Row(
             id: index, label: name.map { shortened($0).text } ?? "Field \(index + 1) (no name)",
             detail: detail, value: value)
@@ -210,16 +255,16 @@ public struct ApprovalView: Equatable, Sendable {
         return shortened(items.map { $0.string ?? notShown }, length: length)
     }
 
-    private mutating func addNotes(moreFields: JSONValue?, cut: JSONValue?) {
+    private mutating func addNotes(of place: String, moreFields: JSONValue?, cut: JSONValue?) {
         if let moreFields {
             switch moreFields.count {
-            case 1: notes.append("The form has 1 more field that is not shown here.")
-            case .some(let count): notes.append("The form has \(count) more fields that are not shown here.")
-            case nil: notes.append("The form has more fields that are not shown here. Their number is not known.")
+            case 1: notes.append("The \(place) has 1 more field that is not shown here.")
+            case .some(let count): notes.append("The \(place) has \(count) more fields that are not shown here.")
+            case nil: notes.append("The \(place) has more fields that are not shown here. Their number is not known.")
             }
         }
         if let cut, cut != .bool(false) {
-            notes.append("The form holds a lot of text, so long texts are shortened here.")
+            notes.append("The \(place) holds a lot of text, so long texts are shortened here.")
         }
     }
 

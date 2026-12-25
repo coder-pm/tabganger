@@ -12,6 +12,7 @@ public struct Notice: Equatable, Sendable {
         id = Self.id(approval: request.requestId)
         let site = shownHost(request.url) ?? "a site"
         switch request.kind {
+        case .submit where ApprovalView.isPress(request.summary): title = "An agent wants to send a text on \(site)"
         case .submit: title = "An agent wants to send a form on \(site)"
         case .upload: title = "An agent wants to upload a file on \(site)"
         case .deleteProfile: title = "An agent wants to delete a profile"

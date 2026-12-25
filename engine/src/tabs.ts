@@ -10,7 +10,7 @@ import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
-import { takesWholePage } from './challenge.ts'
+import { isOfService, takesWholePage } from './challenge.ts'
 import type { GivenRefs, LinkForm, PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
@@ -720,7 +720,7 @@ export class Tabs {
       presses: new Presses(this.#limits.denialMs),
     }
     this.#tabs.set(tab.id, tab)
-    watchMoves(page)
+    watchMoves(page, isOfService)
     page.once('close', () => this.#forget(tab))
     page.once('crash', () => {
       log.warn('a tab crashed and is closed', { profileId })
