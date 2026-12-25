@@ -274,11 +274,13 @@ export class Hand {
 
   /**
    * Types into whatever has the focus in the page of the element. That can be another field by then, as
-   * with a code that has a field for each digit. A line break is a new line and never sends a form.
+   * with a code that has a field for each digit. A line break is a new line and never sends a form. With
+   * `insertsBreaks` it goes in as text, so that the page gets no key for it. `afterBreak` gets what was typed.
    */
-  async typeText(element: ElementHandle, text: string, pauses: number[]): Promise<void> {
+  async typeText(element: ElementHandle, text: string, pauses: number[], insertsBreaks: boolean, afterBreak: (typed: string) => Promise<void>): Promise<void> {
     let due = performance.now()
-    for (const [n, character] of [...text].entries()) {
+    const characters = [...text]
+    for (const [n, character] of characters.entries()) {
       await this.#pause(due - performance.now())
       if (await this.#passChallenge('now and then')) {
         await this.stay(element)
@@ -289,9 +291,18 @@ export class Hand {
       const pause = pauses[n] ?? 0
       const started = performance.now()
       const key = character === '\n' ? 'Shift+Enter' : character === ' ' ? 'Space' : character
-      await this.pressKeyIn(element, key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
+      if (character === '\n' && insertsBreaks) await this.#insertBreak(element)
+      else await this.pressKeyIn(element, key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
+      if (character === '\n') await afterBreak(characters.slice(0, n + 1).join(''))
       due = (pause < EXACT_PAUSE_MS ? due : started) + pause
     }
+  }
+
+  async #insertBreak(element: ElementHandle): Promise<void> {
+    await this.stay(element)
+    // Fails when it would go into the check of a service, as for a key.
+    if (this.#page.frames().some(isServiceFrame)) await this.#submits.focused('Shift+Enter')
+    await this.#step(() => this.#submits.input(() => this.#page.keyboard.insertText('\n')))
   }
 
   /** Gives the element the focus if a click has not done that. */

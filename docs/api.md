@@ -340,7 +340,9 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 `type` replaces what is in the field. With `"clear": false` it adds the text at the end.
 
-`type` never presses Enter, so it does not send a form that way. A line break in the text is typed as Shift+Enter in a `textarea` or an editable element. In a field with one line it gets 400 `bad_request`. To press Enter, use `press`.
+`type` never presses Enter, so it does not send a form that way. In a `textarea` a line break goes in as text and the page gets no key event for it. In an editable element it is typed as Shift+Enter. In a field with one line it gets 400 `bad_request`. To press Enter, use `press`.
+
+After each line break the engine reads the field. Some pages send a text at every Enter, also with Shift. If the text before the break is not in the field any more, the engine stops typing and the call gets 409 `page_changed` with a message that says so. The tab stays open. The page may have sent that text, so read the content before you do anything else. Only letters and digits are compared. A page that changes a word by itself while it is typed can stop the typing too.
 
 `type` does not work for dates, times, colours and sliders. Click them and use `press`.
 
@@ -501,7 +503,7 @@ The user is asked before:
 - a click, Enter or Space on something else while a text is on the page that a script could send, see [A press that sends no form](#a-press-that-sends-no-form)
 - other submits that a script of the page starts while a call runs or in the half second after its last input, for example when a `select` changes. The engine stops the form and asks. If the user allows it, the form goes out. This also covers tabs that the call has opened. [What is not caught](#what-is-not-caught) has the exceptions.
 
-A form that only closes a dialog of the page sends nothing and needs no answer. With the setting off, forms are sent without a question. Uploads always ask.
+A form that only closes a dialog of the page sends nothing. It needs no answer as long as no text that counts is on the page, see [A press that sends no form](#a-press-that-sends-no-form). With the setting off, forms are sent without a question. Uploads always ask.
 
 The question shows the address of the page, the address the form goes to, the method, the button and every field with its label and its value, also hidden fields and boxes that are not checked. Of a password and the other [secret fields](#values-that-are-left-out) it shows only that they are there and how long they are. Here a hidden field with such a name counts as well. So does a field that holds the same value as a secret one. The value of a secret field is taken out of all other texts of the question. In the address the form goes to, the host stays.
 
@@ -512,7 +514,7 @@ Of a file it shows the name and the size. It shows up to 500 fields and says how
 - If the secret fields of the form have more than 500 different values, all fields are shown as masked and the names and labels are left out. Of the address the form goes to only the start up to the host stays.
 - The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown. The value of a secret field is taken out of every address.
 
-If other fields of the page hold a [text that counts](#a-press-that-sends-no-form), such as an editor beside the form, they are in the question too.
+If other fields of the page hold a [text that counts](#a-press-that-sends-no-form), such as an editor beside the form, they are in the question too. This also goes for a form that a script sends.
 
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
 
@@ -522,7 +524,7 @@ The call waits for the answer. That time does not count towards `timeoutMs`. Wit
 
 - If the user says no, the call gets 403 `approval_denied`.
 - If there is no answer in 120 seconds or in the time that `approvalTimeoutMs` leaves, the call gets 408 `approval_timeout`.
-- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. Only letters and digits are compared then. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
+- If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. The text of a secret field is not allowed there. Only letters and digits are compared then, with their accents and vowel signs. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
 In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) comes after the user allowed the form, the user gets the page and can send the form by hand. The engine does not see that. If the page or the form is another one after the challenge, the call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent. Read the content first.
@@ -544,19 +546,21 @@ Many sites send a post, a comment or a message with a script and without a form.
 These fields count, in all frames of the tab and in open shadow roots:
 
 - a `textarea` or an editable element that can be seen and is not empty, whoever wrote the text. An editable element with only a picture in it is not empty.
-- a field that the engine typed into, also an `input` with one line, as long as it is not empty. If the page takes the field away, it still counts with the text that it held. If the page takes the text while the engine types, the field counts too.
+- a field that the engine typed into, also an `input` with one line, as long as it is not empty. If the page takes the field away, it still counts with the text that it held. If the page removes the frame that the field is in, it counts without its text. If the page takes the text or a part of it while the engine types or presses a key, the field counts too, also when it is empty.
 - a search field counts only for Enter in it and for the buttons in the same form or in the same part with the role `search`.
 
-A field that the engine typed into stops counting when it is empty or when its page is gone. It also stops after a press that the user allowed, once the path or the query of the address changed or once the page removed the field and made a request that counts as sent. Such a request is not GET, is no beacon (`navigator.sendBeacon` or the `ping` attribute of a link) and goes to the host of the page or to a host below it. A `www.` at the start of the page's host plays no part.
+A field that the engine typed into stops counting when it is empty or when its page is gone. One whose text the page took counts until the user allows a press or the field holds a text again. If the page took only a part, it counts until the user allows a press or the engine types a new text into it. A field in a frame that the page removed counts until the user allows a press or another page is in the tab. A field also stops counting after a press that the user allowed, once the path or the query of the address changed or once the page removed the field and made a request that counts as sent. Such a request is not GET, is no beacon (`navigator.sendBeacon` or the `ping` attribute of a link) and goes to the host of the page or to a host below it. A `www.` at the start of the page's host plays no part.
 
 While a field counts, the user is asked before every click and before Enter or Space on something that is not a field. These never ask:
 
-- a field, a check box, a radio button, a `select` and a label of one of them
+- a field, a check box, a radio button, a `select` and a label of a check box, a radio button or a `select`. A label of a text field asks.
 - an element with one of the roles `option`, `menuitemcheckbox`, `menuitemradio`, `checkbox`, `radio`, `switch`, `gridcell`, `treeitem`, `tab`, `combobox`, `listbox`, `textbox`, `searchbox`, `slider` and `spinbutton`
 - a `summary`
-- everything in a `toolbar`, a `menubar` or a `tablist` that comes before a field that counts. In one that comes after all of them only a control with `aria-pressed`, `aria-haspopup` or `aria-expanded` does not ask.
+- everything in a `toolbar`, a `menubar` or a `tablist` that comes before all fields that count. In one that has such a field before it or in it only a control with `aria-pressed`, `aria-haspopup` or `aria-expanded` does not ask. A field that is gone and one on the page around the frame of the bar are treated as a field before it.
 - a control with `aria-haspopup`, `aria-expanded` or `popovertarget`
 - a link to another path or query on the web, unless it has the role `button`
+
+A part of such an element that is no control itself, for example a plain text in a `treeitem`, does not ask either. It asks when a field that counts is in the same element.
 
 So a button such as "Cancel", "Close" or "Bold" asks as well when the page does not say what it is.
 
@@ -564,9 +568,11 @@ The question has the kind `submit` and `post` is `true` in its summary. Besides 
 
 - `pressed`: the role and the name of what is pressed. Without a name it is a hint such as a test id. The role is empty when the element has none.
 - `near`: the name of the dialog around it, else the nearest heading before the first field that counts
-- `target`: the address of the page. If the pressed control or a field that counts belongs to a form, it is the address of the form. The question then also has the `method` and the hidden fields of the form. When a script then sends that form with the same data, there is no second question.
+- `target`: the address of the page. For a press in a frame it is the address of that frame. If the pressed control or a field that counts belongs to a form, it is the address of the form. The question then also has the `method` and the hidden fields of the form. When a script then sends that form with the same data, there is no second question. If the script sends it with a button that has a name and is not the pressed one, the engine holds the form and asks again with that button.
 
-The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text and `frame` when it is in another frame. The values of the secret fields of all frames are taken out of every question.
+The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text while the engine typed and `frame` when it is in another frame. A field with `taken` and a `value` still holds that value and the page took the rest. A field that takes only a few characters can have `taken` as well. A field that went away with its frame has no `value`. The values of the secret fields of all frames are taken out of every question.
+
+When the page sends a text without a form, the result of the press has no `submitted`. If the call fails at a later action, the text can be out already, so read the page before you repeat the call.
 
 After the user says no, the same press with the same fields in that tab gets 403 `approval_denied` for 60 seconds without a new question.
 
@@ -578,14 +584,19 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script sends a text when its field loses the focus or at a click into another field
 - a page saves a draft by itself while the engine types
 - a page publishes in two steps, removes the field after the first one and already sends a request to its own site there, for example to save a draft. The text counts as sent then and the second step is not asked about.
+- a page changes the path or the query of its address after a press that the user allowed. The count of the fields in that question ends then, also when nothing was sent. A second button on the next step of the same page is not asked about.
+- a text is in an `input` with one line and the engine did not type it, for example because the page filled the field itself
+- a text is in a frame that does not answer at the moment of the press
+- a frame with a text that the engine typed goes to another page before the press
+- an element with the role `textbox` that is no field takes the keys with a script of its own
 - a page takes a single key as a shortcut that sends
 - a text is written in one tab and sent from another
 - a control sends although the page marks it as one that opens something
 - a script takes over a link to another path or query and sends
 - a script changes the text between the press and its own handler
 - the text is in a closed shadow root
-- the button that sends is in a `toolbar`, a `menubar` or a `tablist` and another text comes after it on the page
-- an editable element sends at every Enter, also with Shift. The first line of a text with a line break goes out then.
+- the button that sends is in a `toolbar`, a `menubar` or a `tablist` that comes before all texts that count
+- an editable element sends at every Enter, also with Shift. The first line of a text with a line break goes out then. The engine stops typing after it, see [Typing](#typing).
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a page sends its own form while it loads. This is also true for a page or a tab that a click has opened and for a new frame.
@@ -810,8 +821,8 @@ Every error has this shape:
 | 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |
 | 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked, or a form was gone before that |
 | 409 | `approval_pending` | the user is already being asked about this profile, this tab or its page |
-| 409 | `page_changed` | the tab went to another page during a capture or while text was typed |
-| 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate`. Also when the page did not say before a press which texts it has. Nothing was pressed then. Read the content and try again |
+| 409 | `page_changed` | the tab went to another page during a capture or while text was typed. Also when the page took a text at a line break, see [Typing](#typing) |
+| 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate`. Also when the page itself or the frame of the press did not say before a press which texts it has. Nothing was pressed then. Read the content and try again. Another frame that does not answer does not stop a press |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |
 | 429 | `too_many_tabs` | the profile has 20 tabs open |

@@ -131,6 +131,9 @@ const ACCEPTED = [
   'link #button',
 ]
 
+/** A script sends the form with another button than the pressed one. The question about the form shows that button. */
+const ASKED_TWICE = ['request #named']
+
 test('the user is asked at each press that sends the text and at no more others than known', async (t) => {
   const acting = await startActing(t)
   const [wrong, missed]: [string[], string[]] = [[], []]
@@ -153,10 +156,17 @@ test('the user is asked at each press that sends the text and at no more others 
           assert.equal(acting.site.posts.length, posts)
           await acting.answer(question, true)
         }
+        const isAskedTwice = ASKED_TWICE.includes(`${name} ${what}`)
+        if (isAskedTwice) {
+          const second = await acting.question(asked + 1)
+          assert.deepEqual(second.summary.submitter, { label: 'Real', name: 'action', value: 'real' })
+          assert.equal(acting.site.posts.length, posts)
+          await acting.answer(second, true)
+        }
         const answer = await call
         assert.equal(answer.status, 200, JSON.stringify(answer.body))
-        // One answer is enough, also for the form that a script sends with it.
-        assert.equal(acting.questions.length, asked + (question ? 1 : 0))
+        // One answer is enough, also for the form that a script sends without a button of its own choice.
+        assert.equal(acting.questions.length, asked + (question ? 1 : 0) + (isAskedTwice ? 1 : 0))
         if (sends) await waitFor('the post', () => acting.site.posts.length > posts)
         assert.equal(acting.site.posts.length, posts + (sends ? 1 : 0))
         if (sends) assert.ok(decodeURIComponent(acting.site.posts.at(-1)?.body ?? '').replaceAll('+', ' ').includes(TEXT))

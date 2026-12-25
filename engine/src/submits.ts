@@ -37,15 +37,17 @@ interface Allowed {
   passed: Promise<boolean | null>
   /** The engine has done something in the page since then, so the form can be on its way. */
   isPressed: boolean
-  /** What the question showed of other frames. Null for a form that was held. */
-  beside: Beside | null
+  /** What the question showed of other frames. */
+  beside: Beside
 }
 
-/** The fields that count in the frames beside the one of a press. */
+/** The fields that count outside of the frame of a press or of a form. */
 interface Beside {
   count: CountOptions
   /** Only the frames that have some. */
   fields: Map<Frame, CountedFields>
+  /** Those that the engine wrote into and that went away with their frame. */
+  gone: Map<Frame, CountedFields>
 }
 
 /** The question that is open now. */
@@ -252,39 +254,54 @@ export class Submits {
   /** A press sends nothing while no field of the tab has a text that counts. */
   async #judge(hit: Hit): Promise<Hit> {
     if (!this.asks || hit.kind !== 'press' || hit.allowed) return hit
-    const { frame, inBar } = hit
+    const { frame, inPart } = hit
     const nothing: Hit = { ...hit, kind: 'other' }
-    const count = this.#presses.countOptions(this.#page.url())
-    const [own, others] = await Promise.all([this.#read(frame, 'counted', count, true), this.#countBeside(frame, count)])
+    const count = this.#countOptions(frame.page())
+    const [own, { fields, gone }] = await Promise.all([this.#read(frame, 'counted', count, true), this.#countBeside(frame, count)])
     // Without the answer nobody knows whether there is a text, so the press must not go on.
     if (!own && !this.#leaves(frame.page())) throw noAnswer()
-    if (!own?.fields.length && others.size === 0) return nothing
-    if (!inBar) return hit
-    return (await this.#withElements(frame, others, (elements) => this.#read(frame, 'barIsFirst', count, elements))) ? nothing : hit
+    if (own) this.#presses.looked(frame, own.fields)
+    if (!own?.fields.length && fields.size === 0 && gone.size === 0) return nothing
+    if (!inPart) return hit
+    const isExempt = await this.#withElements(frame, fields, (elements, areAll) => this.#read(frame, 'isExempt', count, elements, gone.size > 0 || !areAll))
+    return isExempt ? nothing : hit
+  }
+
+  /** A tab that the call has opened has its own numbers for its presses. */
+  #countOptions(page: Page): CountOptions {
+    return page === this.#page ? this.#presses.countOptions(page.url()) : { press: null, hasMoved: false, hasSent: false }
   }
 
   /**
    * The fields that count in all frames of the page except this one. A frame inside of the page that does
-   * not answer has none.
+   * not answer has none. With `mustAnswer` the page itself has to.
    */
-  async #countBeside(frame: Frame, count: CountOptions): Promise<Map<Frame, CountedFields>> {
+  async #countBeside(frame: Frame, count: CountOptions, mustAnswer = true): Promise<Beside> {
     const found = new Map<Frame, CountedFields>()
     const frames = frame.page().frames().filter((one) => one !== frame && !isServiceFrame(one))
     const answers = await Promise.all(frames.map((one) => this.#read(one, 'counted', count, false)))
     for (const [n, one] of frames.entries()) {
       const answer = answers[n]
+      if (answer) this.#presses.looked(one, answer.fields)
       if (answer && answer.fields.length > 0) found.set(one, answer)
-      if (!answer && one === frame.page().mainFrame() && !this.#leaves(frame.page())) throw noAnswer()
+      if (!answer && mustAnswer && one === frame.page().mainFrame() && !this.#leaves(frame.page())) throw noAnswer()
     }
-    return found
+    const hasGone = frame.page() === this.#page && this.#presses.hasGone
+    const gone = hasGone ? this.#presses.gone(count, await this.#read(this.#page.mainFrame(), 'documentId')) : new Map<Frame, CountedFields>()
+    return { count, fields: found, gone }
   }
 
-  /** Does something with the elements of this frame that have fields inside of them. */
-  async #withElements<T>(frame: Frame, fields: Map<Frame, CountedFields>, work: (elements: ElementHandle[]) => Promise<T>): Promise<T> {
+  /**
+   * Does something with the elements of this frame that have fields inside of them. `areAll` is false when
+   * other fields are not inside of this frame.
+   */
+  async #withElements<T>(frame: Frame, fields: Map<Frame, CountedFields>, work: (elements: ElementHandle[], areAll: boolean) => Promise<T>): Promise<T> {
     const inner = new Set<Frame>()
+    let areInside = true
     for (let one of fields.keys()) {
       for (let around = one.parentFrame(); around && around !== frame; around = one.parentFrame()) one = around
       if (one.parentFrame() === frame) inner.add(one)
+      else areInside = false
     }
     const elements: ElementHandle[] = []
     try {
@@ -293,17 +310,33 @@ export class Submits {
         const finding = one.frameElement().then((element) => void elements.push(element))
         await this.#step(() => this.waits.answers(one, finding).catch(() => false))
       }
-      return await work([...elements])
+      return await work([...elements], areInside && elements.length === inner.size)
     } finally {
       for (const element of elements) element.dispose().catch(() => {})
     }
   }
 
-  /** Marks the field with the focus as written by the engine, after a key. */
-  async markFocus(): Promise<void> {
+  /** The engine is about to type into this frame. The page can remove it with the text at any key. */
+  async noteTyping(frame: Frame): Promise<void> {
+    const main = this.#page.mainFrame()
+    if (frame !== main) this.#presses.writes(frame, await this.#read(main, 'documentId'))
+  }
+
+  /** The engine has written into this frame. */
+  async noteTyped(frame: Frame): Promise<void> {
+    if (frame === this.#page.mainFrame()) return
+    const counted = await this.#read(frame, 'counted', this.#countOptions(this.#page), false)
+    if (!counted) return
+    if (counted.fields.some(({ byAgent }) => byAgent)) await this.noteTyping(frame)
+    this.#presses.looked(frame, counted.fields)
+  }
+
+  /** Marks the field with the focus as written by the engine, after this key. */
+  async markFocus(key: string): Promise<void> {
     let frame: Frame | null = this.#page.mainFrame()
     while (frame && !isServiceFrame(frame)) {
-      if ((await this.#read(frame, 'markFocus')) !== 'frame') return
+      const found = await this.#read(frame, 'markFocus', [...key].length === 1)
+      if (found === null) return this.noteTyped(frame)
       frame = await innerFrame(frame, this.#step).catch((error: unknown) => {
         if (error instanceof ApiError) throw error
         return null
@@ -321,8 +354,7 @@ export class Submits {
    * guard lets that one pass once.
    */
   async approve({ frame }: Hit): Promise<void> {
-    const count = this.#presses.countOptions(this.#page.url())
-    this.#allowed = await this.#askAbout(frame, undefined, { count, fields: await this.#countBeside(frame, count) })
+    this.#allowed = await this.#askAbout(frame, await this.#countBeside(frame, this.#countOptions(frame.page())))
   }
 
   /**
@@ -330,7 +362,7 @@ export class Submits {
    * was asked about.
    */
   async confirm({ frame }: Hit): Promise<void> {
-    if (!this.#allowed?.beside) throw this.stale()
+    if (!this.#allowed) throw this.stale()
     const { id, addresses, beside } = this.#allowed
     const press = this.#presses.next()
     const others = [...new Set([...beside.fields.keys(), ...frame.page().frames()])].filter((one) => one !== frame && !isServiceFrame(one))
@@ -344,13 +376,13 @@ export class Submits {
       }),
     ])
     if (now?.join('\n') !== addresses || !isSame || !areSame.every(Boolean)) throw this.stale()
-    this.#presses.began(press, this.#page.url())
+    this.#presses.began(press, this.#page.url(), [frame, ...beside.fields.keys()], beside.gone.keys())
   }
 
   /** `gone`: the error when there is nothing to ask about any more. */
-  async #askAbout(frame: Frame, gone = (): ApiError => this.stale(), beside: Beside | null = null): Promise<Allowed> {
-    const others = beside?.fields ?? new Map<Frame, CountedFields>()
-    const question = await this.#withElements(frame, others, (elements) => this.#read(frame, 'question', beside?.count ?? null, elements))
+  async #askAbout(frame: Frame, beside: Beside, gone = (): ApiError => this.stale()): Promise<Allowed> {
+    const others = new Map([...beside.fields, ...beside.gone])
+    const question = await this.#withElements(frame, beside.fields, (elements) => this.#read(frame, 'question', beside.count, elements))
     const before = await this.#addresses(frame)
     const secrets = await this.#secrets(frame.page())
     if (!question || !before || !secrets) throw gone()
@@ -463,7 +495,7 @@ export class Submits {
       if (next === 'lost') throw lost()
       if (next !== 'held') continue
       asked = true
-      this.#allowed = await this.#askAbout(frame, lost)
+      this.#allowed = await this.#askAbout(frame, await this.#countBeside(frame, this.#countOptions(frame.page()), false), lost)
       const { id, passed } = this.#allowed
       await this.#step(() => this.#giveGesture(frame))
       if (this.#leaves(frame.page())) throw this.stale()

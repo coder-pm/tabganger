@@ -85,9 +85,9 @@ test('a line break is refused in a field with one line and typed as a new line e
   ])
   assert.equal(await page.evaluate(value('notes')), 'one\ntwo\nthree\nfour')
   assert.equal(await page.innerText('#editable'), 'one\ntwo')
-  // Many editors send on Enter alone.
+  // Many editors send on Enter alone. A text area gets no key at all.
   const breaks = (await eventsOf(page, 'keydown')).filter(({ key }) => key === 'Enter')
-  assert.deepEqual(breaks.map(({ shiftKey }) => shiftKey), [true, true, true, true])
+  assert.deepEqual(breaks.map(({ shiftKey, target }) => [shiftKey, target]), [[true, 'editable']])
   assert.deepEqual(acting.site.posts, [])
 })
 

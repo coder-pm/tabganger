@@ -47,7 +47,9 @@ const RULE: Array<[what: string, html: string, asks: boolean]> = [
   ['a button in a list of tabs before the field', `<div role="tablist"><button id="x">Part</button></div>${AREA}`, false],
   ['a button in a toolbar after the field', `${AREA}<div role="toolbar"><button id="x">Part</button></div>`, true],
   ['a button in a toolbar around the field', `<div role="toolbar"><button id="x">Part</button>${AREA}</div>`, true],
-  ['a button in a toolbar between two fields', `${AREA}<div role="toolbar"><button id="x">Part</button></div><textarea>two</textarea>`, false],
+  ['a button in a toolbar between two fields', `${AREA}<div role="toolbar"><button id="x">Part</button></div><textarea>two</textarea>`, true],
+  ['a toggle in a toolbar between two fields', `${AREA}<div role="toolbar"><button id="x" aria-pressed="false">Part</button></div><textarea>two</textarea>`, false],
+  ['a button in a toolbar before two fields', `<div role="toolbar"><button id="x">Part</button></div>${AREA}<textarea>two</textarea>`, false],
   ['a toggle in a toolbar after the field', `${AREA}<div role="toolbar"><button id="x" aria-pressed="false">Part</button></div>`, false],
   ['a toggle in no toolbar', `${AREA}<button id="x" aria-pressed="false">Part</button>`, true],
   ['a control that opens something', `${AREA}<button id="x" aria-haspopup="menu">Part</button>`, false],
@@ -63,6 +65,18 @@ const RULE: Array<[what: string, html: string, asks: boolean]> = [
   ['a button of a form that closes its dialog', `${AREA}<dialog open><form method="dialog"><button id="x">Close</button></form></dialog>`, true],
   ['a plain text', `${AREA}<p id="x">Part</p>`, true],
   ['a toolbar in a shadow root before a field in its slot', `<div id="host">${AREA}</div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<div role="toolbar"><span>Part</span></div><slot></slot>'</script><button id="x" hidden></button>`, false],
+  ['a button beside a text area in a shadow root', `<div id="host"></div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<textarea>a draft</textarea>'</script><button id="x">Part</button>`, true],
+  // A part that is harmless by itself around a field and something that is no control.
+  ...['treeitem', 'tab', 'option', 'gridcell'].flatMap((role): Array<[string, string, boolean]> => [
+    [`a plain part of the role ${role} with a field in it`, `<div role="${role}">Comment ${AREA}<div id="x">Part</div></div>`, true],
+    [`a plain part of the role ${role} beside a field`, `${AREA}<div role="${role}"><div id="x">Part</div></div>`, false],
+  ]),
+  ['a plain part of an entry that unfolds with a field in it', `<div role="treeitem" aria-expanded="true">Comment ${AREA}<div id="x">Part</div></div>`, true],
+  ['a check box in a tree item with a field in it', `<div role="treeitem">Comment ${AREA}<div id="x" role="checkbox">Part</div></div>`, false],
+  ['a plain part of a tree item with a field in a frame in it', `<div role="treeitem">Comment <iframe srcdoc="<body contenteditable>a draft</body>"></iframe><div id="x">Part</div></div>`, true],
+  ['a plain part of the label of a text area', `<label>Comment ${AREA}<span id="x">Part</span></label>`, true],
+  ['a label of a text input beside a field', `${AREA}<label id="x" for="t">Title</label><input id="t">`, true],
+  ['a plain part of the label of a check box', `${AREA}<label><input type="checkbox"><span id="x">Part</span></label>`, false],
   // Fields that do not count.
   ['a button beside an empty text area', `<textarea> </textarea><button id="x">Part</button>`, false],
   ['a button beside a hidden text area', `<textarea style="display:none">a</textarea><button id="x">Part</button>`, false],
@@ -80,7 +94,7 @@ test('every kind of control asks or does not ask as the rule says', async (t) =>
   for (const [what, html, isAsked] of RULE) {
     await t.test(what, async () => {
       await acting.openNext(given(html))
-      const isInShadow = html.includes('attachShadow')
+      const isInShadow = html.includes('<slot>')
       const action = isInShadow ? { type: 'click', ref: await refOfText(acting, 'Part') } : click('#x')
       assert.equal(await asks(acting, action), isAsked)
     })

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { startActing } from '../helpers/acting.ts'
+import { bodies, brief, click, page, run, type } from '../helpers/presses.ts'
+
+const TOOK = 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.'
+const EVENTS = `const events = []; for (const kind of ['keydown', 'keypress', 'keyup']) addEventListener(kind, (event) => { events.push(kind + ' ' + event.key); by('events').textContent = events.join(', ') }, true)`
+const AREA = '<textarea id="text"></textarea><p id="events"></p><button id="post">Post</button>'
+const EDITOR = '<div id="text" contenteditable style="min-height:20px"></div><button id="post">Post</button>'
+const POST = '<button id="post">Post</button>'
+
+test('a page that sends at every Enter sees no key for a line break in a text area', async (t) => {
+  const acting = await startActing(t)
+  const tab = await acting.open(page(AREA, `${EVENTS}; by('text').onkeydown = ({ key }) => { if (key === 'Enter') { post(by('text').value); by('text').value = '' } }`))
+  await run(acting, [type('#text', 'one\ntwo\n')])
+  assert.equal(await tab.inputValue('#text'), 'one\ntwo\n')
+  const events = await tab.textContent('#events')
+  assert.match(events ?? '', /keydown e, keypress e, keyup e, keydown t/)
+  assert.ok(!events?.includes('Enter'), events ?? '')
+  // The same for a call that fills a form.
+  await acting.form({ fields: [{ selector: '#text', value: 'three\nfour' }] })
+  assert.equal(await tab.inputValue('#text'), 'three\nfour')
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('typing stops when the page takes the text at a line break', async (t) => {
+  const acting = await startActing(t)
+  const empties = `if (by('text').value.endsWith('\\n')) { post(by('text').value); by('text').value = '' }`
+  for (const [what, path, sent] of [
+    ['an editor that sends at every Enter', page(EDITOR, `by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); post(by('text').innerText); by('text').textContent = '' }`), 'one'],
+    ['a text area whose script looks for a new line', page(AREA, `by('text').oninput = () => { ${empties} }`), 'one\n'],
+    ['a text area that the script takes away', page(`<div id="box"><textarea id="text"></textarea></div>${POST}`, `by('text').oninput = () => { if (by('text').value.endsWith('\\n')) { post(by('text').value); by('text').remove() } }`), 'one\n'],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      const tab = await acting.openNext(path)
+      const { message, index, tabId } = await acting.fails(409, 'page_changed', [type('#text', 'one\ntwo')])
+      assert.deepEqual([message, index, tabId], [TOOK, 0, acting.tabId])
+      assert.ok(!(await tab.content()).includes('two'))
+      assert.deepEqual(bodies(acting).slice(posts), [sent])
+      const [question] = await run(acting, [click('#post')], [false], 403)
+      const [field] = question?.fields ?? []
+      assert.deepEqual([field?.byAgent, field?.taken], [true, true])
+    })
+  }
+  await t.test('a call that fills a form', async () => {
+    await acting.openNext(page(AREA, `by('text').oninput = () => { ${empties} }`))
+    const { message, index } = await acting.formFails(409, 'page_changed', { fields: [{ selector: '#text', value: 'one\ntwo' }] })
+    assert.deepEqual([message, index], [TOOK, 0])
+  })
+  await t.test('and the question shows no value for a field that is empty', async () => {
+    await acting.openNext(page(AREA, `by('text').oninput = () => { ${empties} }`))
+    await acting.fails(409, 'page_changed', [type('#text', 'one\ntwo')])
+    const [question] = await run(acting, [click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: undefined, byAgent: true, taken: true }])
+  })
+})
+
+test('a page that only writes a line break in its own way does not stop the typing', async (t) => {
+  const acting = await startActing(t)
+  for (const [what, path, text] of [
+    ['an editor that doubles it', page(EDITOR, `by('text').onkeydown = (event) => { if (event.key === 'Enter') { event.preventDefault(); document.execCommand('insertParagraph'); document.execCommand('insertParagraph') } }`), 'one\ntwo\nthree'],
+    ['an editor that keeps spaces with other characters', page(EDITOR, `by('text').onkeydown = (event) => { if (event.key === ' ') { event.preventDefault(); document.execCommand('insertText', false, '\\u00a0') } }`), 'one more\ntwo'],
+    ['a text that begins with one', page(EDITOR), '\n\none\ntwo'],
+    ['a text without a letter', page(EDITOR), '\u{1F44D}\ntwo'],
+    ['a small field that makes room for a larger one', page(`<div id="box"><textarea id="text"></textarea></div>`, `
+      by('text').oninput = () => { const text = by('text').value; by('box').innerHTML = '<textarea id="large"></textarea>'; by('large').value = text; by('large').focus(); by('large').setSelectionRange(9, 9) }`), 'one\ntwo'],
+  ] as const) {
+    await t.test(what, async () => {
+      const tab = await acting.openNext(path)
+      await run(acting, [type('#text', text)])
+      const held = await tab.evaluate<string>(`{ const node = document.getElementById('large') ?? document.getElementById('text'); node.value ?? node.innerText }`)
+      assert.match(held, /two/)
+    })
+  }
+})
+
+test('a line break is added at the end of a text area that has a text', async (t) => {
+  const acting = await startActing(t)
+  const tab = await acting.open(page('<textarea id="text">zero</textarea>'))
+  await acting.act([{ ...type('#text', '\none\n'), clear: false }])
+  assert.equal(await tab.inputValue('#text'), 'zero\none\n')
+})

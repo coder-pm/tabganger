@@ -97,7 +97,8 @@ test('what a press shows is masked and cut like the rest', async () => {
     facts(
       [
         field({ value: `It is ${secret}`, byAgent: true, gone: true }),
-        field({ value: 'left', taken: true }),
+        field({ value: '', taken: true }),
+        field({ value: `rest of ${secret}`, taken: true }),
         field({ value: 'framed', frame: `https://example.com/${secret}/editor?q=1` }),
       ],
       { target: null, method: null, post: true, pressed: { role: `button ${secret}`, label: `Send ${secret} ${long}` }, near: `For ${secret} ${long}`, secrets: [secret] },
@@ -107,8 +108,9 @@ test('what a press shows is masked and cut like the rest', async () => {
   )
   assert.ok(!JSON.stringify(summary).includes('Zq9'), JSON.stringify(summary))
   assert.deepEqual([summary.post, summary.target, summary.pressed?.role, summary.pressed?.label.length, summary.near?.length], [true, PAGE, 'button', 200, 200])
-  const [first, second, third] = summary.fields
+  const [first, second, part, third] = summary.fields
   assert.deepEqual([first?.value, first?.byAgent, first?.gone], ['It is ', true, true])
   assert.deepEqual([second?.taken, second && 'value' in second], [true, false])
+  assert.deepEqual([part?.taken, part?.value], [true, 'rest of '])
   assert.equal(third?.frame, 'https://example.com//editor')
 })

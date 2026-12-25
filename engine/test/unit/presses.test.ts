@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { Frame } from 'patchright'
+import type { CountOptions } from '../../src/page-presses.ts'
+import type { FieldFacts } from '../../src/page-tools.ts'
 import { countsAsSent, Presses, pressKeyOf } from '../../src/presses.ts'
 
 const PAGE = 'https://example.com/thread?id=7'
@@ -32,6 +35,42 @@ test('only a request after the last press counts', () => {
   assert.notEqual(second, first)
   presses.began(second, PAGE)
   assert.deepEqual(presses.countOptions(PAGE), { press: second, hasMoved: false, hasSent: false })
+})
+
+test('a field counts after its frame went away until a press lists it or the page is another one', () => {
+  const frame = { isDetached: () => true } as unknown as Frame
+  const [none, field] = [{ press: null, hasMoved: false, hasSent: false }, { name: 'reply', value: 'hello', length: 5, byAgent: true } as FieldFacts]
+  const written = (fields = [field]): Presses => {
+    const presses = new Presses(0)
+    presses.writes(frame, 1)
+    presses.looked(frame, fields)
+    return presses
+  }
+  const names = (presses: Presses, documentId: number | null = 1, count: CountOptions = none): string[] => [...presses.gone(count, documentId).values()].flatMap(({ fields }) => fields.map(({ name }) => name))
+  // The text itself is not kept.
+  assert.deepEqual([...written().gone(none, 1).values()][0]?.fields, [{ ...field, value: null, gone: true }])
+  assert.deepEqual(names(written()), ['reply'])
+  assert.deepEqual(names(written(), null), ['reply'])
+  assert.deepEqual(names(written(), 2), [])
+  assert.deepEqual(names(written([])), [])
+  assert.deepEqual(names(written([{ ...field, byAgent: undefined }])), [])
+
+  // Listed while the frame was there: it ends as every other field does.
+  const listed = written()
+  listed.began(1, PAGE, [frame])
+  assert.deepEqual(names(listed, 1, { press: 1, hasMoved: false, hasSent: false }), ['reply'])
+  assert.deepEqual(names(listed, 1, { press: 1, hasMoved: false, hasSent: true }), [])
+  // Listed as one that is gone.
+  const asked = written()
+  asked.began(1, PAGE, [], [frame])
+  assert.deepEqual(names(asked), [])
+
+  // Another text in the same frame is another one for the memory of a denial.
+  const presses = written()
+  const idOf = (): number | undefined => [...presses.gone(none, 1).values()][0]?.hash
+  const first = idOf()
+  presses.writes(frame, 1)
+  assert.notEqual(idOf(), first)
 })
 
 test('a denial is remembered for its time and only for the same press', async () => {

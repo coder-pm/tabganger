@@ -3,34 +3,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { ApprovalRequest } from '../../src/protocol.ts'
-import type { SubmitSummary, SummaryField } from '../../src/submit-summary.ts'
-import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
+import { bodies, brief, click, page, press, run, summaryOf, type } from '../helpers/presses.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
-import { given } from '../site/server.ts'
-
-const click = (selector: string): object => ({ type: 'click', selector })
-const type = (selector: string, text: string): object => ({ type: 'type', selector, text })
-const summaryOf = (question: ApprovalRequest): SubmitSummary => question.summary as unknown as SubmitSummary
-const brief = ({ value, byAgent, gone, taken, masked }: SummaryField): object => ({ value, ...(byAgent && { byAgent }), ...(gone && { gone }), ...(taken && { taken }), ...(masked && { masked }) })
-const bodies = (acting: Acting): string[] => acting.site.posts.map(({ body }) => body)
-/** A page with functions to post a text. */
-const page = (html: string, script = ''): string =>
-  given(`${html}<script>const by = (id) => document.getElementById(id); const post = (text) => fetch('/sent', { method: 'POST', body: text });${script}</script>`)
-
-/** Runs the actions and answers each question. Returns what each one showed. */
-async function run(acting: Acting, actions: object[], answers: boolean[] = [], status = 200): Promise<SubmitSummary[]> {
-  const before = acting.questions.length
-  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions } })
-  for (const [n, allow] of answers.entries()) await acting.answer(await acting.question(before + n), allow)
-  const { status: got, body } = await call
-  assert.equal(got, status, JSON.stringify(body))
-  assert.equal(acting.questions.length, before + answers.length)
-  return acting.questions.slice(before).map(summaryOf)
-}
 
 test('the question shows what is pressed and every field beside it, and nothing of it is in another message', async (t) => {
   const acting = await startActing(t)
@@ -118,11 +95,26 @@ test('nothing is sent when what the question showed has changed', async (t) => {
     const tab = await acting.open(page(EDITOR + POST, ON_POST))
     await acting.act([type('#text', 'hello')])
     await tab.focus('#post')
-    const call = acting.fails(409, 'approval_stale', [{ type: 'press', key: 'Enter' }])
+    const call = acting.fails(409, 'approval_stale', [press('Enter')])
     const question = await acting.question(before)
     await tab.evaluate(change.replace('by(', 'document.getElementById('))
     await acting.answer(question, true)
     await call
+  })
+  await t.test('the text between the answer and the key', async () => {
+    const tab = await acting.open(page(EDITOR + POST, ON_POST))
+    await acting.act([type('#text', 'hello')])
+    await tab.focus('#post')
+    const main = tab.mainFrame()
+    const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
+    // The last look of the engine comes right before the key.
+    const changing = t.mock.method(main, 'evaluate', (async (...args: unknown[]) => {
+      if (Array.isArray(args[1]) && args[1][1] === 'confirm') await evaluate(change.replace('by(', 'document.getElementById('))
+      return evaluate(...args)
+    }) as Page['evaluate'])
+    await run(acting, [press('Enter')], [true], 409)
+    changing.mock.restore()
+    assert.equal(await tab.innerText('#text'), 'other')
   })
   await sleep(200)
   assert.deepEqual(acting.site.posts, [])
@@ -146,17 +138,85 @@ test('a form may take the text of a field that the question showed and no other'
     })
   }
   const posts = acting.site.posts.length
-  for (const [what, value] of [
+  for (const [what, value, text = 'Hello'] of [
     ['with more in it', `message.value = text + ' more'`],
+    ['with a vowel sign less', `message.value = '\u0915\u092e'`, '\u0915\u093e\u092e'],
+    ['with another accent', `message.value = 'Hallo'`, 'Hall\u00f6'],
     ['and changes another field', `message.value = text; kind.value = 'topic'`],
     ['and adds a field', `message.value = text; document.forms[0].insertAdjacentHTML('beforeend', '<input name="more" value="1">')`],
-  ] as const) {
+  ] as Array<[string, string, string?]>) {
     await t.test(what, async () => {
       await acting.open(form(value))
-      await run(acting, [type('#text', 'Hello'), click('#post')], [true], 409)
+      await run(acting, [type('#text', text), click('#post')], [true], 409)
     })
   }
   assert.equal(acting.site.posts.length, posts)
+})
+
+test('an accent or an emoji that is written in another way is the same text', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<form method="post" action="/posted"><input type="hidden" name="message">${EDITOR}<button id="post">Post</button></form>`, `document.forms[0].onsubmit = () => { document.forms[0].elements.message.value = by('text').innerText.normalize('NFD').replace('\u2764\ufe0f', '<img>') }`))
+  await run(acting, [type('#text', 'Caf\u00e9 \u2764\ufe0f'), click('#post')], [true])
+  assert.equal(acting.site.posts.length, 1)
+})
+
+test('a form may not take the text of a secret field', async (t) => {
+  const acting = await startActing(t)
+  const html = (secret: string): string => `<form method="post" action="/posted"><input type="hidden" name="message">${EDITOR}<button id="post" type="button">Post</button></form>${secret}`
+  for (const [what, secret, read] of [
+    ['of the page', '<input type="password" id="secret" value="hunter22x">', `by('secret').value`],
+    ['of a frame', '<iframe id="frame" srcdoc="<input type=password value=hunter22x>"></iframe>', `by('frame').contentDocument.querySelector('input').value`],
+  ] as const) {
+    await t.test(what, async () => {
+      const tab = await acting.openNext(page(html(secret), `document.forms[0].onsubmit = () => { document.forms[0].elements.message.value = ${read} }; by('post').onclick = () => document.forms[0].requestSubmit()`))
+      // The engine writes into it, so it is one of the fields that count.
+      await (what === 'of a frame' ? tab.frameLocator('iframe').locator('input') : tab.locator('#secret')).focus()
+      const [question] = await run(acting, [press('End'), type('#text', 'hi'), click('#post')], [true], 409)
+      assert.deepEqual(question?.fields.map(brief), [{ value: '' }, { value: 'hi', byAgent: true }, { value: undefined, byAgent: true, masked: true }])
+    })
+  }
+  assert.deepEqual(acting.site.posts, [])
+})
+
+test('a form that a script sends with a button of its own choice is asked about with that button', async (t) => {
+  const acting = await startActing(t)
+  const html = (more: string): string => `<form method="post" action="/posted"><textarea id="text" name="text"></textarea><button id="save" type="button">Save draft</button>${more}</form><button id="outside">Go</button>`
+  for (const [what, button, script, pressed, submitter] of [
+    ['a click on it', '<button id="other" name="op" value="publish">Publish</button>', `by('save').onclick = () => by('other').click()`, '#save', { label: 'Publish', name: 'op', value: 'publish' }],
+    ['a hidden one', '<button id="other" name="op" value="delete" hidden></button>', `by('outside').onclick = () => document.forms[0].requestSubmit(by('other'))`, '#outside', { label: 'delete', name: 'op', value: 'delete' }],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(page(html(button), script))
+      const [first, second] = await run(acting, [type('#text', 'hello'), click(pressed)], [true, false], 403)
+      assert.deepEqual([first?.post, first?.submitter], [true, null])
+      assert.deepEqual([second?.post, second?.submitter, second?.fields.map(brief)], [undefined, submitter, [{ value: 'hello', byAgent: true }]])
+      assert.equal(acting.site.posts.length, posts)
+      await run(acting, [click(pressed)], [true, true])
+      assert.deepEqual(bodies(acting).slice(posts), [`text=hello&op=${submitter.value}`])
+    })
+  }
+  for (const [what, button, script] of [
+    ['one without a name', '<button id="other">Send</button>', `by('save').onclick = () => by('other').click()`],
+    ['the pressed one', '', `by('save').name = 'op'; by('save').onclick = () => { by('save').type = 'submit'; document.forms[0].requestSubmit(by('save')) }`],
+  ] as const) {
+    await t.test(`${what} needs no second answer`, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(page(html(button), script))
+      await run(acting, [type('#text', 'hello'), click('#save')], [true])
+      assert.equal(acting.site.posts.length, posts + 1)
+    })
+  }
+})
+
+test('a form that a script sends after a press that does not ask is shown with the text beside it', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<form method="post" action="/posted"><input type="hidden" name="message"></form>${EDITOR}<button id="post" aria-haspopup="menu">Post</button>`, `
+    document.forms[0].onsubmit = () => { document.forms[0].elements.message.value = by('text').innerText }
+    by('post').onclick = () => document.forms[0].requestSubmit()`))
+  const [question] = await run(acting, [type('#text', 'hello'), click('#post')], [true])
+  assert.deepEqual([question?.post, question?.fields.map(brief)], [undefined, [{ value: '' }, { value: 'hello', byAgent: true }]])
+  assert.deepEqual(bodies(acting), ['message=hello'])
 })
 
 test('a form is held when an editor beside its fields changes while the button is down', async (t) => {
@@ -182,7 +242,7 @@ test('a script that sends the form of the question needs no second answer and on
   await t.test('another form', async () => {
     await acting.open(page(forms, `by('go').onclick = () => by('g').requestSubmit()`))
     const [first, second] = await run(acting, [type('#text', 'hello'), click('#go')], [true, true])
-    assert.deepEqual([first?.post, second?.post, second?.fields.map(({ name }) => name)], [true, undefined, ['other']])
+    assert.deepEqual([first?.post, second?.post, second?.fields.map(({ name }) => name)], [true, undefined, ['other', 'text']])
     await waitFor('the post', () => acting.site.posts.length === 2)
   })
   await t.test('its form with other data', async () => {
@@ -207,6 +267,30 @@ test('a press that the user did not allow is not asked about again until a field
   await sleep(Math.max(0, denied + 3_100 - performance.now()))
   await run(acting, [type('#text', 'hello'), click('#post')], [true])
   assert.deepEqual(bodies(acting), ['hello'])
+})
+
+test('a press is asked about again after a question without an answer', async (t) => {
+  const acting = await startActing(t, { approvalMs: 300 })
+  await acting.open(page(EDITOR + POST, ON_POST))
+  await acting.act([type('#text', 'hello')])
+  for (const asked of [1, 2]) {
+    await acting.fails(408, 'approval_timeout', [click('#post')])
+    assert.equal(acting.questions.length, asked)
+  }
+})
+
+test('a field with a text at the end of a very long form is in the question', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<form method="post" action="/posted"><textarea id="text"></textarea><button id="post">Post</button></form>`, `document.forms[0].insertAdjacentHTML('afterbegin', '<input value="a">'.repeat(600))`))
+  const [question] = await run(acting, [type('#text', 'hello'), click('#post')], [false], 403)
+  assert.deepEqual([question?.fields.length, question?.moreFields, question?.fields.at(-1)?.value], [500, 101, 'hello'])
+})
+
+test('a form that closes its dialog is not shown as the target of a press', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<textarea>draft</textarea><dialog open><form method="dialog" action="/closed"><button id="close">Close</button></form></dialog>`))
+  const [question] = await run(acting, [click('#close')], [false], 403)
+  assert.deepEqual([question?.target, question?.method], [`${acting.site.url}/given`, null])
 })
 
 test('a profile that does not ask remembers what the engine wrote', async (t) => {
@@ -298,6 +382,9 @@ test('a field that was emptied by the engine does not count', async (t) => {
   const acting = await startActing(t)
   await acting.open(page('<textarea id="text"></textarea><input id="input">' + POST))
   await run(acting, [type('#text', 'a'), type('#input', 'b'), type('#text', ''), type('#input', ''), click('#post')])
+  // Also not when the page takes it away after that.
+  await acting.openNext(page(`<input id="input"><button id="remove">Remove</button>${POST}`, `by('remove').onclick = () => by('input').remove()`))
+  await run(acting, [type('#input', 'b'), type('#input', ''), click('#remove'), click('#post')])
 })
 
 test('after the text is sent the next press does not ask', async (t) => {
@@ -316,6 +403,23 @@ test('after the text is sent the next press does not ask', async (t) => {
       await run(acting, [click('#next')])
     })
   }
+  await t.test('a key sent it', async () => {
+    const tab = await acting.open(cases[3]?.[1] ?? '')
+    await run(acting, [type('#text', 'hello')])
+    await tab.focus('#post')
+    await run(acting, [press('Enter')], [true])
+    await run(acting, [click('#next')])
+  })
+})
+
+test('a request alone does not end the count of a field that keeps its text', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<input id="text"><button id="save">Save</button>${POST}`, `by('save').onclick = () => post('draft saved'); ${ON_POST.replace('innerText', 'value')}`))
+  await run(acting, [type('#text', 'hello'), click('#save')], [true])
+  await waitFor('the draft', () => acting.site.posts.length === 1)
+  await run(acting, [click('#post')], [true])
+  await waitFor('the post', () => acting.site.posts.length === 2)
+  assert.deepEqual(bodies(acting), ['draft saved', 'hello'])
 })
 
 test('a text that is typed again after it was sent counts again', async (t) => {

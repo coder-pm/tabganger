@@ -62,9 +62,13 @@ export const PAGE_PRESSES = String.raw`
 
   // Fields with a text. A mark says that the engine wrote into the field. No text is kept.
 
-  /** By field: { taken, press, isEmptied }. The press is the last one whose question listed the field. */
+  /**
+   * By field: { taken, press, isEmptied }. The press is the last one whose question listed the field. Taken is
+   * null or { isPart, press }: the page took the text that the engine typed or a part of it. It has a press of
+   * its own, because the next text in the field does not bring back the one that was taken.
+   */
   const marks = new Map()
-  const markField = (node, taken = false) => void marks.set(node, { taken, press: null, isEmptied: false })
+  const markField = (node, taken = marks.get(node)?.taken ?? null) => void marks.set(node, { taken, press: null, isEmptied: false })
   /** The field with the focus in this document. Null when that is something else. */
   const focusedField = () => {
     const node = focusedNode()
@@ -123,7 +127,8 @@ export const PAGE_PRESSES = String.raw`
       if (!mark && !isShown(node)) continue
       const isEmpty = isEmptyField(node)
       const isGone = !isHere(node)
-      const isTaken = Boolean(mark?.taken && isEmpty && !isListed(mark))
+      if (mark?.taken && (isListed(mark.taken) || (!mark.taken.isPart && !isEmpty))) mark.taken = null
+      const isTaken = Boolean(mark?.taken)
       if (mark && !isGone) mark.isEmptied = isEmpty && !isTaken
       // One that was empty on the page before it went away held nothing.
       if (isGone ? mark.isEmptied : isEmpty && !isTaken) continue
@@ -133,9 +138,11 @@ export const PAGE_PRESSES = String.raw`
     return [...counted.filter(({ isGone }) => !isGone), ...counted.filter(({ isGone }) => isGone)]
   }
   const pressedIn = (one) => one.pressed ?? one.button ?? one.field
-  /** Those that a question lists. None without its count: a form that was held shows only its own. */
+  /** Those that a question lists. None without its count. */
   const countedFor = (one) => (one.count ? countedFields(one.count, pressedIn(one)) : [])
-  const noteListed = (counted, press) => counted.forEach(({ node }) => marks.has(node) && (marks.get(node).press = press))
+  const noteListed = (counted, press) => {
+    for (const { node } of counted) for (const one of [marks.get(node), marks.get(node)?.taken]) if (one) one.press = press
+  }
   const describeCounted = ({ node, byAgent, isGone, isTaken }) => {
     const facts = isA(node, 'input', 'textarea')
       ? describe(node)
@@ -176,12 +183,18 @@ export const PAGE_PRESSES = String.raw`
   /** With isSent the key goes into a field, where it can always send. */
   const pressOn = (node, isSent = false) => {
     const control = controlAround(node)
-    found = { form: null, button: null, submitter: null, field: null, sends: false, post: true, pressed: control ?? node }
-    const isAllowed = Boolean(allowed && same(found, allowed))
+    const isInControl = control !== null && isInside(control, node)
+    // A label can have the text field in it and also what sends it.
+    const isLabelOfText = control !== null && !isInControl && isWritten(control)
+    const harmless = control !== null && !isLabelOfText && isHarmless(control)
+    // The same goes for the entry of a tree or a list around something that is no control.
+    const part = harmless && isInControl && control !== node && !isTyped(control) ? control : null
     const bar = barAround(node)
+    found = { form: null, button: null, submitter: null, field: null, sends: false, post: true, pressed: part || isLabelOfText ? node : (control ?? node), part, bar }
+    const isAllowed = Boolean(allowed && same(found, allowed))
     const isToggle = control !== null && has(control, 'aria-pressed', 'true', 'false', 'mixed')
-    if (!isAllowed && !isSent && control && (isHarmless(control) || (bar && isToggle))) found = null
-    return { kind: found ? 'press' : 'other', allowed: isAllowed, sends: false, ...(found && bar && !isSent ? { inBar: true } : {}) }
+    if (!isAllowed && !isSent && ((harmless && !part) || (bar && isToggle))) found = null
+    return { kind: found ? 'press' : 'other', allowed: isAllowed, sends: false, ...(found && (bar || part) && !isSent ? { inPart: true } : {}) }
   }
 
   // The question about a press
@@ -268,8 +281,13 @@ export const PAGE_PRESSES = String.raw`
     b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
     return 4294967296 * (2097151 & b) + (a >>> 0)
   }
+  /** The letters and digits with their accents and vowel signs. The signs that only say how a character is drawn are left out. */
+  const wordsOf = (text) => {
+    const words = text.normalize('NFC').replace(/[\ufe00-\ufe0f\u20e3\u{e0100}-\u{e01ef}]/gu, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
+    return /[\p{L}\p{N}]/u.test(words) ? words : ''
+  }
   /** What two texts are compared by. One without letters and digits, such as an emoji, counts whole except for its spaces. */
-  const lettersOf = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '') || text.replace(/[\s\u200b\u2060]+/g, '')
+  const lettersOf = (text) => wordsOf(text) || text.normalize('NFC').replace(/[\s\u200b\u2060]+/g, '')
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
   /** The character of a number or of a name that editors write. Another one gives nothing. */
   const entityOf = (name) => {
@@ -277,8 +295,12 @@ export const PAGE_PRESSES = String.raw`
     const code = Number(name.slice(1).replace(/^x/i, '0x'))
     return code <= 0x10ffff ? String.fromCodePoint(code) : ''
   }
-  const lettersIn = (counted) =>
-    counted.map(({ node }) => lettersOf(heldIn(node))).filter((letters) => letters !== '').map(hashOf)
+  /** Without the secret fields: the question did not show what they hold. */
+  const lettersIn = (counted) => {
+    const isSecret = (facts) => isSecretInForm({ ...facts, name: facts.names })
+    const shown = counted.filter((entry) => !isSecret(describeCounted(entry)))
+    return shown.map(({ node }) => lettersOf(heldIn(node))).filter((letters) => letters !== '').map(hashOf)
+  }
   /** Whether a field of the form has only taken the text of a field that the question showed, with tags or without. */
   const isCopy = (before, now, letters) => {
     if (typeof now.value !== 'string' || JSON.stringify({ ...before, value: '' }) !== JSON.stringify({ ...now, value: '' })) return false

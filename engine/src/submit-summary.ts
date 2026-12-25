@@ -32,7 +32,7 @@ export interface SummaryField {
   byAgent?: true
   /** It is not on the page any more. `value` is what it held. */
   gone?: true
-  /** The page took the text while the engine typed it, so there is no value. */
+  /** The page took the text while the engine typed it. With a `value` it took only a part and the value is what was left. */
   taken?: true
   /** The address of its frame, when that is another one than the frame of the question. */
   frame?: string
@@ -128,7 +128,7 @@ function shortened({ target, frame, method, button, fields, more, isCut, post, p
         name: label(field.name),
         label: label(field.label),
         type: cut(type, MAX_LABEL),
-        ...(masked || taken || field.value === null ? {} : { value: value(field.value) }),
+        ...(masked || field.value === null || (taken && field.value.trim() === '') ? {} : { value: value(field.value) }),
         ...(masked || !values ? {} : { values: values.slice(0, limit).map(value) }),
         length,
         masked,

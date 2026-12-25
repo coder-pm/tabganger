@@ -281,7 +281,7 @@ export class Runner<T> {
       }
       case 'press':
         await this.hand.pressKey(parseKey(action.key) ?? '')
-        return this.#tools.submits.markFocus()
+        return this.#tools.submits.markFocus(parseKey(action.key) ?? '')
       case 'wait':
         return this.#wait(action)
     }
@@ -321,16 +321,32 @@ export class Runner<T> {
     await this.hand.focus(element)
     const frame = await this.hand.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
+    const { submits } = this.#tools
+    await submits.noteTyping(frame)
     await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear))
     if (!clear) await this.hand.pressKeyIn(element, 'TextEnd')
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
       await this.hand.pressKeyIn(element, 'Backspace')
     }
-    await this.hand.typeText(element, lines, pauses)
+    await this.hand.typeText(element, lines, pauses, kind === 'lines', (typed) => this.#mustHold(frame, typed))
     // The last character may have led to another page.
     if (this.#tools.happenings.leaving) return
-    return (await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))) ?? undefined
+    const differs = await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))
+    await submits.noteTyped(frame)
+    return differs ?? undefined
+  }
+
+  /** Many pages send at Enter, some of them also with Shift. Fails when the text has left the field, so that the rest is not sent as another one. */
+  async #mustHold(frame: Frame, typed: string): Promise<void> {
+    // A page that is gone is noticed at the next key.
+    if (this.#tools.happenings.leaving || (await this.#step(() => callPage(frame, 'holdsTyped', typed).catch(() => true)))) return
+    await this.#step(() => callPage(frame, 'afterTyping', typed, true).catch(() => null))
+    await this.#tools.submits.noteTyped(frame)
+    throw new ApiError(
+      'page_changed',
+      'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
+    )
   }
 
   /** Fails when an input for a number can't hold the text. It would show it and send nothing. */
