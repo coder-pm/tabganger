@@ -883,7 +883,7 @@ Every error has this shape:
 | 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |
 | 409 | `approval_stale` | the profile, the file, the file input, the form or the page changed after the user was asked, or a form was gone before that |
 | 409 | `approval_pending` | the user is already being asked about this profile, this tab or its page |
-| 409 | `page_changed` | the tab went to another page during a capture or while text was typed. Also when the page took a text at a line break, see [Typing](#typing) |
+| 409 | `page_changed` | the tab went to another page during a capture or while text was typed. Also when the page took a text at a line break, see [Typing](#typing). Also when the page or a frame changed while an action or a form was under way |
 | 409 | `frame_unreachable` | the engine can't reach a frame of the page any more, so it can't watch the forms in it and does nothing in the page. Load the page again with `navigate`. Also when the page itself or the frame of the press did not say before a press which texts it has. Nothing was pressed then. Read the content and try again. Another frame that does not answer does not stop a press |
 | 413 | `too_large` | the body is larger than 1 MB or the headers are too large |
 | 415 | `unsupported_media_type` | the body is not sent as `application/json` |

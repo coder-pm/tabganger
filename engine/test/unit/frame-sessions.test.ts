@@ -13,6 +13,7 @@ function played() {
   const calls: unknown[][] = []
   /** The calls of the library's own methods for frames, as they were before the change. */
   const attached: unknown[][] = []
+  const detached: unknown[][] = []
   const trees: unknown[][] = []
   /** The frames whose children were removed. */
   const emptied: unknown[] = []
@@ -26,6 +27,7 @@ function played() {
       frames.set(id, frame)
       return frame
     },
+    frameDetached: (id: string): void => void frames.delete(id),
   }
   class PlayedSession {
     readonly _crPage: PlayedPage
@@ -33,17 +35,31 @@ function played() {
     readonly _page = { frameManager }
     _swappedIn = false
     _localRootFrame: PlayedFrame | null = null
+    readonly _parentSession: PlayedSession | null
+    readonly _childSessions = new Set<PlayedSession>()
 
-    constructor(crPage: PlayedPage, targetId: string) {
+    constructor(crPage: PlayedPage, targetId: string, parentSession: PlayedSession | null = null) {
       this._crPage = crPage
       this._targetId = targetId
+      this._parentSession = parentSession
+      parentSession?._childSessions.add(this)
     }
 
-    /** Removes the entry of its frame, whoever it belongs to, as the library does. */
+    /** Leaves its parent and removes the entry of its frame, whoever it belongs to, as the library does. */
     dispose(...args: unknown[]): string {
       calls.push([this, ...args])
+      this._parentSession?._childSessions.delete(this)
       this._crPage._sessions.delete(this._targetId)
       return 'disposed'
+    }
+
+    /** The browser says that the process of a frame is gone. The library looks for its session in the map. */
+    _onDetachedFromTarget(targetId: string): void {
+      const session = this._crPage._sessions.get(targetId)
+      if (!session) return
+      const frame = session._localRootFrame
+      if (!session._swappedIn && frame) frameManager.frameDetached(frame._id)
+      session.dispose()
     }
 
     /** The library returns nothing here. The answer shows that it is passed on. */
@@ -60,6 +76,15 @@ function played() {
       if (parentFrameId && !frameManager.frame(parentFrameId)) return 'no parent'
       frameManager.frameAttached(frameId, parentFrameId)
       return 'attached'
+    }
+
+    _onFrameDetached(...args: [frameId: string, reason: string]): string {
+      detached.push([this, ...args])
+      const [frameId, reason] = args
+      if (this._crPage.localRootSession(frameId)) return 'ignored'
+      if (reason === 'swap') return 'swapped'
+      frameManager.frameDetached(frameId)
+      return 'detached'
     }
 
     _handleLocalRootFrameTree(...args: [tree: { frame: { id: string } }, collected: unknown[]]): string {
@@ -80,7 +105,7 @@ function played() {
   const main = delegate._mainFrameSession
   frameManager.frameAttached('main', null)
   const page = { _connection: { toImpl: (one: unknown) => (one === page ? { delegate } : undefined) } }
-  const session = (): PlayedSession => new PlayedSession(delegate, 'frame')
+  const session = (): PlayedSession => new PlayedSession(delegate, 'frame', main)
   return {
     page: page as unknown as Page,
     sessions: delegate._sessions,
@@ -90,6 +115,7 @@ function played() {
     know: (): PlayedFrame => frameManager.frameAttached('frame', 'main'),
     calls,
     attached,
+    detached,
     trees,
     emptied,
     prototype: PlayedSession.prototype,
@@ -99,7 +125,7 @@ function played() {
 }
 
 test('a session that ends leaves the entry of a newer one of the same frame', () => {
-  const { page, sessions, session } = played()
+  const { page, main, sessions, session, calls } = played()
   assert.equal(keepFrameSessions(page), true)
   const before = frameSessionRepairs().kept
   const [older, newer] = [session(), session()]
@@ -107,6 +133,9 @@ test('a session that ends leaves the entry of a newer one of the same frame', ()
   older.dispose()
   assert.equal(sessions.get('frame'), newer)
   assert.equal(frameSessionRepairs().kept - before, 1)
+  // The older one is over all the same.
+  assert.deepEqual(calls, [[older]])
+  assert.deepEqual([...main._childSessions], [newer])
 })
 
 test('a session that ends removes its own entry', () => {
@@ -140,7 +169,7 @@ test('the end of a session gets its arguments and gives its answer', () => {
 })
 
 test('a frame that attaches again before its other session has read its tree goes back to its parent', () => {
-  const { page, main, sessions, session, know, attached, emptied } = played()
+  const { page, main, sessions, session, know, calls, attached, emptied, frameManager } = played()
   keepFrameSessions(page)
   const frame = know()
   const other = session()
@@ -152,6 +181,37 @@ test('a frame that attaches again before its other session has read its tree goe
   assert.deepEqual(emptied, [frame])
   assert.deepEqual(frameSessionRepairs(), { ...before, returned: before.returned + 1 })
   assert.equal(attached.length, 0)
+  // The end of the other session finds it and leaves the frame to its parent.
+  main._onDetachedFromTarget('frame')
+  assert.deepEqual(calls, [[other]])
+  assert.equal(frameManager.frame('frame'), frame)
+})
+
+test('a session that attaches the frame of its own entry again keeps the frame', () => {
+  const { page, sessions, session, know, emptied } = played()
+  keepFrameSessions(page)
+  const frame = know()
+  const one = session()
+  sessions.set('frame', one)
+  const before = frameSessionRepairs()
+  one._onFrameAttached('frame', 'main')
+  assert.equal(one._swappedIn, false)
+  assert.deepEqual(emptied, [frame])
+  assert.deepEqual(frameSessionRepairs(), { ...before, returned: before.returned + 1 })
+})
+
+test('a frame also goes back to a session that has lost its own frame', () => {
+  const { page, main, sessions, session, know, emptied } = played()
+  keepFrameSessions(page)
+  const frame = know()
+  const other = session()
+  sessions.set('frame', other)
+  main._swappedIn = true
+  const before = frameSessionRepairs()
+  main._onFrameAttached('frame', 'main')
+  assert.equal(other._swappedIn, true)
+  assert.deepEqual(emptied, [frame])
+  assert.deepEqual(frameSessionRepairs(), { ...before, returned: before.returned + 1 })
 })
 
 test('a known frame that attaches again without another session keeps its place', () => {
@@ -198,17 +258,71 @@ test('a known frame whose parent is not known is left to the library', () => {
   assert.deepEqual(frameSessionRepairs(), before)
 })
 
-test('a session whose frame has gone back does not read its tree', () => {
-  const { page, session, know, trees } = played()
+test('a frame that is removed before the session that it came back from is gone is removed', () => {
+  const { page, main, sessions, session, know, calls, detached, frameManager } = played()
   keepFrameSessions(page)
-  know()
   const other = session()
+  other._localRootFrame = know()
+  sessions.set('frame', other)
+  main._onFrameAttached('frame', 'main')
+  const before = frameSessionRepairs()
+  main._onFrameDetached('frame', 'remove')
+  assert.equal(frameManager.frame('frame'), null)
+  assert.equal(detached.length, 0)
+  assert.deepEqual(frameSessionRepairs(), { ...before, removed: before.removed + 1 })
+  // The other session still ends by itself.
+  assert.equal(sessions.get('frame'), other)
+  main._onDetachedFromTarget('frame')
+  assert.deepEqual(calls, [[other]])
+})
+
+test('a frame that detaches in any other state is left to the library', () => {
+  const states: Array<[state: string, reason: string, answer: string, prepare: (one: ReturnType<typeof played>) => void]> = [
+    ['its other session has it', 'remove', 'ignored', ({ sessions, session, know }) => {
+      const other = session()
+      other._localRootFrame = know()
+      sessions.set('frame', other)
+    }],
+    ['it goes to another process again', 'swap', 'ignored', ({ sessions, session, know }) => {
+      const other = session()
+      other._localRootFrame = know()
+      other._swappedIn = true
+      sessions.set('frame', other)
+    }],
+    ['the entry is that of the session itself', 'remove', 'detached', ({ main, sessions, know }) => {
+      know()
+      main._swappedIn = true
+      sessions.set('frame', main)
+    }],
+    ['it has no other session', 'remove', 'detached', ({ know }) => void know()],
+  ]
+  for (const [state, reason, answer, prepare] of states) {
+    const one = played()
+    keepFrameSessions(one.page)
+    prepare(one)
+    const before = frameSessionRepairs()
+    assert.equal(one.main._onFrameDetached('frame', reason), answer, state)
+    assert.deepEqual(one.detached, [[one.main, 'frame', reason]], state)
+    assert.deepEqual(frameSessionRepairs(), before, state)
+  }
+})
+
+test('a session whose frame has gone back does not read its tree', () => {
+  const { page, main, sessions, session, know, calls, trees, frameManager } = played()
+  keepFrameSessions(page)
+  const frame = know()
+  const other = session()
+  sessions.set('frame', other)
   other._swappedIn = true
   const before = frameSessionRepairs()
   other._handleLocalRootFrameTree({ frame: { id: 'frame' } }, [])
   assert.equal(trees.length, 0)
   assert.equal(other._localRootFrame, null)
   assert.deepEqual(frameSessionRepairs(), { ...before, late: before.late + 1 })
+  // The end of the session finds it and leaves the frame to its parent.
+  main._onDetachedFromTarget('frame')
+  assert.deepEqual(calls, [[other]])
+  assert.equal(frameManager.frame('frame'), frame)
 })
 
 test('a session that still has its frame reads its tree as the library does it', () => {
@@ -238,8 +352,8 @@ test('a library of another shape is left as it is with one warning', (t) => {
   const log = captureLog(t)
   const behind = (impl: unknown): object => ({ _connection: { toImpl: () => impl } })
   const method = (): void => {}
-  const methods = { dispose: method, _onFrameAttached: method, _handleLocalRootFrameTree: method }
-  const frameManager = { frame: method, removeChildFramesRecursively: method }
+  const methods = { dispose: method, _onFrameAttached: method, _onFrameDetached: method, _handleLocalRootFrameTree: method }
+  const frameManager = { frame: method, removeChildFramesRecursively: method, frameDetached: method }
   /** As expected apart from the fields given. */
   const delegate = (fields: object, sessionFields: object = {}): object => {
     const made: Record<string, unknown> = { _sessions: new Map(), localRootSession: method }
@@ -277,7 +391,7 @@ test('a library without one of the methods for frames is left as it is with one 
   const fresh = '../../src/browser/frame-sessions.ts?methods'
   const { keepFrameSessions: keep } = (await import(fresh)) as { keepFrameSessions: typeof keepFrameSessions }
   const log = captureLog(t)
-  const missing = ['_onFrameAttached', '_handleLocalRootFrameTree', 'localRootSession', 'removeChildFramesRecursively']
+  const missing = ['_onFrameAttached', '_onFrameDetached', '_handleLocalRootFrameTree', 'localRootSession', 'removeChildFramesRecursively', 'frameDetached']
   for (const name of missing) {
     const { page, prototype, delegatePrototype, frameManager } = played()
     const owner = [prototype, delegatePrototype, frameManager].find((one) => Object.hasOwn(one, name))

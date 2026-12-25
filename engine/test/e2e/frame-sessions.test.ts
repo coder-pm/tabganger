@@ -11,6 +11,8 @@ import { given } from '../site/server.ts'
 
 /** Without a window the order of events that this waits for has taken up to 16 seconds. */
 const ORDER_LIMIT_MS = 90_000
+/** A click takes less than a second. The rest is for a slow machine. */
+const CLICK_LIMIT_MS = 6_000
 
 /** Sends its frame to another site and back again and again. */
 const RESTLESS = given(`<h1>Restless</h1><form><input id="text" aria-label="Text"></form><iframe id="frame"></iframe><script>
@@ -77,15 +79,73 @@ for (const headless of [false, true]) {
   })
 }
 
+const SIGN_INS = 40
+
+/**
+ * A page that renews a sign-in without showing it, four at a time. A hidden frame goes to the other site, which
+ * sends it back to a page of the own site. That page tells its parent, which removes the frame at once.
+ */
+function silentSignIns(): string {
+  const back = given(`<script>parent.postMessage('done', '*')</script>`)
+  const away = given(`<script>location.replace('http://127.0.0.1:' + location.port + ${JSON.stringify(back)})</script>`)
+  return given(`<h1>App</h1><button onclick="document.title = 'clicked'">Plain</button><p id="count">0</p><script>
+    let begun = 0
+    let done = 0
+    const renew = () => {
+      if (begun++ >= ${SIGN_INS}) return
+      const frame = document.createElement('iframe')
+      frame.hidden = true
+      frame.src = 'http://localhost:' + location.port + ${JSON.stringify(away)}
+      document.body.append(frame)
+    }
+    onmessage = ({ source }) => {
+      [...document.querySelectorAll('iframe')].find((frame) => frame.contentWindow === source).remove()
+      document.getElementById('count').textContent = ++done
+      setTimeout(renew, 50)
+    }
+    for (let n = 0; n < 4; n++) renew()
+  </script>`)
+}
+
+for (const headless of [false, true]) {
+  test(`a frame that is removed as soon as it is back from another site is gone, ${headless ? 'without' : 'with'} a window`, async (t) => {
+    const thrown = watchThrown(t)
+    const before = frameSessionRepairs().removed
+    const acting = await startActing(t)
+    await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless })
+    const page = await acting.open(silentSignIns())
+    await waitFor('the sign-ins', async () => Number(await page.textContent('#count')) === SIGN_INS, 60_000)
+    assert.equal(await page.evaluate('window.length'), 0)
+    // The library may still be told about the last ones. One that it has missed stays for ever.
+    await waitFor('a list without a frame', () => page.frames().length === 1, 5_000)
+    assert.ok(frameSessionRepairs().removed > before, 'a frame was removed before its old session was gone')
+
+    const start = performance.now()
+    await acting.act([{ type: 'click', selector: 'button' }])
+    // A listed frame that never answers made it take 9 seconds.
+    assert.ok(performance.now() - start < CLICK_LIMIT_MS, 'the click took too long')
+    assert.equal(await page.title(), 'clicked')
+    assert.deepEqual(thrown, [])
+  })
+}
+
 const framePage = (text: string): string => given(`<p>${text}</p><iframe srcdoc="<p>Inside ${text}</p>"></iframe>`)
 
-/** A page whose frame goes to this page of another site once and comes back after a moment. */
-function roundTrip(away: string, backAfterMs: number): string {
+/**
+ * A page whose frame goes to this page of another site once and comes back as soon as it is there. Its parent can't
+ * read it from then on. A frame that is sent back earlier may stay: the browser drops the way back while the frame
+ * changes its process.
+ */
+function roundTrip(away: string): string {
   return given(`<h1>Round trip</h1><form><input id="text" aria-label="Text"></form><iframe id="frame" src="${framePage('the start')}"></iframe><script>
     const go = (host, path) => { document.getElementById('frame').src = 'http://' + host + ':' + location.port + path }
+    const comeBack = () => {
+      if (document.getElementById('frame').contentDocument) setTimeout(comeBack, 5)
+      else go('127.0.0.1', ${JSON.stringify(framePage('the return'))})
+    }
     setTimeout(() => {
       go('localhost', ${JSON.stringify(away)})
-      setTimeout(() => go('127.0.0.1', ${JSON.stringify(framePage('the return'))}), ${backAfterMs})
+      comeBack()
     }, 800)
   </script>`)
 }
@@ -169,7 +229,7 @@ for (const headless of [false, true]) {
     const page = await acting.open(given('<p>Before</p>'))
     const isRead = holdFrameTree(t, page)
     const before = frameSessionRepairs()
-    await acting.agent.navigate(acting.tabId, acting.site.url + roundTrip(framePage('the other site'), 60))
+    await acting.agent.navigate(acting.tabId, acting.site.url + roundTrip(framePage('the other site')))
     await waitFor('the late frame tree', () => thrown.length > 0 || isRead(), 30_000)
     assert.deepEqual(thrown, [])
 

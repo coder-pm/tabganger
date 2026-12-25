@@ -103,8 +103,8 @@ export function sentUserAgents(): number {
 /**
  * With the option `userAgent` the library tells every page, frame and worker its user agent while the browser
  * still holds it, which no public call can do. But it makes up the detailed hints from the string. This puts the
- * ones that were read into that message. Private names of the library are touched only here and in
- * `frame-sessions.ts`.
+ * ones that were read into that message. Private names of the library are touched only here, in
+ * `frame-sessions.ts` and in `frame-objects.ts`.
  *
  * Changes the library once for all sessions of the process. Returns whether it is changed. Never throws: with a
  * library of another shape it changes nothing and warns once.

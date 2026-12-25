@@ -11,6 +11,7 @@ import { log } from '../log.ts'
 import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
 import { LaunchError } from './driver.ts'
+import { keepFrameObjects } from './frame-objects.ts'
 import { keepFrameSessions } from './frame-sessions.ts'
 import { readIdentity, registerIdentity, sendReadHints } from './identity.ts'
 import { installBrowser } from './install.ts'
@@ -645,9 +646,10 @@ export class PatchrightSession implements BrowserSession {
 
 /** One page is enough for the whole process. Without one now the next that comes is taken. */
 function keepSessionsOf(context: BrowserContext): void {
-  if (context.pages().some((page) => keepFrameSessions(page))) return
+  const isKept = (page: Page): boolean => [keepFrameSessions(page), keepFrameObjects(page)].every(Boolean)
+  if (context.pages().some(isKept)) return
   const keep = (page: Page): void => {
-    if (keepFrameSessions(page)) context.off('page', keep)
+    if (isKept(page)) context.off('page', keep)
   }
   context.on('page', keep)
 }

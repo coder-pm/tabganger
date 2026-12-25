@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { known } from '../../src/actions.ts'
+import { ApiError } from '../../src/api/errors.ts'
+import type { Step } from '../../src/jobs.ts'
 import type { Failure } from '../helpers/api.ts'
 import { Agent } from '../helpers/api.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { FakeDriver } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
+import { captureLog } from '../helpers/log.ts'
 
 type Call = (status: number, code: string, body: unknown) => Promise<Failure>
 
@@ -104,4 +108,37 @@ test('a list has 1 to 50 actions', async (t) => {
   assert.match((await call(400, 'bad_request', {})).message, /"actions" is missing/)
   assert.match((await call(400, 'bad_request', { actions: click })).message, /"actions" must be array/)
   await call(400, 'bad_request', { actions: [click], timeoutMs: 300_001 })
+})
+
+const GONE = [
+  'elementHandle.evaluate: Target page, context or browser has been closed',
+  'elementHandle.evaluate: Execution context was destroyed, most likely because of a navigation',
+  'Protocol error (Runtime.callFunctionOn): Cannot find context with specified id',
+]
+
+test('an error of the library about a document that is gone is page_changed while the tab is open', async (t) => {
+  const log = captureLog(t)
+  const step: Step = (work) => work()
+  for (const message of GONE) {
+    const { code, message: text } = await known(new Error(message), 'click', step)
+    assert.equal(code, 'page_changed', message)
+    assert.match(text, /^The action could not be finished\..*Read the content again/)
+  }
+  assert.equal(log(), '')
+})
+
+test('every other error of the library is internal and leaves a line without its text', async (t) => {
+  const log = captureLog(t)
+  const step: Step = (work) => work()
+  for (const error of [new Error('elementHandle.evaluate: secret-marker'), 'secret-marker', undefined]) {
+    assert.equal((await known(error, 'click', step)).code, 'internal')
+  }
+  assert.equal(log().match(/ error an action failed type=click /g)?.length, 3)
+  assert.ok(!log().includes('secret-marker'))
+})
+
+test('a tab that is closed keeps its own answer, whatever the library says', async () => {
+  const closed = new ApiError('tab_not_found', 'closed')
+  const step: Step = () => Promise.reject(closed)
+  for (const message of [...GONE, 'another']) assert.equal(await known(new Error(message), 'click', step), closed)
 })

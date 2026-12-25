@@ -169,6 +169,13 @@ export async function runActions<T extends object>(actions: Action[], tools: Act
   return results
 }
 
+/** What the library says when the document of an element went away during a call. A frame can do that at any time. */
+const DOCUMENT_GONE = [
+  'Target page, context or browser has been closed',
+  'Execution context was destroyed',
+  'Cannot find context with specified id',
+]
+
 /** The browser library's own errors quote selectors and texts, so none of them goes any further. */
 export async function known(error: unknown, type: string, step: Step): Promise<ApiError> {
   if (error instanceof ApiError) return error
@@ -178,11 +185,11 @@ export async function known(error: unknown, type: string, step: Step): Promise<A
   } catch (news) {
     if (news instanceof ApiError) return news
   }
+  const text = 'The action could not be finished. The page may have changed at that moment. Read the content again, then decide how to go on.'
+  // The tab is still open here, so only the page or the frame has changed.
+  if (error instanceof Error && DOCUMENT_GONE.some((one) => error.message.includes(one))) return new ApiError('page_changed', text)
   log.error('an action failed', { type, ...errorFields(error) })
-  return new ApiError(
-    'internal',
-    'The action could not be finished. The page may have changed at that moment. Read the content again, then decide how to go on.',
-  )
+  return new ApiError('internal', text)
 }
 
 /** The part of an element in the page that the functions here use. */
