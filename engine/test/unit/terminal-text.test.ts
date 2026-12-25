@@ -232,7 +232,7 @@ test('a field without a value says why', () => {
   const text = (fields: Partial<SummaryField>): string => printed(form([field(fields)]))
   assert.match(text({ gone: true }), /^Note: no longer on the page$/m)
   assert.match(text({ taken: true }), /^Note: the page took this text$/m)
-  assert.match(text({ taken: true, value: 'rest' }), /^Note: holds less than the agent typed, the page took the rest$/m)
+  assert.match(text({ taken: true, value: 'rest' }), /^Note: the page took a part of this text$/m)
   for (const fields of [{ gone: true }, { taken: true }] as const) assert.doesNotMatch(text(fields), /^Value|^Not everything/m)
   assert.match(text({}), /^Value: could not be shown$[\s\S]*^Not everything is shown here\./m)
   assert.match(text({ value: '' }), /^Value: empty$/m)

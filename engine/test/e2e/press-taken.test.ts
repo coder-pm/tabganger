@@ -114,11 +114,21 @@ test('a bar asks when a text that is gone may have been before it', async (t) =>
 const TAKEN = { value: undefined, byAgent: true, taken: true }
 const wait = (ms: number): object => ({ type: 'wait', ms })
 /** Its script moves the text out at one key. */
-const atKey = (key: string): string =>
-  page(`<textarea id="keys"></textarea>${POST}`, `
+const atKey = (key: string, field = '<textarea id="keys"></textarea>'): string =>
+  page(`${field}${POST}`, `
     let kept = ''
     by('keys').onkeydown = (event) => { if (event.key === '${key}') { kept = by('keys').value; by('keys').value = '' } }
     by('post').onclick = () => post(kept)`)
+/** Its script keeps the text itself and empties the field at each key that is not plain typing. */
+const OWN_TEXT = page(`<textarea id="keys"></textarea>${POST}`, `
+  let [kept, last] = ['', '']
+  by('keys').oninput = () => { kept += by('keys').value.slice(last.length); last = by('keys').value }
+  by('keys').onkeydown = (event) => {
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) return
+    if (event.key === 'Backspace') { event.preventDefault(); kept = kept.slice(0, -1) }
+    last = by('keys').value = ''
+  }
+  by('post').onclick = () => post(kept)`)
 
 test('a text counts when the page takes it at a key that is pressed', async (t) => {
   const acting = await startActing(t)
@@ -168,6 +178,202 @@ test('a text that the engine takes out of a field with a key is not missing', as
   })
 })
 
+test('a text counts when the page takes more than Backspace or Delete can remove', async (t) => {
+  const acting = await startActing(t)
+  const keys = [...'hellox'].map(press)
+  const draft = '<textarea id="keys">draft</textarea>'
+  const leaves = page(`<textarea id="keys"></textarea>${POST}`, `
+    let kept = ''
+    by('keys').oninput = ({ inputType }) => { if (inputType === 'deleteContentBackward') { kept = by('keys').value.slice(0, -1); by('keys').value = by('keys').value.slice(-1) } }
+    by('post').onclick = () => post(kept + by('keys').value)`)
+  for (const [what, path, actions, field, sent] of [
+    ['an editor that keeps the text itself', OWN_TEXT, [type('#keys', 'hellox'), press('Backspace')], TAKEN, 'hello'],
+    ['the same after single keys', OWN_TEXT, [click('#keys'), ...keys, press('Backspace')], TAKEN, 'hello'],
+    ['the same before another key', OWN_TEXT, [type('#keys', 'hellox'), press('Backspace'), press('y')], { ...TAKEN, value: 'y' }, 'helloy'],
+    ['the same before a text that is empty', OWN_TEXT, [type('#keys', 'hellox'), type('#keys', '')], TAKEN, 'hello'],
+    ['the same when the engine empties the field after that', OWN_TEXT, [type('#keys', 'hellox'), press('Backspace'), press('y'), press('Backspace')], TAKEN, 'hello'],
+    ['a page that takes it at Backspace', atKey('Backspace'), [type('#keys', 'hello'), press('Backspace')], TAKEN, 'hello'],
+    ['a page that takes it at Delete', atKey('Delete'), [type('#keys', 'hello'), press('Delete')], TAKEN, 'hello'],
+    ['one letter that Delete does not reach', atKey('Delete'), [click('#keys'), press('k'), press('Delete')], TAKEN, 'k'],
+    ['a letter before an emoji', atKey('Backspace'), [type('#keys', 'a \u{1F44D}'), press('Backspace')], TAKEN, 'a \u{1F44D}'],
+    ['a draft of the user', atKey('Backspace', draft), [click('#keys'), press('Backspace')], TAKEN, 'draft'],
+    ['a page that leaves one letter', leaves, [type('#keys', 'hello'), press('Backspace')], { ...TAKEN, value: 'l' }, 'hell'],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(path)
+      const [question] = await run(acting, [...actions, click('#post')], [true])
+      assert.deepEqual(question?.fields.map(brief), [field])
+      assert.deepEqual(bodies(acting).slice(posts), [sent])
+    })
+  }
+  await t.test('an editable element', async () => {
+    await acting.openNext(page(`<div id="keys" contenteditable></div>${POST}`, `by('keys').onkeydown = ({ key }) => { if (key === 'Backspace') by('keys').textContent = '' }`))
+    const [question] = await run(acting, [type('#keys', 'hello'), press('Backspace'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN])
+  })
+  await t.test('a text that the page takes when the engine selects it', async () => {
+    for (const second of ['', 'ok']) {
+      const posts = acting.site.posts.length
+      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `
+        let kept = ''
+        by('keys').onkeydown = ({ key }) => { if (['Control', 'Meta'].includes(key)) { kept = by('keys').value; by('keys').value = '' } }
+        by('post').onclick = () => post(kept)`))
+      const [question] = await run(acting, [type('#keys', 'hello'), type('#keys', second), click('#post')], [true])
+      assert.deepEqual(question?.fields.map(brief), [{ ...TAKEN, value: second || undefined }])
+      assert.deepEqual(bodies(acting).slice(posts), ['hello'])
+    }
+  })
+})
+
+test('a text that Backspace or Delete can remove is not missing', async (t) => {
+  const acting = await startActing(t)
+  const field = (html: string): string => page(html + POST)
+  const area = field('<textarea id="keys"></textarea>')
+  const editor = field('<div id="keys" contenteditable></div>')
+  const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+  const all = [press('Control+A'), press('Backspace')]
+  for (const [what, path, actions] of [
+    ['one character', area, [click('#keys'), press('k'), press('Backspace')]],
+    ['one in front of the cursor', area, [click('#keys'), press('k'), press('Home'), press('Delete')]],
+    ['a selection', area, [type('#keys', 'hello'), ...all]],
+    ['a text that is replaced by an empty one', area, [type('#keys', 'hello'), type('#keys', '')]],
+    ['a joined emoji', area, [type('#keys', FAMILY), press('Backspace')]],
+    ['one character of an editor', editor, [click('#keys'), press('k'), press('Backspace')]],
+    ['a selection in an editor', editor, [type('#keys', 'one\n\n\ntwo'), ...all]],
+    ['a joined emoji in an editor', editor, [type('#keys', FAMILY), press('Backspace')]],
+    ['one digit of a number', field('<input id="keys" type="number">'), [type('#keys', '5'), press('Backspace')]],
+    ['a number', field('<input id="keys" type="number">'), [type('#keys', '512'), ...all]],
+    ['the sign that is left of a number', field('<input id="keys" type="number">'), [type('#keys', '-5'), press('Backspace'), press('Backspace')]],
+    ['a date part by part', field('<input id="keys" type="date">'), [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...[...'12252026'].map(press), press('Backspace'), press('ArrowLeft'), press('Backspace'), press('ArrowLeft'), press('Backspace')]],
+    ['one character of an address', field('<input id="keys" type="email">'), [click('#keys'), press('k'), press('Backspace')]],
+    ['an address', field('<input id="keys" type="email">'), [type('#keys', 'a@example.com'), ...all]],
+    ['a password', field('<input id="keys" type="password">'), [type('#keys', 'hello'), ...all]],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await run(acting, [...actions, click('#post')])
+    })
+  }
+  await t.test('and the rest of it is shown without a mark', async () => {
+    for (const path of [area, editor]) {
+      await acting.openNext(path)
+      const [question] = await run(acting, [type('#keys', 'hello'), press('Backspace'), press('ArrowLeft'), press('Delete'), press('Backspace'), click('#post')], [false], 403)
+      assert.deepEqual(question?.fields.map(brief), [{ value: 'he', byAgent: true }])
+    }
+  })
+  await t.test('in a shadow root', async () => {
+    for (const html of ['<textarea></textarea>', '<input type="number">', '<input type="email">', '<div contenteditable></div>']) {
+      await acting.openNext(page(`<div id="host"></div>${POST}`, `by('host').attachShadow({ mode: 'open' }).innerHTML = '${html}'; by('host').shadowRoot.firstChild.focus()`))
+      await run(acting, [press('4'), press('2'), ...all, click('#post')])
+    }
+  })
+})
+
+test('a number or a date that is not complete still counts', async (t) => {
+  const acting = await startActing(t)
+  /** Its script keeps the last value that the field had. */
+  const keeps = (kind: string): string => page(`<input id="keys" type="${kind}">${POST}`, `
+    let kept
+    by('keys').oninput = () => { if (by('keys').value) kept = by('keys').value }
+    by('post').onclick = () => post(kept)`)
+  const date = [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...[...'12252026'].map(press)]
+  for (const [what, kind, actions, sent] of [
+    ['a letter after a number', 'number', [type('#keys', '512'), press('e')], '512'],
+    ['the same before Tab', 'number', [type('#keys', '512'), press('e'), press('Tab')], '512'],
+    ['a minus after a number', 'number', [click('#keys'), press('5'), press('-')], '5'],
+    ['another month', 'date', [...date, press('ArrowLeft'), press('ArrowLeft'), press('0')], '2026-01-25'],
+    ['a part that is removed', 'date', [...date, press('Backspace')], '2026-12-25'],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(keeps(kind))
+      const [question] = await run(acting, [...actions, click('#post')], [true])
+      assert.deepEqual(question?.fields.map(brief), [{ value: '', byAgent: true }])
+      assert.deepEqual(bodies(acting).slice(posts), [sent])
+    })
+  }
+})
+
+test('a text that an arrow key puts into the field is not a part of another one', async (t) => {
+  const acting = await startActing(t)
+  await t.test('suggestions', async () => {
+    await acting.openNext(page(`<input id="keys" role="combobox">${POST}`, `
+      const names = ['Frankfurt am Main', 'Frankfurt Oder']
+      by('keys').onkeydown = (event) => { if (event.key === 'ArrowDown') { event.preventDefault(); by('keys').value = names.shift() } }`))
+    const [question] = await run(acting, [type('#keys', 'Fra'), press('ArrowDown'), press('ArrowDown'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: 'Frankfurt Oder', byAgent: true }])
+  })
+  await t.test('a stepper', async () => {
+    await acting.openNext(page(`<input id="keys" role="spinbutton">${POST}`, `by('keys').onkeydown = ({ key }) => { if (key === 'ArrowDown') by('keys').value -= 1 }`))
+    const [question] = await run(acting, [type('#keys', '10'), press('ArrowDown'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: '9', byAgent: true }])
+  })
+})
+
+test('a field that only has the letters of a text in it does not stand for it', async (t) => {
+  const acting = await startActing(t)
+  const code = page(`<input id="other" type="search" value="order 4711"><input id="keys">${POST}`, `
+    let kept
+    by('keys').oninput = () => { kept = by('keys').value; if (kept === '4711') { by('keys').remove(); by('other').focus() } }
+    by('post').onclick = () => post(kept)`)
+  for (const [what, actions] of [
+    ['single keys', [click('#keys'), ...[...'4711'].map(press)]],
+    ['a type', [type('#keys', '4711')]],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(code)
+      const [question] = await run(acting, [...actions, click('#post')], [true])
+      assert.deepEqual(question?.fields.map(brief), [{ value: '4711', byAgent: true, gone: true }])
+      assert.deepEqual(bodies(acting).slice(posts), ['4711'])
+    })
+  }
+})
+
+test('a text that an allowed press listed may leave its field at a key that writes nothing', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<textarea id="keys"></textarea>${POST}`, `by('keys').onkeydown = ({ key }) => { if (key === 'Escape') by('keys').value = '' }`))
+  const [question] = await run(acting, [type('#keys', 'one'), click('#post'), click('#keys'), press('Escape'), click('#next')], [true])
+  assert.deepEqual(question?.fields.map(brief), [{ value: 'one', byAgent: true }])
+})
+
+test('a field that is gone stops counting after an allowed press that showed it as gone', async (t) => {
+  const acting = await startActing(t)
+  const cancel = page(`<div id="box"><textarea id="keys"></textarea><button id="cancel">Cancel</button></div><label><input type="checkbox"> <span id="help">Help</span></label>${POST}`, `
+    const box = by('box')
+    by('cancel').onclick = () => box.remove()
+    by('next').ondblclick = () => document.body.append(box)`)
+  const [here, gone] = [{ value: 'one', byAgent: true }, { value: 'one', byAgent: true, gone: true }]
+  const shown = (questions: Awaited<ReturnType<typeof run>>): object[][] => questions.map(({ fields }) => fields.map(brief))
+  await t.test('an editor with Cancel', async () => {
+    await acting.openNext(cancel)
+    const questions = await run(acting, [type('#keys', 'one'), click('#cancel'), click('#next'), click('#help'), click('#post')], [true, true])
+    assert.deepEqual(shown(questions), [[here], [gone]])
+  })
+  await t.test('and counts after a press that was not allowed', async () => {
+    await acting.openNext(cancel)
+    await run(acting, [type('#keys', 'one'), click('#cancel'), click('#next')], [true, false], 403)
+    assert.deepEqual(shown(await run(acting, [click('#help')], [false], 403)), [[gone]])
+  })
+  await t.test('and counts again when the page puts it back', async () => {
+    const tab = await acting.openNext(cancel.replace(encodeURIComponent('<textarea id="keys"></textarea>'), encodeURIComponent('<input id="keys">')))
+    await run(acting, [type('#keys', 'one'), click('#cancel'), click('#next'), click('#post')], [true, true])
+    await tab.evaluate(`document.getElementById('next').dispatchEvent(new Event('dblclick'))`)
+    assert.deepEqual(shown(await run(acting, [click('#post')], [false], 403)), [[here]])
+  })
+  for (const [what, script] of [
+    ['at once', `by('box').remove()`],
+    ['a moment later', `setTimeout(() => by('box').remove(), 300)`],
+  ] as const) {
+    await t.test(`and at once when the page empties it at an allowed Enter and removes it ${what}`, async () => {
+      await acting.openNext(page(`<div id="box"><input id="keys"></div>${POST}`, `by('keys').onkeydown = ({ key }) => { if (key === 'Enter') { by('keys').value = ''; ${script} } }`))
+      const questions = await run(acting, [type('#keys', 'one'), press('Enter'), wait(500), click('#next'), click('#post')], [true])
+      assert.deepEqual(shown(questions), [[here]])
+    })
+  }
+})
+
 test('a key counts for the field that had the focus before it', async (t) => {
   const acting = await startActing(t)
   await t.test('the page takes the focus away', async () => {
@@ -215,6 +421,17 @@ test('a field that the page empties later counts', async (t) => {
     await acting.openNext(page(`<div role="tablist"><button id="show" role="tab">Preview</button></div><textarea id="keys"></textarea><p id="shown"></p>${POST}`, `by('show').onclick = () => { by('shown').textContent = by('keys').value; by('keys').value = '' }`))
     const [question] = await run(acting, [type('#keys', 'hello'), click('#show'), click('#post')], [false], 403)
     assert.deepEqual(question?.fields.map(brief), [TAKEN])
+  })
+  await t.test('while the engine types into another one', async () => {
+    const back = page(`<input id="first"><input id="second">${POST}`, `by('second').oninput = () => { by('first').value = ''; by('second').remove(); by('first').focus() }`)
+    const second = { value: 'k', byAgent: true, gone: true }
+    await acting.openNext(back)
+    const [question] = await run(acting, [type('#first', 'hello'), type('#second', 'k'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN, second])
+    // An allowed press has listed the text.
+    await acting.openNext(back)
+    const questions = await run(acting, [type('#first', 'hello'), click('#next'), type('#second', 'k'), click('#post')], [true, true])
+    assert.deepEqual(questions[1]?.fields.map(brief), [second])
   })
   await t.test('when it loses the focus', async () => {
     await acting.openNext(page(`<input id="to"><span id="chip"></span><textarea id="body"></textarea>${POST}`, `by('to').onblur = () => { if (by('to').value) by('chip').textContent = by('to').value; by('to').value = '' }`))

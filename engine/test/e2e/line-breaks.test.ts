@@ -4,6 +4,7 @@ import { startActing } from '../helpers/acting.ts'
 import { bodies, brief, click, page, run, type } from '../helpers/presses.ts'
 
 const TOOK = 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.'
+const TOOK_LATER = 'The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else.'
 const EVENTS = `const events = []; for (const kind of ['keydown', 'keypress', 'keyup']) addEventListener(kind, (event) => { events.push(kind + ' ' + event.key); by('events').textContent = events.join(', ') }, true)`
 const AREA = '<textarea id="text"></textarea><p id="events"></p><button id="post">Post</button>'
 const EDITOR = '<div id="text" contenteditable style="min-height:20px"></div><button id="post">Post</button>'
@@ -115,7 +116,8 @@ test('typing stops at the next line break when the page takes the text a moment 
   }
   await t.test('also after the last character', async () => {
     await acting.openNext(editor(50))
-    await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
+    const { message } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
+    assert.equal(message, TOOK_LATER)
     const [question] = await run(acting, [click('#post')], [false], 403)
     assert.deepEqual([question?.fields[0]?.byAgent, question?.fields[0]?.taken], [true, true])
   })
@@ -131,4 +133,49 @@ test('typing stops when the page takes a line without a letter', async (t) => {
   await acting.open(page(EDITOR, `by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); post(by('text').innerText); by('text').textContent = '' }`))
   await acting.fails(409, 'page_changed', [type('#text', '\u{1F44D}\n!!\ntwo')])
   assert.deepEqual(bodies(acting), ['\u{1F44D}'])
+})
+
+test('typing stops when a later line has the letters of the line that the page took', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const chat = (after: string): string => page(EDITOR, `by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); const sent = by('text').innerText; post(sent); setTimeout(() => { ${after} }, 100) }`)
+  const empties = chat(`by('text').textContent = ''`)
+  const takesOut = chat(`by('text').textContent = by('text').innerText.slice(sent.length); getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`)
+  for (const [what, path] of [['an editor that empties itself', empties], ['an editor that takes out what it sent', takesOut]] as const) {
+    for (const lines of [
+      ['hi', 'this is a test', 'which thing is this', 'while I wait'],
+      ['ha', 'ha', 'ha', 'ha'],
+      ['a', 'banana', 'a', 'can'],
+      ['\u{1F44B}', 'how are you', 'see you soon'],
+      ['\u{1F44B}', '\u{1F44B}', '\u{1F44B}'],
+    ]) {
+      await t.test(`${what}, ${lines.slice(0, 2).join(' and ')}`, async () => {
+        const posts = acting.site.posts.length
+        await acting.openNext(path)
+        const { message } = await acting.fails(409, 'page_changed', [type('#text', lines.join('\n'))])
+        assert.equal(message, TOOK)
+        assert.deepEqual(bodies(acting).slice(posts), lines.slice(0, 1))
+      })
+    }
+  }  await t.test('an editor that puts a name with the letters into the empty field', async () => {
+    const posts = acting.site.posts.length
+    await acting.openNext(chat(`by('text').textContent = '@chip '; getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`))
+    await acting.fails(409, 'page_changed', [type('#text', 'hi\none more\ntwo more')])
+    assert.deepEqual(bodies(acting).slice(posts), ['hi'])
+  })
+})
+
+test('typing goes on when nothing of the text has left the field', async (t) => {
+  const acting = await startActing(t)
+  for (const [what, path, text, held] of [
+    ['lines that repeat', AREA, 'ha\nha\nha', 'ha\nha\nha'],
+    ['a draft that ends like the text', '<textarea id="text">ha</textarea>', 'ha\nha\nha', 'haha\nha\nha'],
+    ['a text that the page puts in front', page(AREA, `by('text').oninput = () => { if (by('text').value === 'one\\n') by('text').value = 'Dear all\\none\\n' }`), 'one\ntwo\nthree', 'Dear all\none\ntwo\nthree'],
+    ['a field that takes only a few characters', '<textarea id="text" maxlength="5"></textarea>', 'hello\nworld\nagain', 'hello'],
+  ] as const) {
+    await t.test(what, async () => {
+      const tab = await acting.openNext(path.startsWith('<') ? page(path) : path)
+      await acting.act([{ ...type('#text', text), clear: false }])
+      assert.equal(await tab.inputValue('#text'), held)
+    })
+  }
 })

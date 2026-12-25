@@ -205,10 +205,10 @@ public struct ApprovalView: Equatable, Sendable {
             marks.append("no longer on the page" + (field["value"] == nil ? "" : ", this is what it held"))
         }
         if field["taken"] == .bool(true) {
-            // With a value the field holds only a part of what the agent typed.
+            // With a value the field still holds the rest. The agent or the user can have written it.
             marks.append(
                 field["value"] == nil
-                    ? "the page took this text" : "holds less than the agent typed")
+                    ? "the page took this text" : "the page took a part of this text")
         }
         if let frame = field["frame"] {
             marks.append("in a frame of \(shownHost(frame.string) ?? pageText(frame).text)")

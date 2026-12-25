@@ -143,11 +143,13 @@ export interface PageTools {
    * `afterTyping` the field counts as one whose text the page took. `press` is the last one that the user allowed.
    */
   beforeTyping(node: unknown, clear: boolean, press: number | null): void
+  /** Right after the engine has selected the text to remove it. If the text is gone by then, the page took it. */
+  lookAtSelected(): void
   /**
-   * Whether the text is in the field or in the one that the page has put in its place, by its letters and
-   * digits. `taken`: also `seen` is not, which was in it before.
+   * Whether the page took a text that the field held at an earlier look, out of the field and out of the one that it
+   * has put in its place. `text` is what was typed so far. If one of them holds that, it is what later looks go by.
    */
-  lookAtTyped(text: string, seen: string): 'held' | 'taken' | 'other'
+  lookAtTyped(text: string): boolean
   /**
    * Whether the field now holds that and the text. Null when it does or when the page is another one. With
    * `isTaken` the page is known to have taken the text.
@@ -1101,29 +1103,52 @@ ${PAGE_PRESSES}
     beforeTyping(node, clear, press) {
       const field = isA(node, 'input', 'textarea') ? node : outermostEditable(node)
       settleMark(field, press)
-      const taken = marks.get(field)?.taken ?? null
-      typed = { field, before: clear ? '' : typedIn(field), taken }
+      const mark = marks.get(field)
+      const taken = mark?.taken ?? null
+      // What the page may take at a key, see settleKey.
+      const isFree = mark ? mark.mayBeEmpty : !isForLongTexts(field)
+      typed = { field, before: clear ? '' : typedIn(field), taken, press, held: isFree ? '' : heldIn(field), seen: '', at: 0 }
       markField(field, { taken: taken ?? newTaken() })
     },
-    lookAtTyped(text, seen) {
-      if (!typed) return 'other'
-      const fields = [typed.field, focusedField()].filter((one) => one !== null && isHere(one))
-      const isHeld = (one) => lettersOf(one) === '' || fields.some((field) => holds(field, one))
-      return isHeld(text) ? 'held' : isHeld(seen) ? 'other' : 'taken'
+    lookAtSelected() {
+      if (typed && isShorter(heldIn(typed.field), typed.held)) typed.taken ??= newTaken()
+    },
+    lookAtTyped(text) {
+      if (!typed) return false
+      const { seen, at } = typed
+      const texts = [typed.field, focusedField()].filter((one) => one !== null && isHere(one)).map(heldIn)
+      const letters = lettersOf(seen)
+      // The engine types at the end.
+      const placeIn = (held) => lettersLike(held, text).lastIndexOf(lettersOf(text))
+      const hasKept = (held) => {
+        // With the whole text in it nothing is missing. That does not tell whether a first line without letters is there.
+        if (wordsOf(seen) !== '' && placeIn(held) >= at) return true
+        const now = lettersLike(held, seen)
+        // A later line can begin with the same letters. Then the field has nothing but what was typed since.
+        return now.startsWith(letters, at) && !lettersLike(text, seen).slice(letters.length).endsWith(now.slice(at))
+      }
+      if (letters !== '' && !texts.some(hasKept)) return true
+      const holder = texts.find((held) => placeIn(held) >= 0)
+      if (holder !== undefined) Object.assign(typed, { seen: text, at: placeIn(holder) })
+      return false
     },
     afterTyping(text, isTaken = false) {
       if (!typed) return null
-      const { field, before, taken } = typed
+      const { field, before, taken, press } = typed
       typed = null
       const now = typedIn(field)
       const focus = focusedField()
-      if (focus && focus !== field) markField(focus)
+      if (focus && focus !== field) {
+        settleMark(focus, press)
+        markField(focus)
+      }
       const whole = before + text
       // One that takes only so many characters has not lost the others.
       const isFull = isA(field, 'input', 'textarea') && field.value.length === field.maxLength && whole.startsWith(field.value)
-      markField(field, { taken: taken ?? (isTaken || (isShorter(heldIn(field), whole) && !isFull) ? newTaken() : null) })
+      const isLess = isShorter(heldIn(field), whole) && !isFull
+      markField(field, { taken: taken ?? (isTaken || isLess ? newTaken() : null), mayBeEmpty: lettersOf(whole) === '' })
       // The page has put the one with the focus in its place, which has the text now.
-      if (!isHere(field) && !taken && focus && focus !== field && !isEmptyField(focus) && holds(focus, whole)) marks.delete(field)
+      if (!isHere(field) && !taken && focus && focus !== field && !isEmptyField(focus) && holdsOnly(focus, whole)) marks.delete(field)
       if (isA(field, 'input', 'textarea')) return now === before + text ? null : 'text'
       const wanted = before + plainText(text)
       if (now === wanted) return null
@@ -1182,7 +1207,7 @@ ${PAGE_PRESSES}
       const field = focusedField()
       if (!field) return 'none'
       settleMark(field, press)
-      keyed = { field, before: heldIn(field), selected: String(getSelection()) }
+      keyed = { field, before: heldIn(field), wasEmpty: isEmptyField(field), parts: partsOf(field) }
       return 'field'
     },
     afterKey: settleKey,

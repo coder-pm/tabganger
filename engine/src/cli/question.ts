@@ -170,7 +170,7 @@ class QuestionText {
       ...(byAgent ? ['written by the agent'] : isPress ? ['was already there'] : []),
       ...(hidden ? ['hidden on the page'] : []),
       ...(gone ? [hasValue ? 'no longer on the page, the value is what it held' : 'no longer on the page'] : []),
-      ...(taken ? [hasValue ? 'holds less than the agent typed, the page took the rest' : 'the page took this text'] : []),
+      ...(taken ? [hasValue ? 'the page took a part of this text' : 'the page took this text'] : []),
       ...(checked === undefined ? [] : [checked ? 'ticked' : 'not ticked']),
       ...(disabled ? ['not sent because it is turned off'] : []),
       ...(name === '' && label === '' ? ['no name'] : []),

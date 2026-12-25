@@ -332,6 +332,7 @@ export class Runner<T> {
     if (!clear) await this.hand.pressKeyIn(element, textEndKey(process.platform, isNumber))
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
+      await this.hand.with(element, () => callPage(frame, 'lookAtSelected'))
       await this.hand.pressKeyIn(element, 'Backspace')
     }
     const look = this.#watchTyped(frame)
@@ -341,7 +342,7 @@ export class Runner<T> {
       await look(typed)
     })
     // The page can have taken the text a moment after the last line break.
-    if (lines.includes('\n')) await look(lines)
+    if (lines.includes('\n')) await look(lines, true)
     // The last character may have led to another page.
     if (this.#tools.happenings.leaving) return
     const differs = await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))
@@ -356,19 +357,18 @@ export class Runner<T> {
    * is that of an editor that takes each key. One that lacks only the last words is that of a page that
    * corrects them.
    */
-  #watchTyped(frame: Frame): (typed: string) => Promise<void> {
-    let seen = ''
-    return async (typed) => {
+  #watchTyped(frame: Frame): (typed: string, isAll?: boolean) => Promise<void> {
+    return async (typed, isAll = false) => {
       // A page that is gone is noticed at the next key.
       if (this.#tools.happenings.leaving) return
-      const found = await this.#step(() => callPage(frame, 'lookAtTyped', typed, seen).catch(() => 'other'))
-      if (found === 'held') seen = typed
-      if (found !== 'taken') return
+      if (!(await this.#step(() => callPage(frame, 'lookAtTyped', typed).catch(() => false)))) return
       await this.#step(() => callPage(frame, 'afterTyping', typed, true).catch(() => null))
       await this.#tools.submits.noteTyped(frame)
       throw new ApiError(
         'page_changed',
-        'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
+        isAll
+          ? 'The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else.'
+          : 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
       )
     }
   }

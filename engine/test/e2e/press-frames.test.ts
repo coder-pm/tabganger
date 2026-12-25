@@ -146,7 +146,7 @@ const withKey = (script: string): string =>
 
 test('a text in a frame counts when the page takes it at a key', async (t) => {
   const acting = await startActing(t)
-  for (const [key, name] of [['Space', ' '], ['Tab', 'Tab'], ['Escape', 'Escape'], ['ArrowUp', 'ArrowUp']] as const) {
+  for (const [key, name] of [['Space', ' '], ['Tab', 'Tab'], ['Escape', 'Escape'], ['ArrowUp', 'ArrowUp'], ['Backspace', 'Backspace']] as const) {
     await t.test(key, async () => {
       await acting.openNext(withKey(`key.onkeydown = (event) => { if (event.key === '${name}') key.value = '' }`))
       const [question] = await run(acting, [{ type: 'type', ref: await boxOf(acting), text: 'hello' }, press(key), click('#post')], [false], 403)

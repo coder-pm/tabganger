@@ -176,10 +176,14 @@ final class ApprovalViewTests: XCTestCase {
         XCTAssertEqual(lines(bare.fields), ["Fields: [Could not be shown]"])
     }
 
-    func testAFieldThatHoldsLessThanTheAgentTyped() throws {
+    func testAFieldThatThePageTookAPartOf() throws {
         let view = try press(
             #"[{"name":"n","label":"","type":"text","value":"rest","length":4,"masked":false,"hidden":false,"byAgent":true,"taken":true}]"#)
-        XCTAssertEqual(lines(view.fields), ["n (text, written by the agent, holds less than the agent typed): rest"])
+        XCTAssertEqual(lines(view.fields), ["n (text, written by the agent, the page took a part of this text): rest"])
+        // Also a draft that the agent did not write.
+        let draft = try press(
+            #"[{"name":"n","label":"","type":"text","value":"rest","length":4,"masked":false,"hidden":false,"taken":true}]"#)
+        XCTAssertEqual(lines(draft.fields), ["n (text, was already there, the page took a part of this text): rest"])
     }
 
     func testAFieldThatWentAwayWithItsFrameHasNoValue() throws {
@@ -217,7 +221,7 @@ final class ApprovalViewTests: XCTestCase {
         ].joined(separator: ",")
         let shown = [
             "a": "written by the agent", "b": "no longer on the page, this is what it held",
-            "c": "holds less than the agent typed", "d": "in a frame of data: (not a web address)",
+            "c": "the page took a part of this text", "d": "in a frame of data: (not a web address)",
         ]
         for (view, others, rest) in [
             (try form("[\(fields)]"), "", "e (text): v"),

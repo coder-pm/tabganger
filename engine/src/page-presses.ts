@@ -66,16 +66,18 @@ export const PAGE_PRESSES = String.raw`
   // Fields with a text. A mark says that the engine wrote into the field or that the page took its text.
 
   /**
-   * By field: { byAgent, taken, press, mayBeEmpty, isEmptied, text }. The press is the last one whose question
-   * listed the field. Taken is null or { press }: the page took the text of the field or a part of it. It has a
-   * press of its own, because the next text in the field does not bring back the one that was taken. An empty
-   * field with mayBeEmpty does not count: the engine emptied it or the user has allowed a press that listed it.
-   * No text is kept, except for a field that went away before its last text was in it.
+   * By field: { byAgent, taken, press, gonePress, mayBeEmpty, mayBeGone, isEmptied, text }. The press is the last
+   * one whose question listed the field and gonePress the last one whose question showed it as gone. Taken is null
+   * or { press }: the page took the text of the field or a part of it. It has a press of its own, because the next
+   * text in the field does not bring back the one that was taken. An empty field with mayBeEmpty does not count: the
+   * engine emptied it or the user has allowed a press that listed it. One that is gone does not count with
+   * mayBeGone. No text is kept, except for a field that went away before its last text was in it.
    */
   const marks = new Map()
-  const markField = (node, { byAgent = true, taken = marks.get(node)?.taken ?? null, press = null, text = null } = {}) => {
-    marks.set(node, { byAgent, taken, press, mayBeEmpty: false, isEmptied: false, text })
-    marks.get(node).mayBeEmpty = isEmptyField(node)
+  /** An empty field alone does not say who emptied it. Without mayBeEmpty that is what was known before. */
+  const markField = (node, { byAgent = true, taken = marks.get(node)?.taken ?? null, press = null, text = null, mayBeEmpty = marks.get(node)?.mayBeEmpty ?? true } = {}) => {
+    marks.set(node, { byAgent, taken, press, gonePress: null, mayBeEmpty: false, mayBeGone: false, isEmptied: false, text })
+    marks.get(node).mayBeEmpty = mayBeEmpty && isEmptyField(node)
   }
   const newTaken = () => ({ press: null })
   /** Brings the mark up to date with what the page has done since the last look. The press is the last one that the user allowed. */
@@ -83,6 +85,7 @@ export const PAGE_PRESSES = String.raw`
     const mark = marks.get(node)
     if (!mark) return
     if (press !== null && mark.press === press) mark.mayBeEmpty = true
+    if (press !== null && mark.gonePress === press) mark.mayBeGone = true
     if (press !== null && mark.taken?.press === press) mark.taken = null
     if (!mark.mayBeEmpty && !mark.taken && isEmptyField(node)) mark.taken = newTaken()
   }
@@ -119,9 +122,11 @@ export const PAGE_PRESSES = String.raw`
     if (isA(field, 'input', 'textarea')) return field.value
     return isHere(field) && isShown(field) ? readEditor(field).text : undrawnText(field)
   }
+  /** The browser itself shows a number or a date that is not complete and gives no value for it. */
+  const isIncomplete = (field) => isA(field, 'input') && field.validity.badInput
   const isEmptyField = (field) => {
     if (heldIn(field).trim() !== '') return false
-    if (isA(field, 'input', 'textarea')) return true
+    if (isA(field, 'input', 'textarea')) return !isIncomplete(field)
     const isDrawn = isHere(field) && isShown(field)
     const placeholders = isDrawn ? readEditor(field).placeholders : []
     return ![...all(field, 'img, picture, video, audio, canvas, svg, object, embed, iframe, [contenteditable="false" i]')].some(
@@ -155,7 +160,7 @@ export const PAGE_PRESSES = String.raw`
       const isTaken = Boolean(mark?.taken)
       if (mark && !isGone) mark.isEmptied = isEmpty && !isTaken
       // One that was empty on the page before it went away held nothing.
-      if (isGone ? mark.isEmptied : isEmpty && !isTaken) continue
+      if ((isEmpty && !isTaken) || (isGone && (mark.isEmptied || mark.mayBeGone))) continue
       if (isSearch(node) && !searchesWith(node, pressed)) continue
       counted.push({ node, byAgent: Boolean(mark?.byAgent), isGone, isTaken })
     }
@@ -165,7 +170,13 @@ export const PAGE_PRESSES = String.raw`
   /** Those that a question lists. None without its count. */
   const countedFor = (one) => (one.count ? countedFields(one.count, pressedIn(one)) : [])
   const noteListed = (counted, press) => {
-    for (const { node } of counted) for (const one of [marks.get(node), marks.get(node)?.taken]) if (one) one.press = press
+    for (const { node, isGone } of counted) {
+      const mark = marks.get(node)
+      if (!mark) continue
+      mark.press = press
+      if (mark.taken) mark.taken.press = press
+      if (isGone) mark.gonePress = press
+    }
   }
   const describeCounted = ({ node, byAgent, isGone, isTaken }) => {
     const facts = isA(node, 'input', 'textarea')
@@ -176,46 +187,86 @@ export const PAGE_PRESSES = String.raw`
 
   // Keys
 
-  /** What the field with the focus held before a key: { field, before, selected }. The text stays here, because it can be a secret. */
+  /** What the field with the focus held before a key: { field, before, wasEmpty, parts }. The text stays here, because it can be a secret. */
   let keyed = null
-  /** The browser itself shows a number or a date that is not complete and gives no value for it. */
-  const isIncomplete = (field) => isA(field, 'input') && field.validity.badInput
-  /** With the text that the key should have left. Such a number or date changes as a whole at each key, so only an empty one was taken. */
-  const isTakenAtKey = (field, now, whole) =>
-    isA(field, 'input') && ${JSON.stringify(WHEEL_TYPES)}.includes(field.type) ? now === '' && whole !== '' && !isIncomplete(field) : isShorter(now, whole)
+  const segmenter = new Intl.Segmenter()
+  /** The characters as the user sees them, such as an emoji that is joined from several. */
+  const charactersOf = (text) => [...segmenter.segment(text)].map(({ segment }) => segment)
+  /** What is before the cursor or the selection of the field, what is selected and what comes after it. */
+  const partsOf = (field) => {
+    if (isA(field, 'input', 'textarea')) {
+      const { value, selectionStart: from, selectionEnd: to } = field
+      // An input for a number or an email address does not say where its cursor is.
+      if (from === null) return { left: value, selected: String(getSelection()), right: value, isExact: false }
+      return { left: value.slice(0, from), selected: value.slice(from, to), right: value.slice(to), isExact: true }
+    }
+    const root = rootOf(field)
+    const selection = root === document ? getSelection() : root.getSelection()
+    if (selection.rangeCount === 0) return { left: '', selected: '', right: '', isExact: true }
+    const { startContainer, startOffset, endContainer, endOffset } = selection.getRangeAt(0)
+    const [left, right] = [new Range(), new Range()]
+    for (const side of [left, right]) side.selectNodeContents(field)
+    left.setEnd(startContainer, startOffset)
+    right.setStart(endContainer, endOffset)
+    return { left: plainText(String(left)), selected: plainText(String(selection)), right: plainText(String(right)), isExact: true }
+  }
+  /** What the field should hold after the key. Backspace and Delete remove the selection or one character. */
+  const textAfter = (key, character, before, { left, selected, right, isExact }) => {
+    const removes = key === 'Backspace' || key === 'Delete'
+    let removed = removes || character !== '' || key === 'Enter' ? selected : ''
+    if (removes && selected === '') {
+      const beside = charactersOf(key === 'Backspace' ? left.slice(-100) : right.slice(0, 100))
+      if (key === 'Backspace') beside.reverse()
+      removed = (isExact ? null : beside.find((one) => wordsOf(one) !== '')) ?? beside[0] ?? ''
+      if (key === 'Backspace') left = left.slice(0, left.length - removed.length)
+    }
+    const at = before.startsWith(left + removed) ? left.length : before.lastIndexOf(removed)
+    // The lines of an editor are not in its parts.
+    if (at < 0) return isExact ? left + character + right : character
+    return before.slice(0, at) + character + before.slice(at + removed.length)
+  }
+  /**
+   * With the text that the key should have left. A number or a date changes as a whole at each key and an arrow key
+   * can put another text into any field, so there only an empty one was taken.
+   */
+  const isTakenAtKey = (key, field, now, whole) => {
+    const isOther = (isA(field, 'input') && ${JSON.stringify(WHEEL_TYPES)}.includes(field.type)) || (isHere(field) && ['ArrowUp', 'ArrowDown'].includes(key))
+    return isOther ? isEmptyField(field) && lettersOf(whole) !== '' : isShorter(now, whole)
+  }
   /**
    * Compares the field that had the focus before the key with what it held then. Returns whether the key or the
    * page has changed what counts.
    */
   const settleKey = (key) => {
-    const { field, before, selected } = keyed ?? { field: null, before: '', selected: '' }
+    const { field, before, wasEmpty, parts } = keyed ?? { field: null }
     keyed = null
     const character = key === 'Space' ? ' ' : [...key].length === 1 ? key : ''
     const removes = key === 'Backspace' || key === 'Delete'
-    const writes = character !== '' || removes || key === 'Enter' || key === 'ArrowUp' || key === 'ArrowDown'
+    const writes = character !== '' || removes || ['Enter', 'ArrowUp', 'ArrowDown'].includes(key)
     const focus = character === '' ? null : focusedField()
     // The page can have put the key into another field.
     const other = focus !== field && focus && !isEmptyField(focus) ? focus : null
     if (other) markField(other)
     if (!field) return other !== null
-    // What the engine takes away itself is not missing. A selected text of a password field is only as long as the text.
-    const isReplaced = selected !== '' && (character !== '' || key === 'Enter')
-    const rest = !isReplaced ? before : before.includes(selected) ? before.replace(selected, '') : before.slice(selected.length)
-    const whole = removes ? '' : rest + character
+    // What the engine takes away itself is not missing.
+    const whole = textAfter(key, character, before, parts)
     const [now, isGone, mark] = [heldIn(field), !isHere(field), marks.get(field)]
-    const isLess = isTakenAtKey(field, now, whole)
+    const isLess = isTakenAtKey(key, field, now, whole)
     // A field can refuse a character and keep the others. What an allowed press listed may go at any key that writes nothing.
     const isTaken = isLess && !isGone && (now !== before || now.trim() === '') && (character !== '' || !mark?.mayBeEmpty)
-    const hasChanged = character !== '' || isTaken || (writes && now !== before) || (isGone && (!mark || isLess))
+    // The last sign of a number that is not complete leaves the value as it was.
+    const isCleared = removes && !wasEmpty && isEmptyField(field)
+    const hasChanged = character !== '' || isTaken || isCleared || (writes && now !== before) || (isGone && (!mark || isLess))
     const hasText = !isEmptyField(field) || isTaken || (isGone && lettersOf(whole) !== '')
     // Without a key that writes, a text counts where it did before.
     const isCounted = mark || (writes ? hasText : isForLongTexts(field) && lettersOf(before) !== '')
     if (!hasChanged || !isCounted) return other !== null
     const taken = mark?.taken ?? (isTaken ? newTaken() : null)
     const press = writes ? null : (mark?.press ?? null)
-    markField(field, { byAgent: writes || Boolean(mark?.byAgent), taken, press, text: isGone && isLess ? whole : null })
+    const mayBeEmpty = lettersOf(whole) === '' || Boolean(mark?.mayBeEmpty)
+    markField(field, { byAgent: writes || Boolean(mark?.byAgent), taken, press, text: isGone && isLess ? whole : null, mayBeEmpty })
     // The page has put the other one in its place, which has the text now.
-    if (isGone && !taken && other && holds(other, whole)) marks.delete(field)
+    if (isGone && !taken && other && holdsOnly(other, whole)) marks.delete(field)
     return true
   }
 
@@ -363,7 +414,7 @@ export const PAGE_PRESSES = String.raw`
   const lettersOf = (text) => wordsOf(text) || signsOf(text)
   /** The same of a text that is compared with the model. Its other signs count only when the model has no letters. */
   const lettersLike = (text, model) => (wordsOf(model) === '' ? signsOf : wordsOf)(text)
-  const holds = (field, text) => lettersLike(heldIn(field), text).includes(lettersOf(text))
+  const holdsOnly = (field, text) => lettersLike(heldIn(field), text) === lettersOf(text)
   const isShorter = (text, whole) => lettersLike(text, whole).length < lettersOf(whole).length
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
   /** The character of a number or of a name that editors write. Another one gives nothing. */
