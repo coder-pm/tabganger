@@ -6,6 +6,7 @@ import { actionSchema } from '../../src/api/action-schema.ts'
 import { DEFAULT_PORT as ENGINE_PORT } from '../../src/args.ts'
 import { ACTION } from '../../src/client/action-schema.ts'
 import * as client from '../../src/client/defaults.ts'
+import { answerTime, TIMES } from '../../src/client/times.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { dataPaths, defaultDataDir } from '../../src/paths.ts'
 import { MIN_TOKEN_LENGTH as ENGINE_LENGTH } from '../../src/protocol.ts'
@@ -23,6 +24,16 @@ test('the client looks for the token where the engine keeps it', () => {
     }
   }
   assert.equal(client.defaultDataDir(), defaultDataDir())
+})
+
+test('the client waits longer than the engine takes', () => {
+  const { shortMs, spareMs, ...engine } = TIMES
+  const { navigationMs: openMs, actionMs: readMs, maxJobMs: actMs, challengeGraceMs, challengeMs, approvalMs: questionMs } = DEFAULT_LIMITS
+  assert.deepEqual(engine, { openMs, readMs, actMs, challengeGraceMs, challengeMs, questionMs })
+  const seconds = (...call: [Parameters<typeof answerTime>[0], number | null, number]): number => answerTime(call[0], TIMES, call[1], call[2]) / 1000
+  assert.deepEqual([seconds('profiles', null, 0), seconds('close', null, 0), seconds('open', 20, 0), seconds('read', 20, 0)], [30, 30, 188, 218])
+  assert.deepEqual([seconds('act', null, 1), seconds('act', null, 20), seconds('act', 20, 3)], [578, 2_858, 1_658])
+  assert.deepEqual([shortMs, spareMs], [30_000, 30_000])
 })
 
 interface Schema {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import dns from 'node:dns'
+import { symlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, RequestListener } from 'node:http'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -12,7 +13,7 @@ import { defaultDataDir, tokenFileIn } from '../../src/client/defaults.ts'
 import type { Answer, Call } from '../../src/client/http.ts'
 import { call } from '../../src/client/http.ts'
 import type { Connection } from '../../src/client/settings.ts'
-import { findEngine, SettingsError } from '../../src/client/settings.ts'
+import { findEngine, readText, SettingsError } from '../../src/client/settings.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -96,8 +97,8 @@ test('a call knows whether the connection was made', async (t) => {
     if (url === '/half') response.writeHead(200, { 'content-length': 100 }).write('{"a":')
     setTimeout(() => socket.destroy(), 20)
   })
-  for (const path of ['/none', '/half']) {
-    assert.deepEqual(await call(connection(port), { method: 'POST', path }), { isConnected: true, status: null, code: 'ECONNRESET' }, path)
+  for (const [path, code] of [['/none', 'ECONNRESET'], ['/half', 'ANSWER_CUT']] as const) {
+    assert.deepEqual(await call(connection(port), { method: 'POST', path }), { isConnected: true, status: null, code }, path)
   }
 })
 
@@ -143,6 +144,43 @@ test('a connect has 5 seconds and an answer may take longer', async (t) => {
   const [answer, ms] = await blocked
   assert.deepEqual(answer, { isConnected: false, status: null, code: 'CONNECT_TIMEOUT' })
   assert.ok(ms > 4_900 && ms < 5_600, String(ms))
+})
+
+test('an answer has the time of its call, also when it has begun', async (t) => {
+  let hangUps = 0
+  const { port } = await serve(t, ({ url }, response) => {
+    response.once('close', () => hangUps++)
+    if (url === '/slow') response.writeHead(200).write('{')
+  })
+  for (const [n, path] of ['/none', '/slow'].entries()) {
+    assert.deepEqual(await call(connection(port), { method: 'GET', path, answerMs: 200 }), { isConnected: true, status: null, code: 'ANSWER_TIMEOUT' })
+    await waitFor('the hang-up', () => hangUps === n + 1)
+  }
+  const quick = await serve(t, (_request, response) => response.end('{}'))
+  assert.equal((await call(connection(quick.port), { ...STATUS, answerMs: 5_000 })).status, 200)
+})
+
+test('an answer that is too large ends the call', async (t) => {
+  let hangUps = 0
+  const { port } = await serve(t, ({ url }, response) => {
+    response.once('close', () => hangUps++)
+    if (url === '/fits') return void response.end(JSON.stringify('x'.repeat(998)))
+    const timer = setInterval(() => response.write('x'.repeat(400)), 5)
+    response.once('close', () => clearInterval(timer))
+  })
+  assert.equal((await call(connection(port), { method: 'GET', path: '/fits' }, 5_000, 1_000)).status, 200)
+  assert.deepEqual(await call(connection(port), STATUS, 5_000, 1_000), { isConnected: true, status: null, code: 'ANSWER_TOO_LARGE' })
+  await waitFor('the hang-up', () => hangUps === 2)
+})
+
+test('localhost is 127.0.0.1 whatever the name leads to', async (t) => {
+  const { port, requests } = await serve(t, (_request, response) => response.end('{}'))
+  const lookup = t.mock.method(dns, 'lookup', (_host: string, _options: unknown, done: (error: null, addresses: object[]) => void) => done(null, [{ address: '::1', family: 6 }]))
+  const env = { XDG_DATA_HOME: '/data', TABGANGER_URL: `http://localhost:${port}` }
+  const engine = findEngine(env, files({ [tokenFileIn(defaultDataDir(process.platform, env))]: TOKEN }))
+  assert.deepEqual([engine.address.host, engine.token.source], ['localhost', 'default'])
+  assert.equal((await call(engine, STATUS)).status, 200)
+  assert.deepEqual([requests.length, lookup.mock.callCount()], [1, 0])
 })
 
 test('each call has a connection of its own that is kept alive', async (t) => {
@@ -202,6 +240,7 @@ test('an address that can not be used is an error that does not repeat it', () =
     ['http://localhost:7717/secret', /holds more than a host and a port/],
     ['http://localhost:7717?secret', /holds more than a host and a port/],
     ['http://localhost:7717/#secret', /holds more than a host and a port/],
+    ['http://127.0.0.1:0', /^TABGANGER_URL has the port 0\./],
   ] as const) {
     const message = problem({ TABGANGER_URL: url, TABGANGER_TOKEN: TOKEN })
     assert.match(message, what)
@@ -264,9 +303,32 @@ test('a source of the token that can not be used is an error and no other one is
 })
 
 test('a token in the place of its file is not repeated', () => {
-  const message = problem({ TABGANGER_TOKEN_FILE: TOKEN })
-  assert.match(message, /^TABGANGER_TOKEN_FILE holds no path of a file/)
-  assert.ok(!message.includes(TOKEN))
+  for (const value of [TOKEN, `SECRET/${TOKEN}`, './token', '~/token']) {
+    const message = problem({ TABGANGER_TOKEN_FILE: value }, files({ [value]: TOKEN }))
+    assert.equal(
+      message,
+      'TABGANGER_TOKEN_FILE must hold the full path of the token file. Its value is not a full path. It is not shown here, because it may be the token itself. The token itself goes into TABGANGER_TOKEN.',
+    )
+  }
+})
+
+test('only a small file is read as the token file, also through a link', (t) => {
+  const folder = tempDir(t)
+  const [file, link, large] = ['file', 'link', 'large'].map((name) => join(folder, name)) as [string, string, string]
+  writeFileSync(file, TOKEN.padEnd(4_096, '\n'))
+  symlinkSync(file, link)
+  writeFileSync(large, TOKEN.padEnd(4_097, '\n'))
+  assert.equal(findEngine({ TABGANGER_TOKEN_FILE: link }).token.value, TOKEN)
+  for (const path of [folder, '/dev/null']) {
+    assert.equal(
+      problem({ TABGANGER_TOKEN_FILE: path }, readText),
+      `The token file ${path}, named in TABGANGER_TOKEN_FILE, can't be read (not a file). Check that it is a file and that you may read it.`,
+    )
+  }
+  assert.equal(
+    problem({ TABGANGER_TOKEN_FILE: large }, readText),
+    `The token file ${large}, named in TABGANGER_TOKEN_FILE, is larger than 4,096 bytes. It must hold nothing but the token of Tabganger.`,
+  )
 })
 
 test('the token file is read each time', (t) => {

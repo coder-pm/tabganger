@@ -603,7 +603,7 @@ The fields are those that count and all others that are not empty in the same di
 
 When the page sends a text without a form, the result of the press has no `submitted`. If the call fails at a later action, the text can be out already, so read the page before you repeat the call.
 
-After the user says no, the same press with the same fields in that tab gets 403 `approval_denied` for 60 seconds without a new question.
+After the user says no, the same press with the same fields in that tab gets 403 `approval_denied` for 60 seconds without a new question. The message says so.
 
 ### What is not caught
 

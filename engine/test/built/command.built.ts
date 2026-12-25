@@ -73,7 +73,7 @@ test('the built command answers like the sources', () => {
 })
 
 test('the built doctor runs on every Node.js that the command takes', () => {
-  // The token file is empty, so the checks end before the network.
+  // The token file is no file, so the checks end before the network.
   const child = spawnSync(process.execPath, ['--import', VERSION, BIN, 'doctor'], {
     encoding: 'utf8',
     timeout: 20_000,

@@ -126,7 +126,7 @@ After `npm run build` the same command is `node bin/tabganger.js doctor`. It has
 | Variable | What it holds |
 |---|---|
 | `TABGANGER_URL` | The address of the API without a path, for example `http://host.docker.internal:7717`. Without it the address is `http://127.0.0.1:7717`. |
-| `TABGANGER_TOKEN_FILE` | The path of a file with the token. |
+| `TABGANGER_TOKEN_FILE` | The full path of a file with the token. |
 | `TABGANGER_TOKEN` | The token itself. |
 
 The token comes from the first of these sources that is set:
@@ -139,7 +139,11 @@ A variable that is set and can't be used is an error, also when it is empty. The
 
 The command checks the address, the token, the name of the host, the port, the program that answers there and whether it accepts the token. It prints a line for each and stops at the first that fails, with what to do. The first call goes out without the token, so that another program on this port does not get it. The command never prints the token.
 
-When all is well it prints the version of the engine and its own, the state of the browser and the names of the profiles. It warns when the two versions differ. In a container it also warns when there is a Docker socket and when the folder of the token file also holds the profiles. The exit code is 0 when the engine accepted the token, 1 when a check failed and 2 when the command got an option.
+The engine listens only on `127.0.0.1`, so the name `localhost` is taken as that address and is not looked up. For any other name the command prints up to three of its addresses.
+
+When something takes the connection and closes it without an answer, the command says that Tabganger may not be running behind a port that is passed on. When another program answers, it says that this program may have seen the token and how to replace it. When the engine refuses the token, the command says where the path of the right token file is printed. In a container it says to restart the container if you replaced the token.
+
+When all is well it prints the version of the engine and its own, the state of the browser and the names of the profiles. It warns when the two versions differ. In a container it also warns when there is a Docker socket and when the folder of the token file also holds the profiles. The exit code is 0 when the engine accepted the token, 1 when a check failed and 2 when the command got an option or a word after it.
 
 ## The data folder
 
@@ -182,7 +186,7 @@ The tests of the `tabganger` command as it is built are not part of `npm test`, 
 npm run test:built
 ```
 
-`test/built/mcp.built.js` calls the tools of the built MCP server against a small server that plays the engine. It is plain JavaScript and runs on Node.js 20 too, with `node test/built/mcp.built.js` after a build.
+`test/built/mcp.built.js` runs `doctor` and calls the tools of the built MCP server against a small server that plays the engine. It is plain JavaScript and runs on Node.js 20 too, with `node test/built/mcp.built.js` after a build.
 
 Another one runs the command in a terminal that the `script` program of Linux makes. It is skipped on other systems and when `script` is missing.
 

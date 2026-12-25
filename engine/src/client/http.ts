@@ -1,11 +1,20 @@
 import { request } from 'node:http'
 import type { Connection } from './settings.ts'
+import { hostToCall } from './settings.ts'
 
 const CONNECT_MS = 5_000
 const KEEP_ALIVE_MS = 30_000
+/** More than any answer of the engine has. */
+const MAX_BYTES = 64 * 1024 * 1024
 
 /** The code of a call whose connection was not made in time. */
 export const CONNECT_TIMEOUT = 'CONNECT_TIMEOUT'
+/** The code of one that was connected and had no whole answer in its time. */
+export const ANSWER_TIMEOUT = 'ANSWER_TIMEOUT'
+/** The code of one whose answer goes on after the largest size. */
+export const ANSWER_TOO_LARGE = 'ANSWER_TOO_LARGE'
+/** The code of one whose connection ended after the first bytes of an answer. */
+export const ANSWER_CUT = 'ANSWER_CUT'
 
 export interface Call {
   method: string
@@ -15,26 +24,37 @@ export interface Call {
   body?: unknown
   /** Ends the call. The engine sees that the client hung up. */
   signal?: AbortSignal
+  /** How long the whole answer may take once the connection is made. Without it there is no limit. */
+  answerMs?: number
 }
 
 export type Answer =
   /** `body` is undefined when it is not JSON. */
   | { isConnected: true; status: number; body: unknown }
   /** No whole answer came. Without a connection nothing reached the engine. With one it may have worked. */
-  | { isConnected: boolean; status: null; code: string }
+  | NoAnswer
 
-/**
- * Calls the engine and waits for the answer without a limit, because the engine ends every call by itself.
- * A redirect is an answer like any other: following it would carry the token elsewhere.
- */
-export function call({ address, token }: Connection, { method, path, body, signal }: Call, connectMs = CONNECT_MS): Promise<Answer> {
+export interface NoAnswer {
+  isConnected: boolean
+  status: null
+  code: string
+}
+
+/** Calls the engine. A redirect is an answer like any other: following it would carry the token elsewhere. */
+export function call(
+  { address, token }: Connection,
+  { method, path, body, signal, answerMs }: Call,
+  connectMs = CONNECT_MS,
+  maxBytes = MAX_BYTES,
+): Promise<Answer> {
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     let isConnected = false
+    let timer: NodeJS.Timeout | undefined
     const sent = request({
       // A shared agent would close a connection that says nothing for a few seconds.
       agent: false,
-      host: address.host,
+      host: hostToCall(address),
       port: address.port,
       method,
       path,
@@ -46,23 +66,39 @@ export function call({ address, token }: Connection, { method, path, body, signa
       },
       ...(signal === undefined ? {} : { signal }),
     })
-    const fail = (error?: Error): void => {
+    // Only the first answer counts. Whatever the end of the connection brings after it is nothing new.
+    const finish = (answer: Answer): void => {
       clearTimeout(timer)
-      resolve({ isConnected, status: null, code: signal?.aborted ? 'ABORT_ERR' : codeOf(error) })
+      resolve(answer)
     }
-    const timer = setTimeout(() => sent.destroy(Object.assign(new Error('no connection'), { code: CONNECT_TIMEOUT })), connectMs)
+    const giveUp = (code: string): void => {
+      finish({ isConnected, status: null, code })
+      sent.destroy()
+    }
+    const fail = (error?: Error): void => {
+      const code = codeOf(error)
+      const isCut = code === 'ECONNRESET' && (sent.socket?.bytesRead ?? 0) > 0
+      finish({ isConnected, status: null, code: signal?.aborted ? 'ABORT_ERR' : isCut ? ANSWER_CUT : code })
+    }
+    timer = setTimeout(() => giveUp(CONNECT_TIMEOUT), connectMs)
     sent.once('socket', (socket) => {
       socket.setKeepAlive(true, KEEP_ALIVE_MS)
       socket.once('connect', () => {
         isConnected = true
         clearTimeout(timer)
+        if (answerMs !== undefined) timer = setTimeout(() => giveUp(ANSWER_TIMEOUT), answerMs)
       })
     })
     sent.once('response', (response) => {
-      let text = ''
-      response.setEncoding('utf8').on('data', (chunk: string) => (text += chunk))
+      const chunks: Buffer[] = []
+      let size = 0
+      response.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > maxBytes) giveUp(ANSWER_TOO_LARGE)
+        else chunks.push(chunk)
+      })
       response.on('error', fail)
-      response.once('end', () => resolve({ isConnected: true, status: response.statusCode ?? 0, body: parse(text) }))
+      response.once('end', () => finish({ isConnected: true, status: response.statusCode ?? 0, body: parse(Buffer.concat(chunks).toString('utf8')) }))
     })
     sent.on('error', fail)
     // The last event of every request. It counts only when none of the others came.

@@ -781,7 +781,7 @@ function withFields(facts: SubmitFacts, others: Map<Frame, CountedFields>, secre
 function deniedBefore(): ApiError {
   return new ApiError(
     'approval_denied',
-    'The user did not allow this press a moment ago, so nothing was pressed and the user was not asked again. Ask the user before you try again.',
+    'The user did not allow this press a moment ago, so nothing was pressed and the user was not asked again. Ask the user before you try again. The same press can be asked about again one minute after the no.',
   )
 }
 

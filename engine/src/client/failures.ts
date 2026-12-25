@@ -1,40 +1,28 @@
 // What an agent reads when a tool failed.
-import * as z from 'zod'
+import { actionLines } from './action-lines.ts'
+import type { Action } from './action-schema.ts'
+import type { NoAnswer } from './http.ts'
+import { ANSWER_TIMEOUT, ANSWER_TOO_LARGE } from './http.ts'
 import type { Visible } from './page-text.ts'
+import { oneLine, result } from './page-text.ts'
+import type { Failure } from './shapes.ts'
 
 export type ToolName = 'profiles' | 'open' | 'read' | 'act' | 'close'
 
 /** The end of a call that did not work, in words for the agent. */
 export class ToolError extends Error {}
 
-/** An error of the engine. */
-export const FAILURE = z.object({
-  error: z.object({
-    code: z.string(),
-    message: z.string(),
-    /** A tab that the call left open. */
-    tabId: z.string().optional(),
-    /** The action that failed, from 0. */
-    index: z.number().optional(),
-    /** One for each action that was done before. Without them none has run. */
-    results: z.array(z.unknown()).optional(),
-    /** The call had sent a form before the error. */
-    submitted: z.boolean().optional(),
-  }),
-})
-
-export type Failure = z.infer<typeof FAILURE>['error']
-
-/** What an action that was done says about the tabs that it opened. */
-const OPENED = z.object({ openedTabs: z.array(z.object({ id: z.string() })) })
+const MAX_MESSAGE = 1_000
 
 export const NOT_RUNNING =
   "Tabganger is not running on the host, or this place can't reach it. Tell the user. They can run `tabganger doctor` here. Do not start or stop it yourself."
 export const NOT_TABGANGER =
   'The program at the address is not Tabganger or refused the request. Tell the user to run `tabganger doctor` here.'
-export const PENDING = 'The user has not answered the question on this tab yet. Wait for that call to end.'
+export const STILL_ACTING = 'A call of act on this tab is not over. It may be waiting for the answer of the user. Wait for that call to end.'
 
-const LOOK_FIRST = 'The tab was closed. Open the page again and look whether the post is there before you send anything.'
+const PENDING = 'The user has not answered the question on this tab yet. Wait for that call to end.'
+const HELD = 'If it runs in a terminal window, its output may be held. Tell the user to run `tabganger doctor` here.'
+const PAGE_TOO_LARGE = "The content of this page is larger than 64 MB. These tools can't read it."
 
 const TRY_AGAIN = 'The connection broke. Try again.'
 const BROKEN: Record<ToolName, string> = {
@@ -45,51 +33,65 @@ const BROKEN: Record<ToolName, string> = {
   close: TRY_AGAIN,
 }
 
-/** For a call that got no whole answer. Without a connection nothing has reached the engine. */
-export function noAnswer(tool: ToolName, isConnected: boolean): ToolError {
-  return new ToolError(isConnected ? BROKEN[tool] : NOT_RUNNING)
+/** For the call without the token that got no answer in its time. */
+export function silent(ms: number): ToolError {
+  return new ToolError(`Tabganger took the connection and gave no answer in ${seconds(ms)}. ${HELD}`)
 }
 
-/** For an error that the engine answered. `browser` is what the user has to know when the browser is missing. */
-export function failed(tool: ToolName, failure: Failure, browser: string, visible: Visible): ToolError {
-  const { code, tabId, submitted = false } = failure
-  if (code === 'forbidden') return new ToolError(NOT_TABGANGER)
-  const tab = tabId !== undefined ? `Tab ${visible(tabId)} is still open.` : submitted ? LOOK_FIRST : ''
-  const texts = [tool === 'act' ? whatWasDone(failure) : '', visible(messageOf(failure)), sentenceFor(code, browser), tab, openedBefore(failure, visible)]
-  return new ToolError(texts.filter((text) => text !== '').join(' '))
+/** For a call that got no whole answer in its time. Without a connection nothing has reached the engine. */
+export function noAnswer(tool: ToolName, { isConnected, code }: NoAnswer, ms: number): ToolError {
+  if (!isConnected) return new ToolError(NOT_RUNNING)
+  if (code === ANSWER_TOO_LARGE) return new ToolError(tool === 'read' ? PAGE_TOO_LARGE : NOT_TABGANGER)
+  if (code !== ANSWER_TIMEOUT) return new ToolError(BROKEN[tool])
+  const form = tool === 'act' ? ' A form may have been sent. Read the tab before you act again.' : ''
+  return new ToolError(`Tabganger gave no answer in ${seconds(ms)}. ${HELD}${form}`)
 }
 
-/** The agent has to know these tabs to close them. */
-function openedBefore({ results = [] }: Failure, visible: Visible): string {
-  const ids = results.flatMap((one) => {
-    const known = OPENED.safeParse(one)
-    return known.success ? known.data.openedTabs.map(({ id }) => visible(id)) : []
-  })
-  return ids.length === 0 ? '' : `The actions before it opened these tabs: ${ids.join(', ')}.`
+interface Context {
+  /** Those of the call, for `act`. */
+  actions: Action[]
+  /** What the user has to know when the browser is missing. */
+  browser: string
+  visible: Visible
 }
 
-function whatWasDone({ index, results }: Failure): string {
-  if (results === undefined) return index === undefined ? '' : `Nothing was done. Action ${index + 1} is not valid.`
-  return `Action ${results.length + 1} failed.${results.length > 0 ? ' The actions before it were done.' : ''}`
+/** For an error that the engine answered. */
+export function failed(tool: ToolName, failure: Failure, { actions, browser, visible }: Context): ToolError {
+  if (failure.code === 'forbidden') return new ToolError(NOT_TABGANGER)
+  const isAct = tool === 'act'
+  const { own, page } = actionLines(isAct ? (failure.results ?? []) : [], actions, visible)
+  const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutTab(failure)]
+  const lines = [...own, texts.filter((text) => text !== '').join(' ')]
+  return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, page))
+}
+
+function whichFailed({ index, results }: Failure): string {
+  if (results !== undefined) return `Action ${results.length + 1} failed.`
+  return index === undefined ? '' : `Nothing was done. Action ${index + 1} is not valid.`
 }
 
 /** The message of the engine, unless it names something that the tools do not have. */
-function messageOf({ code, message, tabId, submitted = false }: Failure): string {
-  if (code === 'login_required') return ''
+function messageOf({ code, message, tabId, submitted = false }: Failure, visible: Visible): string {
+  // What the server says about these is all that the agent needs. The engine would tell it to do the work of the user.
+  if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return ''
   // It names a header. After a form it says that the form was sent.
   if (code === 'unauthorized' && !submitted) return ''
+  if (message.includes('timeoutMs')) return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
+  const shown = oneLine(message, MAX_MESSAGE, visible)
   // The engine has an action for a file. These tools do not, because its path names a file of the other computer.
-  if (message.includes('"upload"')) return `${message} These tools have no action "upload". Tell the user that the page wants a file.`
-  if (!message.includes('timeoutMs')) return message
-  return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
+  return message.includes('"upload"') ? `${shown} These tools have no action "upload". Tell the user that the page wants a file.` : shown
 }
 
-function sentenceFor(code: string, browser: string): string {
+function sentenceFor({ code, submitted = false }: Failure, browser: string): string {
   switch (code) {
     case 'unauthorized':
       return 'Tabganger refused the token. Tell the user to run `tabganger doctor` here.'
     case 'browser_missing':
       return browser
+    case 'shutting_down': {
+      const form = ' A form was sent before that. When Tabganger runs again, open the page and look whether the post is there before you send anything.'
+      return `Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.${submitted ? form : ''}`
+    }
     case 'login_required':
       return 'This page asks for a login. Tell the user to log in in the window of the profile, then read the tab again.'
     case 'challenge_required':
@@ -101,4 +103,17 @@ function sentenceFor(code: string, browser: string): string {
     default:
       return ''
   }
+}
+
+function aboutTab({ code, tabId, submitted = false }: Failure): string {
+  if (code === 'shutting_down') return ''
+  if (tabId !== undefined) return `Tab ${tabId} is still open.`
+  if (!submitted) return ''
+  // The one answer that can leave a tab open without its id.
+  if (code === 'unauthorized') return 'The tab may still be open. When the token works again, look whether the post is there before you send anything.'
+  return 'The tab was closed. Open the page again and look whether the post is there before you send anything.'
+}
+
+function seconds(ms: number): string {
+  return `${Math.round(ms / 1000)} seconds`
 }

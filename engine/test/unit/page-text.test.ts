@@ -6,6 +6,7 @@ import { pageParts, placeLines, textLines } from '../../src/client/page-text.ts'
 const PLACE = { url: 'https://forum.example/1', title: 'Knots' }
 const HEAD = 'Address: https://forum.example/1\nTitle: Knots\n'
 const MARK = ' [this line goes on in the next part]'
+const MARK_AT_START = '[this line goes on from the part before] '
 const parts = (snapshot: string, place = PLACE): string[] => pageParts({ ...place, snapshot }, visible)
 
 test('a short page is one part and an empty one too', () => {
@@ -40,7 +41,8 @@ test('a line that is longer than a part is cut at a whole character, with a mark
     assert.equal(first, '- before')
     assert.ok(all.every((part) => part.length <= 20_000 && part.isWellFormed()))
     assert.ok(rest.slice(0, -1).every((part) => part.endsWith(MARK)))
-    assert.equal(rest.map((part) => part.replace(MARK, '')).join(''), `${line}\n- after`)
+    assert.ok(!rest[0]?.startsWith('[') && rest.slice(1).every((part) => part.startsWith(MARK_AT_START)))
+    assert.equal(rest.map((part) => part.replace(MARK, '').replace(MARK_AT_START, '')).join(''), `${line}\n- after`)
   }
 })
 

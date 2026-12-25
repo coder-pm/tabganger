@@ -120,14 +120,14 @@ test('an agent reads the forum, posts what the user allows and does not post wha
   await terminal.answers('deny 2', 'Question 2 denied.')
   assert.deepEqual(await client.finish(denied), {
     isError: true,
-    text: `Action 2 failed. The actions before it were done. The user did not allow this. Ask the user before you try again. Tab ${tab} is still open.`,
+    text: `Action 1, type: done.\nAction 2 failed. The user did not allow this. Ask the user before you try again. Tab ${tab} is still open.`,
   })
   assert.equal(posts.length, 1)
   const allowed = await send('Mine lie in sawdust')
   await terminal.shows('Type `allow 3`')
   await sleep(1_100)
   await terminal.answers('allow 3', 'Question 3 allowed.')
-  assert.match((await client.finish(allowed)).text, /^Action 1, type: done\.\nAction 2, click: submitted a form that the user allowed\.\n/)
+  assert.match((await client.finish(allowed)).text, /^Action 1, type: done\.\nAction 2, click: submitted a form\.\n/)
   const after = await client.ok('read', { tab })
   assert.match(after, /Mine lie in sawdust/)
   assert.doesNotMatch(after, /Not this one/)
@@ -210,7 +210,7 @@ test('close is refused while an act on the tab waits for the user and a cancel w
   const act = client.start('act', { tab, actions: SEND })
   await setup.question()
   const pending = 'The user has not answered the question on this tab yet. Wait for that call to end.'
-  assert.equal(await client.fails('close', { tab }), pending)
+  assert.equal(await client.fails('close', { tab }), 'A call of act on this tab is not over. It may be waiting for the answer of the user. Wait for that call to end.')
   const read = await client.fails('read', { tab })
   assert.ok(read.endsWith(`${pending} Tab ${tab} is still open.`), read)
   assert.ok(!setup.engine.messages.some(({ type }) => type === 'approval.closed'), 'the question is still there')
@@ -279,7 +279,7 @@ test('errors of the engine name the tab, the action and what to do', async (t) =
     await client.fails('act', { tab, actions: [wait, wait, both] }),
     'Nothing was done. Action 3 is not valid. The action needs one element. Send either "ref" or "selector".',
   )
-  assert.match(await client.fails('act', { tab, actions: [wait, { type: 'click', selector: '#none' }] }), new RegExp(`^Action 2 failed\\. The actions before it were done\\. .* Tab ${tab} is still open\\.$`))
+  assert.match(await client.fails('act', { tab, actions: [wait, { type: 'click', selector: '#none' }] }), new RegExp(`^Action 1, wait: done\\.\nAction 2 failed\\. .* Tab ${tab} is still open\\.$`))
   assert.match(await client.fails('act', { tab, actions: [{ type: 'click', selector: '#none' }] }), /^Action 1 failed\. The page does not have this element/)
   assert.equal(await client.fails('open', { profile: 'nobody', url: site.url }), 'This profile does not exist. Check the list of profiles.')
   assert.equal(await client.fails('open', { profile: 'work', url: 'file:///etc/hosts' }), 'Only http and https addresses can be opened. Send one of those.')

@@ -259,7 +259,7 @@ test('a press that the user did not allow is not asked about again until a field
   const denied = performance.now()
   await run(acting, [click('#post')], [false], 403)
   const { message } = await acting.fails(403, 'approval_denied', [click('#post')])
-  assert.match(message, /was not asked again/)
+  assert.match(message, /was not asked again\. .* The same press can be asked about again one minute after the no\.$/)
   assert.equal(acting.questions.length, 1)
   // Another button with the same name is another press.
   await run(acting, [click('#second')], [false], 403)

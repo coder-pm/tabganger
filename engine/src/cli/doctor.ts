@@ -13,9 +13,14 @@ const MAX_WIDTH = 100
 export async function runDoctor(argv: string[], version: string): Promise<string | null> {
   const { tokens } = parseArgs({ args: argv, options: {}, strict: false, allowPositionals: true, tokens: true })
   for (const token of tokens) {
-    if (token.kind === 'positional') return `There is nothing to do with "${shownWord(token.value)}".`
+    // It can be the token.
+    if (token.kind === 'positional') return '`tabganger doctor` takes no words after it.'
     if (token.kind === 'option') return `There is no option ${shownWord(token.rawName)}.`
   }
+  // The reader is gone, as with `doctor | head -1`. The checks go on for the exit code.
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error
+  })
   const print = (text: string): void => void process.stdout.write(`${text}\n`)
   const width = Math.min(process.stdout.columns ?? MAX_WIDTH, MAX_WIDTH)
   const isReached = await doctor(
@@ -23,7 +28,7 @@ export async function runDoctor(argv: string[], version: string): Promise<string
       env: process.env,
       readFile: readText,
       exists: existsSync,
-      lookup: async (host) => (await lookup(host)).address,
+      lookup: async (host) => (await lookup(host, { all: true })).map(({ address }) => address),
       call,
       version,
     },

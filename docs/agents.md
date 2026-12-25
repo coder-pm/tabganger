@@ -47,10 +47,10 @@ Do not start the server with `npm run`. It prints lines on stdout that are not p
 | Variable | What it holds |
 |---|---|
 | `TABGANGER_URL` | The address of the engine without a path. Without it the address is `http://127.0.0.1:7717`. |
-| `TABGANGER_TOKEN_FILE` | The path of the token file. |
+| `TABGANGER_TOKEN_FILE` | The full path of the token file. |
 | `TABGANGER_TOKEN` | The token itself. It counts only when `TABGANGER_TOKEN_FILE` is not set. |
 
-When neither variable for the token is set and the address is `127.0.0.1` or `localhost`, the server reads the token from the default [data folder](development.md#the-data-folder). The token file is read at each call. A program that has the token can use every site you are logged in to in your profiles.
+When neither variable for the token is set and the address is `127.0.0.1` or `localhost`, the server reads the token from the default [data folder](development.md#the-data-folder). The token file is read at each call. Before the server sends the token for the first time, and again after a call that failed, it asks the address without it and goes on only when the answer is the one that Tabganger gives. A program that answers like Tabganger still gets the token. A program that has the token can use every site you are logged in to in your profiles.
 
 `--question-wait` is the time in minutes that a call waits for your answers, from 1 to 20. It counts for all questions of one call together. Without it each question waits 2 minutes. The agent program must wait longer than that for a tool. Claude Code waits up to 30 minutes, so 20 fits. After 2 minutes it moves the call to the background and the agent can go on with something else.
 
@@ -70,15 +70,18 @@ The engine runs on the host and the agent with the server in the container. This
 2. Mount the token file alone and read-only. Never mount its folder, because the profiles with your logins are beside it. The user in the container must be able to read the file.
 3. Set the address of the host. Docker Desktop has the name `host.docker.internal` for it.
 4. Run `doctor` in the container.
+5. Configure the agent program in the container as [above](#configure-the-agent-program) with three other values. The path of the command in `args` is `/opt/tabganger/bin/tabganger.js`, `TABGANGER_URL` is `http://host.docker.internal:7717` and `TABGANGER_TOKEN_FILE` is `/run/tabganger/api-token`.
 
 ```sh
 docker run -it \
-  -v /path/to/api-token:/run/tabganger/api-token:ro \
-  -v /path/to/tabganger/engine:/opt/tabganger:ro \
+  -v "/path/to/api-token:/run/tabganger/api-token:ro" \
+  -v "/path/to/tabganger/engine:/opt/tabganger:ro" \
   -e TABGANGER_URL=http://host.docker.internal:7717 \
   -e TABGANGER_TOKEN_FILE=/run/tabganger/api-token \
   your-image node /opt/tabganger/bin/tabganger.js doctor
 ```
+
+Keep the quotes, because the default path of the token file on a Mac has a space in it.
 
 With Docker on Linux without Docker Desktop the engine can't be reached by that name, because it listens only on `127.0.0.1` of the host. Start the container with `--network host` and use `http://127.0.0.1:7717`. The container then shares the network of the host and can reach every local service there.
 
@@ -101,6 +104,8 @@ The tools can't upload a file, take a capture, create a profile or get past a pa
 ## What you see and answer
 
 Before a form or a post is sent, the question appears in the terminal window of the engine. It shows the profile, the site, where the data goes and the texts that the agent wrote. Read it and type `allow` or `deny` with its number, for example `allow 3`. The call of the agent waits until then. When you deny it or do not answer in time, nothing is sent and the agent is told to ask you.
+
+After you deny a press that sends a text without a form, the same press is refused for one minute and you see no new question.
 
 The question goes away when the agent program cancels the call or ends. After you allowed a form it can be on its way already. The agent is told to read the page before it acts again.
 
