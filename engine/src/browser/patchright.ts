@@ -493,11 +493,14 @@ export class PatchrightSession implements BrowserSession {
     try {
       const protocol = await this.context.browser()?.newBrowserCDPSession()
       if (!protocol) throw new Error('no browser')
-      protocol.on('Target.targetCreated', ({ targetInfo: { targetId, openerId } }) => {
-        if (openerId === undefined || !this.#agentTargets.has(openerId)) return
+      protocol.on('Target.targetCreated', ({ targetInfo: { targetId, type, openerId } }) => {
+        if (openerId === undefined || !this.#agentTargets.has(openerId)) {
+          if (type === 'page') log.debug('a new tab was not opened by a tab of an agent', { tab: targetId, opener: openerId ?? null })
+          return
+        }
         this.#agentTargets.add(targetId)
         const opener = this.#pages.get(openerId)
-        if (!opener) return
+        if (!opener) return log.debug('a tab of an agent opened a new one before the engine had its page', { tab: targetId, opener: openerId })
         this.#openers.set(targetId, opener)
         this.#arriving.set(targetId, opener)
       })
@@ -534,10 +537,12 @@ export class PatchrightSession implements BrowserSession {
     try {
       const protocol = await this.context.newCDPSession(page)
       const { targetInfo } = await protocol.send('Target.getTargetInfo')
-      await protocol.detach()
+      // Not waited for: while the tab shows a dialog this does not end, and the dialog waits for what comes of the id.
+      protocol.detach().catch(() => {})
       return targetInfo.targetId
     } catch (error) {
-      if (!page.isClosed()) log.warn('a tab was not identified', errorFields(error))
+      if (page.isClosed()) log.debug('a new tab was closed before it was identified')
+      else log.warn('a tab was not identified', errorFields(error))
       return null
     }
   }
@@ -546,10 +551,11 @@ export class PatchrightSession implements BrowserSession {
     let opener = await page.opener()
     let target: string | null = null
     if (opener) {
-      if (!(await this.#isAgents(opener))) return
+      if (!(await this.#isAgents(opener))) return log.debug('a new tab is left to the user, because its opener is no tab of an agent')
     } else {
       target = await this.#targetOf(page)
-      if (target === null || !this.#agentTargets.has(target) || this.#agentPages.has(page)) return
+      if (target === null || this.#agentPages.has(page)) return
+      if (!this.#agentTargets.has(target)) return log.debug('a new tab is left to the user, because no tab of an agent is known to have opened it', { tab: target })
       opener = this.#openers.get(target) ?? null
     }
     this.#agentPages.add(page)
@@ -563,7 +569,7 @@ export class PatchrightSession implements BrowserSession {
     const target = known ?? (await this.#targetOf(page))
     if (target === null) return
     this.#arriving.delete(target)
-    if (page.isClosed()) return
+    if (page.isClosed()) return log.debug('a tab of an agent was closed before the engine had noted its id', { tab: target })
     this.#agentTargets.add(target)
     this.#pages.set(target, page)
   }

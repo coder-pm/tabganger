@@ -634,7 +634,7 @@ export class Tabs {
    * since. Sign-ins do that. Closes it when the engine has closed the opener or the profile is full.
    */
   adopt(profileId: string, popup: OpenPage, opener: Page | null): void {
-    if (popup.page.isClosed()) return
+    if (popup.page.isClosed()) return log.debug('a tab opened by a page was closed before an agent got it', { profileId })
     const { page, session } = popup
     const openerClosed = opener !== null && this.#closedPages.has(opener)
     if (!openerClosed && !this.#isFull(profileId)) {

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { EngineConfig } from '../../src/engine.ts'
 import type { TabView } from '../../src/tabs.ts'
 import type { Site } from '../site/server.ts'
-import { startSite } from '../site/server.ts'
+import { given, startSite } from '../site/server.ts'
 import { Agent } from '../helpers/api.ts'
 import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import type { LiveEngine } from '../helpers/in-process.ts'
@@ -396,6 +396,22 @@ for (const how of ['', '&noopener']) {
     assert.equal(existsSync(join(dataDir, 'downloads')), false)
   })
 }
+
+test('a new tab with an open question belongs to the agent, also when its opener is gone', async (t) => {
+  const { engine, agent, site, profileId, page } = await setup(t)
+  const asks = given('<script>document.title = confirm("Sure?")</script>')
+  const path = given(`<a href="${asks}" target="_blank" rel="opener">Open</a>`)
+  await agent.openTab('work', site.url + path)
+  // What the browser library says when the opener is gone. By then the question of the new tab is open.
+  engine.context(profileId).prependListener('page', (popup) => {
+    popup.opener = async () => {
+      await sleep(500)
+      return null
+    }
+  })
+  await page(path).click('a')
+  await waitFor('the new tab with its answer', async () => (await agent.tabs('work')).some(({ title }) => title === 'false'), 5_000)
+})
 
 test('a sign-in that goes from one popup to the next stays in the hands of the agent', async (t) => {
   const { engine, agent, site, profileId, page, shown, dataDir } = await setup(t, { limits: { tabsPerProfile: 3 } })

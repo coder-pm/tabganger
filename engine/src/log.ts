@@ -1,4 +1,4 @@
-const LEVELS = ['info', 'warn', 'error'] as const
+const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 
 export type Level = (typeof LEVELS)[number]
 type Fields = Record<string, string | number | boolean | null>
@@ -24,6 +24,8 @@ function write(level: Level, message: string, fields: Fields): void {
  * error from JSON.parse or from the browser library: both quote their input.
  */
 export const log = {
+  /** Not written unless `setLogLevel` asks for it. */
+  debug: (message: string, fields: Fields = {}): void => write('debug', message, fields),
   info: (message: string, fields: Fields = {}): void => write('info', message, fields),
   warn: (message: string, fields: Fields = {}): void => write('warn', message, fields),
   error: (message: string, fields: Fields = {}): void => write('error', message, fields),
