@@ -1,0 +1,384 @@
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import type { EngineConfig } from '../engine.ts'
+import { FatalError } from '../errors.ts'
+import { nameKey } from '../names.ts'
+import type { ApprovalClosedReason, Command, EngineMessage, ProfileView, ReplyMessage, StateMessage } from '../protocol.ts'
+import type { RunnerOverrides } from '../runner.ts'
+import { Runner } from '../runner.ts'
+import type { NumberedQuestion } from './question.ts'
+import { endedLine, hasDetails, questionLines, waitingLine } from './question.ts'
+import { sentence, visible } from './visible.ts'
+
+/** Two lines pasted together must not allow a question that nobody has read. */
+const READ_MS = 1_000
+const MOST_COLUMNS = 100
+/** Some terminals do not know their size. */
+const UNKNOWN_COLUMNS = 80
+
+const HELP = `help                    show these lines
+status                  the version, the address, the browser, the profiles and the open questions
+profile list            the profiles with their state
+profile create <name>   create a profile
+profile open <name>     open its window, so that you can log in by hand
+profile close <name>    close its tabs and its browser
+show <n>                put question n on the screen, in full
+allow <n>, deny <n>     answer question n, which must be the one on the screen
+stop                    stop Tabganger, the same as Ctrl+C`
+
+const DOWNLOAD_FAILED = 'The download of the browser failed. Stop Tabganger and start it again to try once more.'
+
+const ENDINGS: Record<ApprovalClosedReason, string> = {
+  timeout: 'nobody answered in time',
+  client_gone: 'the agent hung up',
+  tab_closed: 'the tab was closed',
+  profile_closed: 'the profile was deleted or closed',
+  stale: 'the page changed or the profile got another name',
+  token_changed: 'the token was changed',
+  shutdown: 'Tabganger stops',
+}
+
+/** The union without the id, which the terminal adds. */
+type Order<C = Command> = C extends Command ? Omit<C, 'id'> : never
+
+interface OpenQuestion extends NumberedQuestion {
+  wasShown: boolean
+}
+
+/** A person in a terminal in front of the engine: lines of text out, commands in. */
+export class Terminal {
+  readonly #runner: Runner
+  readonly #replies = new Map<string, (reply: ReplyMessage) => void>()
+  /** By number, in the order in which they came. */
+  readonly #questions = new Map<number, OpenQuestion>()
+  /** Lines that were typed before the engine was ready. Null from then on. */
+  #early: string[] | null = []
+  #config: { dataDir: string; tokenFile: string } = { dataDir: '', tokenFile: '' }
+  #state: StateMessage | null = null
+  #lastNumber = 0
+  #lastId = 0
+  /** The question that can be answered and since when it is on the screen. */
+  #onScreen: { question: OpenQuestion; since: number } | null = null
+  #browserBefore: StateMessage['browser']['status'] | null = null
+  /** The last part of the download that was printed, in tenths. */
+  #tenths = 0
+
+  constructor(overrides: RunnerOverrides) {
+    this.#runner = new Runner(
+      {
+        message: (message) => this.#onMessage(message),
+        fatal: ({ message }) => process.stderr.write(`${visible(message)}\n`),
+        stopping: () => {
+          if (this.#early === null) this.#print('Tabganger is stopping. It closes its browsers first.')
+        },
+      },
+      overrides,
+    )
+    process.stdout.on('error', () => this.#runner.shutdown('stdout closed'))
+    // Without a listener the next line of the log would crash the engine.
+    process.stderr.on('error', () => {})
+    process.stdin.on('error', () => this.#runner.shutdown('stdin closed'))
+    // The terminal keeps its own line editing and Ctrl+C stays a signal.
+    const reader = createInterface({ input: process.stdin, terminal: false })
+    reader.on('line', (line) => (this.#early ? this.#early.push(line) : this.#onLine(line)))
+    reader.on('close', () => this.#runner.shutdown('stdin closed'))
+  }
+
+  /** `settings` creates the token file and can fail like the start itself. */
+  start(settings: () => { config: EngineConfig; browsersDir: string; tokenFile: string }): void {
+    this.#runner.track(
+      (async () => {
+        try {
+          const { config, browsersDir, tokenFile } = settings()
+          this.#config = { dataDir: config.dataDir, tokenFile }
+          const engine = await this.#runner.start(config, browsersDir)
+          engine?.sendState()
+        } catch (error) {
+          if (!(error instanceof FatalError)) throw error
+          this.#runner.fail(error)
+        }
+      })(),
+    )
+  }
+
+  // What the engine says
+
+  #onMessage(message: EngineMessage): void {
+    switch (message.type) {
+      case 'state':
+        return this.#onState(message)
+      case 'reply':
+        this.#replies.get(message.id)?.(message)
+        this.#replies.delete(message.id)
+        return
+      case 'approval.request':
+        return this.#onQuestion({ number: ++this.#lastNumber, request: message, wasShown: false })
+      case 'approval.closed': {
+        const question = [...this.#questions.values()].find(({ request }) => request.requestId === message.requestId)
+        if (question) this.#onEnd(question, message.reason)
+      }
+    }
+  }
+
+  #onState(state: StateMessage): void {
+    this.#state = state
+    if (this.#runner.stopping) return
+    if (this.#early !== null) {
+      if (!state.api.listening) return this.#onNoPort(state.api.port)
+      this.#printStart(state)
+    }
+    this.#onBrowser(state)
+    if (this.#early === null) return
+    const early = this.#early
+    this.#early = null
+    for (const line of early) this.#onLine(line)
+  }
+
+  #onNoPort(port: number): void {
+    const code = this.#runner.engine?.listenError ?? 'unknown'
+    process.stderr.write(
+      code === 'EADDRINUSE'
+        ? `Port ${port} is in use, by another program or by another Tabganger. Stop it or start with \`--port\`. If an agent called this port in the meantime and the other program is not Tabganger, it has seen the token. To replace the token, delete \`${visible(this.#config.tokenFile)}\` and start again.\n`
+        : `The engine can't listen on port ${port} (${code}). Choose another one with \`--port\`.\n`,
+    )
+    this.#runner.shutdown('no port', { code: 1 })
+  }
+
+  #printStart({ engine, api, profiles }: StateMessage): void {
+    const { dataDir, tokenFile } = this.#config
+    this.#print(`Tabganger ${engine.version}`)
+    this.#print(this.#text`Data folder: ${dataDir}`)
+    this.#print(`API: ${addressOf(api.port)}`)
+    this.#print(this.#text`Token file: ${tokenFile}`)
+    const silent = profiles.filter(({ askBeforeSubmit }) => !askBeforeSubmit)
+    if (silent.length > 0) {
+      this.#print(this.#text`No question before a form or a post is sent: ${silent.map(({ name }) => name).join(', ')}`)
+    }
+    if (isInProject(dataDir)) {
+      this.#print(
+        'The data folder lies inside a project folder. An agent that works in that project can read the logins. Choose a folder outside it with `--data-dir`.',
+      )
+    }
+    this.#print('Leave this window open. Type `help` for the commands and `stop` to end.')
+  }
+
+  #onBrowser({ browser: { status, progress } }: StateMessage): void {
+    const before = this.#browserBefore
+    this.#browserBefore = status
+    if (status === 'missing') {
+      if (before === 'installing') return
+      this.#print('The browser is missing. Its download starts now.')
+      this.#tenths = 0
+      void this.#ask({ type: 'browser.install' })
+    } else if (status === 'installing') {
+      const tenths = Math.floor((progress ?? 0) * 10 + 1e-9)
+      if (tenths <= this.#tenths) return
+      this.#tenths = tenths
+      this.#print(`Downloading the browser: ${tenths * 10} percent`)
+    } else if (before === 'installing') {
+      this.#print(status === 'ready' ? 'The browser is ready.' : DOWNLOAD_FAILED)
+    }
+  }
+
+  // Questions
+
+  #onQuestion(question: OpenQuestion): void {
+    const isFirst = this.#questions.size === 0
+    this.#questions.set(question.number, question)
+    if (isFirst) this.#show(question, false)
+    else this.#print(waitingLine(question, this.#width))
+  }
+
+  #onEnd(question: OpenQuestion, reason: ApprovalClosedReason): void {
+    const { number, wasShown } = question
+    if (wasShown) this.#print(`Question ${number} has ended: ${ENDINGS[reason]}.`)
+    else if (reason === 'timeout') this.#print(endedLine(question, this.#width, 'ran out before it was shown.'))
+    else this.#print(endedLine(question, this.#width, `ended before it was shown: ${ENDINGS[reason]}.`))
+    this.#remove(question)
+  }
+
+  #remove(question: OpenQuestion): void {
+    this.#questions.delete(question.number)
+    if (this.#onScreen?.question === question) this.#onScreen = null
+    // A moment later, because several questions can end at once.
+    setImmediate(() => {
+      const [next] = this.#questions.values()
+      if (next && !this.#onScreen) this.#show(next, false)
+    })
+  }
+
+  #show(question: OpenQuestion, full: boolean): void {
+    const before = this.#onScreen?.question
+    question.wasShown = true
+    // The bell of the terminal.
+    this.#print(`${questionLines(question, { width: this.#width, full }).join('\n')}\x07`)
+    this.#onScreen = { question, since: performance.now() }
+    if (before && before !== question) this.#print(waitingLine(before, this.#width))
+  }
+
+  async #answer(rest: string, allow: boolean): Promise<void> {
+    const word = allow ? 'allow' : 'deny'
+    const question = this.#numbered(word, rest)
+    if (!question) return
+    const { number, request } = question
+    if (this.#onScreen?.question !== question) {
+      return this.#print(`Question ${number} is not on the screen. Type \`show ${number}\` first.`)
+    }
+    if (allow && !hasDetails(request)) {
+      return this.#print(`The details of question ${number} did not arrive, so you can only deny it.`)
+    }
+    if (allow && performance.now() - this.#onScreen.since < READ_MS) {
+      return this.#print(`Question ${number} has just appeared. Read it, then type the line again.`)
+    }
+    const reply = await this.#ask({ type: 'approval.resolve', requestId: request.requestId, allow })
+    if (!reply.ok) return this.#print(visible(reply.error.message))
+    const isSent = allow && request.kind === 'submit'
+    this.#print(
+      `Question ${number} ${allow ? 'allowed' : 'denied'}.${isSent ? ' Tabganger now checks that the page is still the same.' : ''}`,
+    )
+    this.#remove(question)
+  }
+
+  /** The open question with the number behind a command. Says what is wrong when there is none. */
+  #numbered(command: string, rest: string): OpenQuestion | null {
+    if (!/^\d{1,9}$/.test(rest)) {
+      this.#print(`Type the number of the question, for example \`${command} 3\`.`)
+      return null
+    }
+    const question = this.#questions.get(Number(rest))
+    if (!question) this.#print(`No question ${Number(rest)} is open.`)
+    return question ?? null
+  }
+
+  // What the user types
+
+  /** Never waits, so that an answer is not held up by a command before it. */
+  #onLine(line: string): void {
+    if (this.#runner.stopping) return
+    const [, command = '', rest = ''] = /^(\S*)\s*(.*)$/su.exec(line.trim()) ?? []
+    switch (command) {
+      case '':
+        return
+      case 'help':
+        return this.#print(HELP)
+      case 'status':
+        return this.#printStatus()
+      case 'profile':
+        return this.#onProfile(rest)
+      case 'show': {
+        const question = this.#numbered(command, rest)
+        return question ? this.#show(question, true) : undefined
+      }
+      case 'allow':
+      case 'deny':
+        return void this.#answer(rest, command === 'allow')
+      case 'stop':
+        return this.#runner.shutdown('command')
+      default:
+        this.#print('There is no such command. Type `help` for the list.')
+    }
+  }
+
+  #onProfile(line: string): void {
+    const [, command = '', name = ''] = /^(\S*)\s*(.*)$/su.exec(line) ?? []
+    if (command === 'list') return this.#printProfiles()
+    if (command !== 'create' && command !== 'open' && command !== 'close') {
+      return this.#print('Type `profile list` or `profile create`, `profile open` or `profile close` with a name.')
+    }
+    if (name === '') return this.#print(`Type the name of the profile, for example \`profile ${command} work\`.`)
+    if (command === 'create') return void this.#create(name)
+    const profile = this.#state?.profiles.find((one) => nameKey(one.name) === nameKey(name))
+    if (!profile) return this.#print(this.#text`There is no profile with the name ${name}. Type \`profile list\` to see them.`)
+    void this.#openOrClose(profile, command === 'open')
+  }
+
+  async #create(name: string): Promise<void> {
+    const reply = await this.#ask({ type: 'profiles.create', name })
+    if (!reply.ok) return this.#print(visible(reply.error.message))
+    const { name: stored } = reply.result.profile as ProfileView
+    this.#print(this.#text`The profile ${stored} is there. Open its window with \`profile open\` and its name to log in by hand.`)
+  }
+
+  async #openOrClose({ id, name }: ProfileView, isOpen: boolean): Promise<void> {
+    const reply = await this.#ask({ type: isOpen ? 'profile.open' : 'profile.close', profileId: id })
+    if (reply.ok) return isOpen ? this.#print(this.#text`The window of the profile ${name} is open.`) : this.#print(this.#text`The profile ${name} is closed.`)
+    this.#print(reply.error.code === 'browser_missing' ? this.#browserText() : visible(reply.error.message))
+  }
+
+  #printStatus(): void {
+    if (!this.#state) return
+    this.#print(`Tabganger ${this.#state.engine.version}`)
+    this.#print(`API: ${addressOf(this.#state.api.port)}`)
+    this.#print(this.#browserText())
+    this.#printProfiles()
+    if (this.#questions.size === 0) return this.#print('No question is open.')
+    for (const question of this.#questions.values()) {
+      if (question === this.#onScreen?.question) {
+        this.#print(`Question ${question.number} is on the screen. Type \`show ${question.number}\` to print it again.`)
+      } else {
+        this.#print(waitingLine(question, this.#width))
+      }
+    }
+  }
+
+  #printProfiles(): void {
+    const { profiles = [] } = this.#state ?? {}
+    this.#print(profiles.length === 0 ? 'There is no profile yet. Type `profile create` and a name.' : 'Profiles:')
+    for (const { name, status, askBeforeSubmit } of profiles) {
+      const asks = askBeforeSubmit ? 'asks before a form or a post is sent' : 'does not ask before a form or a post is sent'
+      this.#print(sentence(this.#width, ['- ', `: ${status}, ${asks}`], name))
+    }
+  }
+
+  #browserText(): string {
+    switch (this.#state?.browser.status) {
+      case 'ready':
+        return 'The browser is ready.'
+      case 'installing':
+        return `The browser is being downloaded (${Math.floor((this.#state.browser.progress ?? 0) * 100)} percent). Try again when it is ready.`
+      case 'failed':
+        return DOWNLOAD_FAILED
+      default:
+        return 'The browser is missing.'
+    }
+  }
+
+  /** Sends a command to the engine. Never rejects. */
+  #ask(order: Order): Promise<ReplyMessage> {
+    const id = String(++this.#lastId)
+    return new Promise((resolve) => {
+      this.#replies.set(id, resolve)
+      // The engine answers every command once it has started.
+      const work = this.#runner.engine?.handle({ ...order, id })
+      if (work) this.#runner.track(work)
+    })
+  }
+
+  // Output
+
+  get #width(): number {
+    return Math.min(process.stdout.columns || UNKNOWN_COLUMNS, MOST_COLUMNS)
+  }
+
+  /** Text from anywhere else than this program has to pass `visible` or `#text` before. */
+  #print(text: string): void {
+    process.stdout.write(`${text}\n`)
+  }
+
+  /** A sentence with texts from somewhere else in it. */
+  #text(words: TemplateStringsArray, ...texts: string[]): string {
+    return sentence(this.#width, words, ...texts)
+  }
+}
+
+function addressOf(port: number): string {
+  return `http://127.0.0.1:${port}/v1`
+}
+
+/** Whether a folder above it is a project. The folder exists. */
+function isInProject(dataDir: string): boolean {
+  const folder = realpathSync(dataDir)
+  const parent = dirname(folder)
+  return parent !== folder && (existsSync(join(parent, '.git')) || isInProject(parent))
+}

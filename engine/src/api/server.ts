@@ -41,6 +41,7 @@ export class ApiServer {
   readonly #servers = new Set<FastifyInstance>()
   #current: FastifyInstance | null = null
   #view: StateMessage['api']
+  #listenError: string | null = null
   #moving: Promise<void> = Promise.resolve()
   /** Set when the engine stops. */
   #closed: EndedError | null = null
@@ -56,6 +57,11 @@ export class ApiServer {
 
   get view(): StateMessage['api'] {
     return { ...this.#view }
+  }
+
+  /** The system's code for why the last port could not be opened, for example "EACCES". The view has one error for all. */
+  get listenError(): string | null {
+    return this.#listenError
   }
 
   /** Listens on the port and leaves the one before. Never rejects: a failure is in the view. */
@@ -97,12 +103,14 @@ export class ApiServer {
     if (this.#current) void this.#retire(this.#current)
     this.#current = null
     this.#view = { listening: false, port, error: null }
+    this.#listenError = null
     const server = this.#build()
     try {
       await server.listen({ host: ADDRESS, port })
     } catch (error) {
       log.error('the API can not listen on its port', { port, ...errorFields(error) })
       this.#view.error = 'port_in_use'
+      this.#listenError = (error as NodeJS.ErrnoException).code ?? 'unknown'
       await server.close()
       return
     }

@@ -16,4 +16,18 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // It picks the command on versions of Node.js that are too old for the engine.
+    files: ['src/cli/main.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [{ regex: '^(?!node:)', message: 'This file imports only modules of Node.js. Load the rest with await import().' }] },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        { selector: 'ImportExpression[source.value!="./start.ts"]', message: 'This file loads only ./start.ts.' },
+      ],
+    },
+  },
 )

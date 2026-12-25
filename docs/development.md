@@ -53,6 +53,56 @@ At its start the engine removes debug switches such as `DEBUG`, `NODE_OPTIONS`, 
 
 An unknown option such as `node src/main.ts --help` prints the list of options.
 
+## Run the engine in a terminal with a prompt
+
+`tabganger start --foreground` runs the same engine for a person: it prints text, asks its questions there and takes short commands. The background engine is not built yet, so plain `tabganger start` only says so. There is no installed command yet. Run it from the sources:
+
+```sh
+npm run tabganger -- start --foreground --data-dir ../.tabganger
+```
+
+After `npm run build` the same command is `node bin/tabganger.js start --foreground`. `tabganger help` prints the options and `tabganger --version` the version.
+
+| Option | What it does |
+|---|---|
+| `--data-dir <folder>` | Uses this data folder. Without it the engine takes the one in [The data folder](#the-data-folder). |
+| `--port <n>` | Opens the API on this port and not on 7717. |
+| `--verbose` | Shows every line of the log. Without it only warnings and errors are printed, on stderr. |
+
+It needs a terminal for its input and its output. It has no option that answers questions by itself or turns the sandbox of the browser off. When the port can't be opened, the start ends with exit code 1. The start prints the data folder, the address of the API and the path of the token file. It never prints the token. It warns when the data folder lies inside a folder with a `.git`, as `.tabganger/` does, because an agent that works in that project can read the logins.
+
+When the browser is missing, its download starts by itself. A line is printed for every ten percent.
+
+Type one of these lines and press Enter:
+
+| Line | What it does |
+|---|---|
+| `help` | Lists these lines. |
+| `status` | Prints the version, the address, the state of the browser, the profiles and the open questions. |
+| `profile list` | Prints the profiles with their state. |
+| `profile create <name>` | Creates a profile. The name may hold spaces. |
+| `profile open <name>` | Opens its window, so that you can log in by hand. |
+| `profile close <name>` | Closes its tabs and its browser. |
+| `show <n>` | Puts question n on the screen, in full. |
+| `allow <n>`, `deny <n>` | Answers question n, which must be the one on the screen. |
+| `stop` | Stops the engine, the same as Ctrl+C. The end of the input does it too. |
+
+The prompt does not wait for a command before it takes the next line. Renaming and deleting a profile, the setting that turns questions off and a new token are not at this prompt.
+
+### Questions in the terminal
+
+Each question has a number that counts up from 1. One question is on the screen at a time and the others wait. A line names each one that waits, with its profile, its site and the time at which it ends. `allow` is refused in the first second after a question was printed, so that two lines pasted together can't allow a question that nobody has read. `deny` works at once.
+
+Text from a page or an agent stands behind `  | `. The terminal's own words never do. Characters that can't be seen are printed as marks, for example `[ESC]` or `[U+202E]`. `⏎` is a line break. More than eight spaces in a row and more than two empty lines in a row become a mark with their number.
+
+Fields that the page shows and fields that the agent wrote are printed in full, as far as the engine sent them. A hidden field that the agent did not write is cut after 300 characters. `show <n>` prints all of it. When something is missing, the line above the answer says so.
+
+After `allow` the engine checks that the page is still the same, so the form or the post can still be refused.
+
+The lines are wrapped for the width that the window has when they are printed, up to 100 characters. When you make the window narrower afterwards, the terminal wraps them again. A part of a text from a page can then stand at the start of a line without `  | `.
+
+A program that can type into this terminal can answer a question.
+
 ## The data folder
 
 `.tabganger/` is in `.gitignore`. It holds:
@@ -87,6 +137,14 @@ npm test
 | `node --test test/unit/names.test.ts` | one file |
 
 The smoke and end-to-end tests open browser windows. No test visits a real site.
+
+The tests of the `tabganger` command as it is built are not part of `npm test`, because they need the built files. This builds first and then runs them:
+
+```sh
+npm run test:built
+```
+
+One of them runs the command in a terminal that the `script` program of Linux makes. It is skipped on other systems and when `script` is missing.
 
 These environment variables change a run:
 

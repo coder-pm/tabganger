@@ -1,0 +1,358 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import type { TestContext } from 'node:test'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { onCleanup, tempDir } from '../helpers/cleanup.ts'
+import { TOKEN } from '../helpers/environment.ts'
+import { startTerminal, TerminalProcess } from '../helpers/terminal-process.ts'
+import { startSite } from '../site/server.ts'
+
+const CLEAN = { code: 0, signal: null }
+const MAIN = join(import.meta.dirname, '../../src/cli/main.ts')
+
+/** The command as a user calls it, but without a terminal. */
+function tabganger(...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [MAIN, ...args], { encoding: 'utf8', timeout: 20_000 })
+  return { status, stdout, stderr }
+}
+
+/** Lets an agent ask to rename the profile. Returns what comes of it. */
+function askToRename(terminal: TerminalProcess, from: string, to: string, signal?: AbortSignal): Promise<number | string> {
+  return terminal.agent.call('PATCH', `/profiles/${from}`, { body: { name: to }, ...(signal ? { signal } : {}) }).then(
+    ({ status, body }) => (status === 200 ? 200 : (body as { error: { code: string } }).error.code),
+    () => 'aborted',
+  )
+}
+
+/** Longer than a question has to be on the screen before it can be allowed. */
+const read = (): Promise<void> => sleep(1_100)
+
+async function withProfiles(t: TestContext, ...names: string[]): Promise<TerminalProcess> {
+  const terminal = await startTerminal(t)
+  for (const name of names) await terminal.answers(`profile create ${name}`, `The profile ${name} is there.`)
+  return terminal
+}
+
+test('the command has a help text, a version and an answer to every other word', () => {
+  const help = tabganger('help')
+  assert.deepEqual([help.status, help.stderr], [0, ''])
+  assert.match(help.stdout, /^Usage:\n {2}tabganger start --foreground/)
+  assert.deepEqual(tabganger('--version'), { status: 0, stdout: '0.1.0\n', stderr: '' })
+  for (const args of [[], ['nonsense'], ['mcp'], ['doctor']]) assert.deepEqual(tabganger(...args), { status: 2, stdout: '', stderr: help.stdout })
+})
+
+test('start wants --foreground and a terminal', (t) => {
+  const dataDir = join(tempDir(t), 'data')
+  assert.deepEqual(tabganger('start'), {
+    status: 2,
+    stdout: '',
+    stderr: 'The background engine is not built yet. Run `tabganger start --foreground` in a terminal window and leave it open.\n',
+  })
+  assert.deepEqual(tabganger('start', '--foreground', '--data-dir', dataDir), {
+    status: 2,
+    stdout: '',
+    stderr: 'Start Tabganger in a terminal window. It asks you there before a form or a post is sent.\n',
+  })
+  assert.equal(existsSync(dataDir), false)
+})
+
+test('start takes no switch of the tests and no wrong value', () => {
+  const usage = tabganger('help').stdout
+  for (const option of ['--approve=allow', '--no-browser-sandbox', '--token-file=/tmp/x', '--browsers-dir=/tmp/x', '--standalone', '--terminal=false', '--port=0', '--port=70000', '--port=x', '--data-dir=', 'more']) {
+    assert.deepEqual(tabganger('start', '--foreground', option), { status: 2, stdout: '', stderr: usage }, option)
+  }
+})
+
+test('the start prints the version, the folder, the address and the token file, never the token', async (t) => {
+  const terminal = await startTerminal(t)
+  assert.equal(
+    terminal.stdout,
+    `Tabganger 0.1.0
+Data folder: ${terminal.dataDir}
+API: http://127.0.0.1:${terminal.agent.port}/v1
+Token file: ${terminal.dataDir}/api-token
+Leave this window open. Type \`help\` for the commands and \`stop\` to end.
+`,
+  )
+  await terminal.answers('status', 'No question is open.')
+  terminal.type('stop')
+  assert.deepEqual(await terminal.exited, CLEAN)
+  assert.ok(!(terminal.stdout + terminal.stderr).includes(TOKEN))
+  assert.equal(terminal.stderr, '')
+})
+
+test('the log is hidden without --verbose', async (t) => {
+  const terminal = await startTerminal(t, { args: ['--verbose'] })
+  terminal.type('stop')
+  await terminal.exited
+  assert.match(terminal.stderr, / info stopping reason=command\n/)
+})
+
+test('each command at the prompt has its answer', async (t) => {
+  const terminal = await startTerminal(t)
+  const help = await terminal.answers('help', 'Ctrl+C')
+  for (const command of ['help', 'status', 'profile list', 'profile create <name>', 'profile open <name>', 'profile close <name>', 'show <n>', 'allow <n>, deny <n>', 'stop']) {
+    assert.match(help, new RegExp(`^${command} {2,}`, 'm'))
+  }
+  await terminal.answers('profile list', 'There is no profile yet. Type `profile create` and a name.\n')
+  await terminal.answers('profile create  my own  profile ', 'The profile my own  profile is there.')
+  await terminal.answers('profile create MY OWN  profile', 'Another profile already has this name. Choose another name.\n')
+  await terminal.answers('profile list', 'Profiles:\n- my own  profile: stopped, asks before a form or a post is sent\n')
+  const status = await terminal.answers('status', 'No question is open.\n')
+  assert.match(status, new RegExp(`^Tabganger 0\\.1\\.0\nAPI: http://127\\.0\\.0\\.1:${terminal.agent.port}/v1\nThe browser is ready\\.\nProfiles:\n- my own {2}profile: stopped`))
+  await terminal.answers('profile open other\x1b[2K', 'There is no profile with the name other[ESC][2K. Type `profile list` to see them.\n')
+  await terminal.answers('profile open', 'Type the name of the profile, for example `profile open work`.\n')
+  await terminal.answers('profile delete my own profile', 'Type `profile list` or `profile create`, `profile open` or `profile close` with a name.\n')
+  await terminal.answers('hello', 'There is no such command. Type `help` for the list.\n')
+  for (const command of ['show', 'allow', 'deny', 'allow it']) {
+    const [word = ''] = command.split(' ')
+    await terminal.answers(command, `Type the number of the question, for example \`${word} 3\`.\n`)
+    await terminal.answers(`${word} 4`, 'No question 4 is open.\n')
+  }
+})
+
+test('lines that are typed before the engine is ready wait for it in their order', async (t) => {
+  const terminal = new TerminalProcess(t)
+  terminal.type('profile create first', 'profile create second', 'profile list')
+  await terminal.shows(/Leave this window open\.[\s\S]*There is no profile yet\.[\s\S]*The profile first is there\.[\s\S]*The profile second is there\./)
+  // The list was printed before the engine had answered. No line waits for the one before it.
+  await terminal.answers('profile list', /- first: [\s\S]*- second: /)
+})
+
+for (const [how, end] of [
+  ['stop', (terminal: TerminalProcess) => terminal.type('stop')],
+  ['the end of the input', (terminal: TerminalProcess) => terminal.child.stdin.end()],
+  ['Ctrl+C', (terminal: TerminalProcess) => terminal.child.kill('SIGINT')],
+  ['a closed window', (terminal: TerminalProcess) => terminal.child.kill('SIGHUP')],
+] as const) {
+  test(`${how} ends the engine cleanly and the open questions with it`, async (t) => {
+    const terminal = await withProfiles(t, 'work', 'lab-a')
+    const calls = [askToRename(terminal, 'work', 'new-1')]
+    await terminal.shows('Question 1: ')
+    calls.push(askToRename(terminal, 'lab-a', 'new-2'))
+    await terminal.shows('Question 2 waits')
+    end(terminal)
+    assert.deepEqual(await terminal.exited, CLEAN)
+    assert.deepEqual(await Promise.all(calls), ['shutting_down', 'shutting_down'])
+    assert.match(terminal.stdout, /\nTabganger is stopping\. It closes its browsers first\.\n/)
+    assert.match(terminal.stdout, /\nQuestion 1 has ended: Tabganger stops\.\n/)
+    assert.match(terminal.stdout, /\nQuestion 2 for the profile lab-a ended before it was shown: Tabganger stops\.\n/)
+    assert.doesNotMatch(terminal.stdout, /Question 2: /)
+    assert.equal(existsSync(join(terminal.dataDir, 'engine.pid')), false)
+  })
+}
+
+test('a broken stdout stops the engine', async (t) => {
+  const terminal = await startTerminal(t)
+  terminal.child.stdout.destroy()
+  terminal.type('help')
+  assert.deepEqual(await terminal.exited, CLEAN)
+})
+
+test('one question is on the screen, the next one waits and only the one on the screen can be answered', async (t) => {
+  const terminal = await withProfiles(t, 'work', 'lab-a')
+  const first = askToRename(terminal, 'work', 'new-1')
+  await terminal.shows(/Question 1: a new name[\s\S]*Type `allow 1` or `deny 1`\. The question ends at \d\d:\d\d:\d\d\.\x07\n/)
+  const second = askToRename(terminal, 'lab-a', 'new-2')
+  await terminal.shows(/\nQuestion 2 waits until \d\d:\d\d:\d\d\. It is a new name of the profile lab-a\.\nType `show 2` to read it\.\n/)
+  assert.equal(terminal.stdout.split('\x07').length, 2)
+  await terminal.answers('status', /Question 1 is on the screen\.[\s\S]*Question 2 waits until/)
+  for (const word of ['allow', 'deny']) await terminal.answers(`${word} 2`, 'Question 2 is not on the screen. Type `show 2` first.\n')
+
+  await terminal.answers('show 2', /Question 2: a new name[\s\S]*Question 1 waits until/)
+  await terminal.answers('allow 1', 'Question 1 is not on the screen. Type `show 1` first.\n')
+  await terminal.answers('allow 2', 'Question 2 has just appeared. Read it, then type the line again.\n')
+  await read()
+  // The next one comes up by itself.
+  await terminal.answers('allow 2', /^Question 2 allowed\.\n[\s\S]*Question 1: a new name/)
+  assert.equal(await second, 200)
+  // Deny works at once.
+  await terminal.answers('deny 1', 'Question 1 denied.\n')
+  assert.equal(await first, 'approval_denied')
+  await terminal.answers('allow 1', 'No question 1 is open.\n')
+  await terminal.answers('profile list', /- work: [\s\S]*- new-2: /)
+})
+
+test('lines that come together can not allow a question that nobody has read', async (t) => {
+  const terminal = await withProfiles(t, 'work', 'lab-a')
+  const calls = [askToRename(terminal, 'work', 'new-1')]
+  await terminal.shows('Question 1: ')
+  calls.push(askToRename(terminal, 'lab-a', 'new-2'))
+  await terminal.shows('Question 2 waits')
+  await read()
+  await terminal.answers(['allow 1', 'allow 2', 'show 2', 'allow 2'], /Question 2 is not on the screen[\s\S]*Question 2: [\s\S]*Question 2 has just appeared[\s\S]*Question 1 allowed/)
+  assert.equal(await calls[0], 200)
+  await terminal.answers('show 2', /Question 2: /)
+  await terminal.answers('allow 2', 'Question 2 has just appeared.')
+  terminal.type('deny 2')
+  assert.equal(await calls[1], 'approval_denied')
+})
+
+test('a question without its details can not be allowed', async (t) => {
+  const terminal = await startTerminal(t, { first: join(import.meta.dirname, '../helpers/lost-details.ts') })
+  await terminal.answers('profile create work', 'is there')
+  const call = askToRename(terminal, 'work', 'new')
+  await terminal.shows('Type `deny 1`.')
+  await read()
+  await terminal.answers('allow 1', 'The details of question 1 did not arrive, so you can only deny it.\n')
+  terminal.type('deny 1')
+  assert.equal(await call, 'approval_denied')
+})
+
+test('a question that ends by itself says why, also one that was never shown', async (t) => {
+  const terminal = await startTerminal(t, { overrides: { limits: { approvalMs: 3_000 } } })
+  for (const name of ['work', 'lab-a', 'lab-b']) await terminal.answers(`profile create ${name}`, 'is there')
+  const leaving = new AbortController()
+  const calls = [askToRename(terminal, 'work', 'new-1')]
+  await terminal.shows('Question 1: ')
+  calls.push(askToRename(terminal, 'lab-a', 'new-2', leaving.signal))
+  await terminal.shows('Question 2 waits')
+  leaving.abort()
+  await terminal.shows('\nQuestion 2 for the profile lab-a ended before it was shown: the agent hung up.\n')
+  await terminal.shows('\nQuestion 1 has ended: nobody answered in time.\n')
+  assert.deepEqual(await Promise.all(calls), ['approval_timeout', 'aborted'])
+
+  const shown = new AbortController()
+  const third = askToRename(terminal, 'lab-b', 'new-3', shown.signal)
+  await terminal.shows('Question 3: ')
+  shown.abort()
+  await terminal.shows('\nQuestion 3 has ended: the agent hung up.\n')
+  assert.equal(await third, 'aborted')
+})
+
+test('a question about a profile ends when the profile is deleted', async (t) => {
+  const terminal = await withProfiles(t, 'work')
+  const answers = [askToRename(terminal, 'work', 'lab-a')]
+  await terminal.shows('Question 1: ')
+  const removal = terminal.agent.call('DELETE', '/profiles/work')
+  await terminal.shows('Question 2 waits until')
+  await terminal.answers('show 2', /Question 2: the deletion[\s\S]*Question 1 waits until/)
+  await read()
+  await terminal.answers('allow 2', 'Question 1 has ended: the profile was deleted or closed.\n')
+  await terminal.shows('Question 2 allowed.\n')
+  assert.equal((await removal).status, 204)
+  assert.deepEqual(await Promise.all(answers), ['profile_not_found'])
+})
+
+test('a busy port ends the start and says what to do', async (t) => {
+  const first = await startTerminal(t)
+  const second = new TerminalProcess(t, { port: first.agent.port })
+  assert.deepEqual(await second.exited, { code: 1, signal: null })
+  const port = first.agent.port
+  assert.ok(
+    second.stderr.endsWith(
+      `\nPort ${port} is in use, by another program or by another Tabganger. Stop it or start with \`--port\`. If an agent called this port in the meantime and the other program is not Tabganger, it has seen the token. To replace the token, delete \`${second.dataDir}/api-token\` and start again.\n`,
+    ),
+    second.stderr,
+  )
+  assert.equal(second.stdout, '')
+})
+
+test('a port that may not be opened ends the start with its code', async (t) => {
+  const terminal = new TerminalProcess(t, { port: 80, first: join(import.meta.dirname, '../helpers/forbidden-port.ts') })
+  assert.deepEqual(await terminal.exited, { code: 1, signal: null })
+  assert.match(terminal.stderr, /\nThe engine can't listen on port 80 \(EACCES\)\. Choose another one with `--port`\.\n$/)
+})
+
+test('a folder of the app is refused and stays as it was', async (t) => {
+  const dataDir = tempDir(t)
+  writeFileSync(join(dataDir, 'managed'), '')
+  const terminal = new TerminalProcess(t, { dataDir })
+  assert.deepEqual(await terminal.exited, { code: 2, signal: null })
+  assert.equal(terminal.stderr, `The Tabganger app uses the data folder ${dataDir}. Choose another one with --data-dir.\n`)
+  assert.equal(terminal.stdout, '')
+  assert.equal(existsSync(join(dataDir, 'api-token')), false)
+})
+
+test('a data folder inside a project gives a warning', async (t) => {
+  const project = tempDir(t)
+  mkdirSync(join(project, '.git'))
+  const terminal = await new TerminalProcess(t, { dataDir: join(project, 'deep', 'data') }).ready()
+  assert.match(
+    terminal.stdout,
+    /\nThe data folder lies inside a project folder\. An agent that works in that project can read the logins\. Choose a folder outside it with `--data-dir`\.\n/,
+  )
+})
+
+test('a path is printed without its control characters', async (t) => {
+  const dataDir = join(tempDir(t), 'da\x1b[2K\rta\u202e')
+  const terminal = await new TerminalProcess(t, { dataDir }).ready()
+  assert.ok(terminal.stdout.includes('da[ESC][2K⏎ta[U+202E]'))
+  assert.doesNotMatch(terminal.stdout, /[\x1b\r\u202e]/)
+  const refused = new TerminalProcess(t, { dataDir: join(tempDir(t), 'a\x1b[2K') })
+  mkdirSync(refused.dataDir)
+  writeFileSync(join(refused.dataDir, 'managed'), '')
+  await refused.exited
+  assert.ok(!refused.stderr.includes('\x1b'), refused.stderr)
+})
+
+test('the profiles that do not ask are named at the start', async (t) => {
+  const first = await withProfiles(t, 'work', 'lab-a')
+  assert.doesNotMatch(first.stdout, /No question before/)
+  first.type('stop')
+  await first.exited
+  const file = join(first.dataDir, 'profiles.json')
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"askBeforeSubmit": true', '"askBeforeSubmit": false'))
+  const next = await startTerminal(t, { dataDir: first.dataDir })
+  assert.match(next.stdout, /\nNo question before a form or a post is sent: work\n/)
+  await next.answers('profile list', /- work: stopped, does not ask before a form or a post is sent\n- lab-a: stopped, asks before/)
+})
+
+test('the download of the browser starts by itself and shows every tenth percent', async (t) => {
+  let percent = 0
+  const size = 100_000_000
+  const server = createServer((_request, response) => {
+    response.setHeader('Content-Length', size)
+    response.on('error', () => {})
+    const timer = setInterval(() => {
+      if (percent < 35) response.write(Buffer.alloc(size / 100))
+      percent++
+    }, 50)
+    response.on('close', () => clearInterval(timer))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onCleanup(t, () => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const terminal = await startTerminal(t, {
+    overrides: { browsersDir: join(tempDir(t), 'browsers') },
+    env: { TEST_DOWNLOAD_HOST: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
+  })
+  const shown = await terminal.shows('Downloading the browser: 30 percent\n')
+  assert.match(shown, /The browser is missing\. Its download starts now\.\n/)
+  assert.deepEqual(shown.match(/^Downloading.*$/gm), [10, 20, 30].map((tenth) => `Downloading the browser: ${tenth} percent`))
+  await terminal.answers('status', /The browser is being downloaded \(3\d percent\)/)
+  await terminal.answers('profile create work', 'is there')
+  await terminal.answers('profile open work', 'The browser is being downloaded')
+  terminal.type('stop')
+  assert.deepEqual(await terminal.exited, CLEAN)
+})
+
+test('a failed download says what to do and the engine goes on', async (t) => {
+  const server = createServer((_request, response) => response.writeHead(404).end())
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onCleanup(t, () => void server.close())
+  const terminal = await startTerminal(t, {
+    overrides: { browsersDir: join(tempDir(t), 'browsers') },
+    env: { TEST_DOWNLOAD_HOST: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
+  })
+  await terminal.shows('\nThe download of the browser failed. Stop Tabganger and start it again to try once more.\n')
+  await terminal.answers('status', 'The download of the browser failed.')
+})
+
+test('DEBUG in the shell puts no address and no cookie into the output', async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const terminal = await startTerminal(t, { env: { DEBUG: '*' } })
+  await terminal.answers('profile create work', 'is there')
+  await terminal.agent.openTab('work', `${site.url}/private?cookie=secret-cookie&q=secret-address`)
+  terminal.type('stop')
+  assert.deepEqual(await terminal.exited, CLEAN)
+  assert.doesNotMatch(terminal.stdout + terminal.stderr, /secret-cookie|secret-address|pw:/)
+})

@@ -177,6 +177,11 @@ export class Engine implements ApiHost {
     }
   }
 
+  /** Why the port of the API could not be opened. Null when it is open. */
+  get listenError(): string | null {
+    return this.#api.listenError
+  }
+
   sendState(): void {
     const state: StateMessage = {
       type: 'state',
