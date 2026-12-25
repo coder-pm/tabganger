@@ -79,9 +79,13 @@ jobs:
       - run: node test/built/mcp.built.js
 
   engine-macos:
-    name: Engine (macOS arm64)
+    name: Engine (macOS arm64, part ${{ matrix.part }} of 2)
     runs-on: macos-26
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     defaults:
       run:
         working-directory: engine
@@ -100,8 +104,11 @@ jobs:
         run: |
           brew install imagemagick poppler
           npm run browser:install
-      - run: npm test
-      - run: npm run test:built
+      # One file at a time: the runner has three cores, and with two files at once tests ran into time
+      # limits, other ones in each run. Two parts keep the job inside its time.
+      - run: node --test --test-concurrency=1 --test-shard=${{ matrix.part }}/2 --test-timeout=180000 "test/**/*.test.ts"
+      - if: matrix.part == 1
+        run: npm run test:built
 
   app-macos:
     name: App (macOS arm64)
