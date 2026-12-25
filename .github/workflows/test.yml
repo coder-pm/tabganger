@@ -14,9 +14,14 @@ concurrency:
 
 jobs:
   engine-linux:
-    name: Engine (Linux x64)
+    name: Engine (Linux x64, Node.js ${{ matrix.node }})
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that the engine runs on and the newest with long-term support.
+        node: [24, 26]
     defaults:
       run:
         working-directory: engine
@@ -26,7 +31,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: engine/package-lock.json
       - run: npm ci
@@ -86,7 +91,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: engine/package-lock.json
       - run: npm ci
@@ -108,7 +113,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: engine/package-lock.json
       - name: Show the versions of the tools
