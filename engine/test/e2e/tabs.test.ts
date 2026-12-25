@@ -382,6 +382,8 @@ for (const how of ['', '&noopener']) {
       await opener.click('button').catch(() => {})
       await waitFor('the opener to close', () => opener.isClosed())
       await waitFor('the last tab', () => site.asked.filter((path) => path === '/surprise').length === n)
+      // The site is asked before the engine has the tab in its list.
+      await waitFor('the last tab among those of the agent', async () => (await agent.tabs('work')).length === 2)
       await sleep(700)
       const tabs = await agent.tabs('work')
       assert.deepEqual(tabs.map(({ url }) => url), [`${site.url}/popup`, `${site.url}/surprise`])

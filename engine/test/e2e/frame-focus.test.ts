@@ -34,7 +34,7 @@ const textIn = (frame: Frame | undefined): Promise<string> | undefined => frame?
  * The user works in the window of another browser and goes back to it after every click of the engine,
  * which makes the window of the tab the active one. The engine does not touch the page in the other one.
  */
-async function workElsewhere(t: TestContext, acting: Acting, left?: Frame): Promise<void> {
+async function workElsewhere(t: TestContext, acting: Acting): Promise<void> {
   const profileId = await acting.engine.create('elsewhere')
   await acting.agent.openTab(profileId, `${acting.site.url}/`)
   const page = await acting.engine.context(profileId).newPage()
@@ -45,10 +45,7 @@ async function workElsewhere(t: TestContext, acting: Acting, left?: Frame): Prom
       await page.bringToFront()
       await frame.focus('body')
       // Nothing emulates the focus here, so this is what the screen says.
-      if (!(await frame.evaluate<boolean>('document.hasFocus()'))) return false
-      // The window of the tab learns a moment later that it is no longer the active one. A frame without
-      // the focus emulation shows when it has.
-      return left === undefined || !(await left.evaluate<boolean>('document.hasFocus()'))
+      return frame.evaluate<boolean>('document.hasFocus()')
     })
   }
   // The engine clicks on handles, which all have this prototype.
@@ -269,7 +266,17 @@ for (const [what, field, takesText] of [
     const page = await acting.open(given(framed('form', address) + framed('check', SERVICES.reCAPTCHA)))
     const frame = await at(page, address)
     await at(page, SERVICES.reCAPTCHA)
-    await workElsewhere(t, acting, frame)
+    if (takesText) await workElsewhere(t, acting)
+    else {
+      // Whether the window of the tab loses the focus of the screen is not in the hands of a test: on a display
+      // without a window manager and on macOS it can keep it while another window is in front. So the frame is
+      // made to say that it has lost it, in the world of the page in which the engine asks.
+      await frame.evaluate(`(() => {
+        const real = Document.prototype.hasFocus
+        Document.prototype.hasFocus = () => false
+        globalThis.backInFront = () => { Document.prototype.hasFocus = real }
+      })()`)
+    }
     const ref = (await acting.content()).elements.find((element) => element.ref.startsWith('f'))?.ref
     const text = { type: 'type', ref, text: 'hello' }
     if (takesText) await acting.act([text])
@@ -281,6 +288,7 @@ for (const [what, field, takesText] of [
     assert.equal(await read(), takesText ? 'hello' : 'Old')
     // The advice holds: once the user is back in the window of the tab, the same call goes through.
     t.mock.restoreAll()
+    if (!takesText) await frame.evaluate('globalThis.backInFront()')
     await page.bringToFront()
     await acting.act([text])
     assert.equal(await read(), 'hello')

@@ -68,6 +68,17 @@ test('start takes no switch of the tests and no wrong value', () => {
   }
 })
 
+test('a long path of the data folder stays in one line', async (t) => {
+  const dataDir = join(tempDir(t), 'a-folder-with-a-long-name-'.repeat(4), 'data')
+  mkdirSync(dataDir, { recursive: true })
+  const terminal = await startTerminal(t, { dataDir })
+  assert.ok(dataDir.length > 100)
+  assert.ok(terminal.stdout.includes(`\nData folder: ${dataDir}\nAPI: `), terminal.stdout)
+  assert.ok(terminal.stdout.includes(`\nToken file: ${dataDir}/api-token\n`), terminal.stdout)
+  terminal.type('stop')
+  assert.deepEqual(await terminal.exited, CLEAN)
+})
+
 test('the start prints the version, the folder, the address and the token file, never the token', async (t) => {
   const terminal = await startTerminal(t)
   assert.equal(

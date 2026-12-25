@@ -148,9 +148,10 @@ export class Terminal {
   #printStart({ engine, api, profiles }: StateMessage): void {
     const { dataDir, tokenFile } = this.#config
     this.#print(`Tabganger ${engine.version}`)
-    this.#print(this.#text`Data folder: ${dataDir}`)
+    // Each path stays in one piece, so that it can be copied. The user chose the folder.
+    this.#print(`Data folder: ${visible(dataDir)}`)
     this.#print(`API: ${addressOf(api.port)}`)
-    this.#print(this.#text`Token file: ${tokenFile}`)
+    this.#print(`Token file: ${visible(tokenFile)}`)
     const silent = profiles.filter(({ askBeforeSubmit }) => !askBeforeSubmit)
     if (silent.length > 0) {
       this.#print(this.#text`No question before a form or a post is sent: ${silent.map(({ name }) => name).join(', ')}`)
