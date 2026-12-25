@@ -109,9 +109,13 @@ When an agent comes to a login or to a check such as a CAPTCHA in a profile with
 
 A check inside a page, such as a box to tick in a form, can't be done without a window and comes again with the page. Leave the profile open in a window while the agent works on such a page. Do the same for a site whose check comes back each time.
 
-A browser without a window is easier for sites to flag. It differs from one with a window in this:
+A site that looks closely can still tell a browser without a window from one with a window. The engine does not hide that the browser is automated and a site can still ask for a check.
 
-- The user agent says `HeadlessChrome` where a browser with a window says `Chrome`. Every site sees it in every request.
+The browser reports the same user agent as with a window. The engine reads it from the browser itself: at the first start without a window it starts the browser once more for a moment. When that fails, the log has a warning, the profile starts all the same and sites see `HeadlessChrome` in the user agent. The next start tries again.
+
+This still differs from a browser with a window:
+
+- A shared worker and a service worker see no architecture, no bitness and no full version in the detailed client hints (`navigator.userAgentData.getHighEntropyValues`). A script that runs in the first moment of a frame from another site sees none either.
 - The screen is 1440 by 900 at scale 1 on every computer.
 - There is no sound.
 

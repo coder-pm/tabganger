@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { CHALLENGE_PAGES, challengePage } from './challenge-pages.ts'
@@ -17,6 +17,8 @@ export interface Site {
   dropped: string[]
   /** Paths of all requests, oldest first. */
   asked: string[]
+  /** The headers of the same requests. */
+  headers: IncomingHttpHeaders[]
 }
 
 interface Request {
@@ -378,10 +380,12 @@ export async function startSite(port = 0): Promise<Site> {
   const posts: Site['posts'] = []
   const dropped: Site['dropped'] = []
   const asked: Site['asked'] = []
+  const headers: Site['headers'] = []
   const server = createServer((message, response) => {
     void readBody(message).then((body) => {
       const { pathname: path, searchParams: query } = new URL(message.url ?? '/', 'http://127.0.0.1')
       asked.push(path)
+      headers.push(message.headers)
       if (message.method === 'POST') posts.push({ path, body })
       response.once('close', () => {
         if (!response.writableFinished) dropped.push(path)
@@ -400,6 +404,7 @@ export async function startSite(port = 0): Promise<Site> {
     posts,
     dropped,
     asked,
+    headers,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())

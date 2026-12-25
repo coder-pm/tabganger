@@ -4,13 +4,15 @@ import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { basename, join, parse, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Page } from 'patchright'
+import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Frame, Page } from 'patchright'
 import { errorFields } from '../errors.ts'
 import { unlessAborted } from '../jobs.ts'
 import { log } from '../log.ts'
 import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
 import { LaunchError } from './driver.ts'
+import type { Identity } from './identity.ts'
+import { readIdentity } from './identity.ts'
 import { installBrowser } from './install.ts'
 
 const SHOW_LIMIT_MS = 5_000
@@ -21,12 +23,20 @@ const CLOSE_LIMIT_MS = 10_000
 // How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
 // without a window, so the session closes it then.
 const LAST_TAB_GRACE_MS = 500
+// How long the start may take that only reads what the browser says about itself.
+const IDENTITY_LIMIT_MS = 15_000
 // The longest file name that macOS and Linux take, in bytes.
 const MAX_FILE_NAME = 255
 const MAX_EXTENSION = 32
 
 const PS_ARGUMENTS = ['-axww', '-o', 'pid=,ppid=,args=']
 const PS_OPTIONS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 5_000 } as const
+
+/**
+ * What Patchright says of a frame in the process of its parent. The other two come when the frame has just moved on
+ * and its last target is gone. The next move is reported too.
+ */
+const NO_OWN_TARGET = /does not have a separate CDP session|No target with given id found|Target page, context or browser has been closed/
 
 interface Library {
   browsersDir: string
@@ -58,10 +68,14 @@ function loadChromium(browsersDir: string): Promise<BrowserType> {
 
 type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>
 
-/** Every setting the browser is started with. `downloadsPath` is where Patchright keeps its copies. */
+/**
+ * Every setting the browser is started with. `downloadsPath` is where Patchright keeps its copies.
+ * `userAgent` is what the browser says in place of its own.
+ */
 export function launchSettings(
   options: LaunchOptions,
   downloadsPath: string,
+  userAgent?: string,
 ): { userDataDir: string; settings: ContextOptions } {
   const { headless } = options
   const ignoreDefaultArgs = [
@@ -97,6 +111,8 @@ export function launchSettings(
         `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
         // Without a window the screen would be 800 by 600.
         ...(headless ? ['--screen-info={1440x900}'] : []),
+        // Only this switch reaches every kind of worker.
+        ...(userAgent === undefined ? [] : [`--user-agent=${userAgent}`]),
       ],
       ...(ignoreDefaultArgs.length > 0 ? { ignoreDefaultArgs } : {}),
     },
@@ -114,6 +130,8 @@ export class PatchrightDriver implements BrowserDriver {
   readonly #browsersDir: string
   readonly #tmpDir: string
   readonly #downloadHost: string | undefined
+  /** What the browser would say with a window. Never rejects. Null until a start without one needs it. */
+  #identity: Promise<Identity | null> | null = null
 
   constructor(options: DriverOptions) {
     this.#browsersDir = options.browsersDir
@@ -149,8 +167,9 @@ export class PatchrightDriver implements BrowserDriver {
     }
     const chromium = await loadChromium(this.#browsersDir)
     await mkdir(this.#tmpDir, { recursive: true, mode: 0o700 })
+    const identity = options.headless ? await this.#windowIdentity(chromium, options) : null
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
-    const { userDataDir, settings } = launchSettings(options, downloadsPath)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent)
     let context: BrowserContext
     try {
       context = await chromium.launchPersistentContext(userDataDir, settings)
@@ -158,12 +177,50 @@ export class PatchrightDriver implements BrowserDriver {
       await removeFolder(downloadsPath)
       throw new LaunchError(launchFailure(error))
     }
-    return PatchrightSession.start(context, options, downloadsPath)
+    return PatchrightSession.start(context, options, downloadsPath, identity)
   }
 
   kill(userDataDir: string): void {
     const pid = findBrowserPidNow(userDataDir)
     if (pid !== null) killBrowser(pid)
+  }
+
+  /** Read once for all profiles. After a failure the next start tries again. */
+  #windowIdentity(chromium: BrowserType, options: LaunchOptions): Promise<Identity | null> {
+    this.#identity ??= this.#readIdentity(chromium, options).catch((error: unknown) => {
+      log.warn('the user agent of a browser with a window was not read, pages see HeadlessChrome', errorFields(error))
+      this.#identity = null
+      return null
+    })
+    return this.#identity
+  }
+
+  /** Starts the browser for a moment with a folder of its own. */
+  async #readIdentity(chromium: BrowserType, options: LaunchOptions): Promise<Identity> {
+    const folder = await mkdtemp(join(this.#tmpDir, 'identity-'))
+    // The folder is thrown away, so the keychain of the system stays out of it.
+    const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder)
+    const reading = (async () => {
+      const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: IDENTITY_LIMIT_MS })
+      try {
+        return await readIdentity(context, folder)
+      } finally {
+        await context.close()
+      }
+    })()
+    try {
+      if (!(await within(reading, IDENTITY_LIMIT_MS))) {
+        // Its end lets the reading fail, which closes what is left.
+        this.kill(folder)
+        await within(reading.catch(() => {}), CLOSE_LIMIT_MS)
+        throw new Error('the browser does not answer')
+      }
+      const identity = await reading
+      if (!identity) throw new Error('the browser did not say everything')
+      return identity
+    } finally {
+      await removeFolder(folder)
+    }
   }
 }
 
@@ -200,6 +257,12 @@ export class PatchrightSession implements BrowserSession {
   #downloading = 0
   /** Speaks with the browser itself. Null when it does not answer that way. */
   #browser: CDPSession | null = null
+  /** What pages are told about the browser. Null when they see it as it is. */
+  readonly #identity: Identity | null
+  /** For each tab, settles when its page has the identity. Never rejects. */
+  readonly #identified = new WeakMap<Page, Promise<void>>()
+  /** The same for frames, with the session that holds it. Null for a frame that the session of its page covers. */
+  readonly #identifiedFrames = new WeakMap<Frame, Promise<CDPSession | null>>()
 
   private constructor(
     context: BrowserContext,
@@ -207,8 +270,10 @@ export class PatchrightSession implements BrowserSession {
     pid: number | null,
     options: LaunchOptions,
     downloadsPath: string,
+    identity: Identity | null,
   ) {
     this.context = context
+    this.#identity = identity
     this.pid = pid
     this.hasWindow = !options.headless
     this.#userDataDir = options.userDataDir
@@ -226,6 +291,7 @@ export class PatchrightSession implements BrowserSession {
     context: BrowserContext,
     options: LaunchOptions,
     downloadsPath: string,
+    identity: Identity | null,
   ): Promise<PatchrightSession> {
     // Listen before the first await, or an early end of the browser goes unnoticed.
     const ended = new Promise<void>((resolve) => context.once('close', () => resolve()))
@@ -237,7 +303,7 @@ export class PatchrightSession implements BrowserSession {
     const quiet = (): void => {}
     context.on('dialog', quiet)
     const pid = await findBrowserPid(options.userDataDir)
-    const session = new PatchrightSession(context, ended, pid, options, downloadsPath)
+    const session = new PatchrightSession(context, ended, pid, options, downloadsPath, identity)
     await Promise.race([session.#watchTargets(), ended])
     context.off('download', early)
     context.on('download', (download) => void session.#take(download))
@@ -248,12 +314,14 @@ export class PatchrightSession implements BrowserSession {
     // The only tab can be gone already.
     void session.#endWithoutTab()
     context.on('page', (page) => {
+      void session.#identify(page)
       session.#watchEnd(page)
       session.#adopting.set(
         page,
         session.#adopt(page).catch((error: unknown) => log.warn('a new tab was not looked at', errorFields(error))),
       )
     })
+    await Promise.race([Promise.all(context.pages().map((page) => session.#identify(page))), ended])
     return session
   }
 
@@ -317,6 +385,66 @@ export class PatchrightSession implements BrowserSession {
     void this.#ended.then(listener)
   }
 
+  /** Gives a page the identity once. It stays when the tab goes to another site. */
+  #identify(page: Page): Promise<void> {
+    const identity = this.#identity
+    if (!identity) return Promise.resolve()
+    const known = this.#identified.get(page)
+    if (known) return known
+    const identified = this.#sendIdentity(page, identity).then(
+      () => {},
+      (error: unknown) => {
+        if (!page.isClosed()) this.#warnOfIdentity(error)
+      },
+    )
+    this.#identified.set(page, identified)
+    page.on('framenavigated', (frame) => this.#identifyFrame(frame, identity))
+    // A tab that a page has opened can hold frames by now.
+    for (const frame of page.frames()) this.#identifyFrame(frame, identity)
+    return identified
+  }
+
+  /**
+   * A frame of another site has a process of its own, which the session of the page does not reach. Called
+   * each time the frame has moved, because it can change its process then. One step at a time for each frame.
+   */
+  #identifyFrame(frame: Frame, identity: Identity): void {
+    if (frame.parentFrame() === null) return
+    const before = this.#identifiedFrames.get(frame) ?? Promise.resolve(null)
+    const identified = before
+      .then((session) => this.#sendToFrame(frame, identity, session))
+      .catch((error: unknown) => {
+        const isCovered = error instanceof Error && NO_OWN_TARGET.test(error.message)
+        if (!isCovered && !frame.isDetached() && !frame.page().isClosed()) this.#warnOfIdentity(error)
+        return null
+      })
+    this.#identifiedFrames.set(frame, identified)
+  }
+
+  async #sendToFrame(frame: Frame, identity: Identity, session: CDPSession | null): Promise<CDPSession> {
+    if (session) {
+      try {
+        await session.send('Emulation.setUserAgentOverride', identity)
+        return session
+      } catch {
+        // The frame has left the process of this session.
+        session.detach().catch(() => {})
+      }
+    }
+    return this.#sendIdentity(frame, identity)
+  }
+
+  /** The browser forgets the identity when the session ends, so it stays open as long as its target. */
+  async #sendIdentity(target: Page | Frame, identity: Identity): Promise<CDPSession> {
+    const session = await this.context.newCDPSession(target)
+    await session.send('Emulation.setUserAgentOverride', identity)
+    return session
+  }
+
+  #warnOfIdentity(error: unknown): void {
+    if (!this.#closing && !this.#gone.signal.aborted) log.warn('a tab did not get the user agent of the window mode', errorFields(error))
+  }
+
   async #showAnyTab(): Promise<void> {
     // One crashed tab says nothing about the browser.
     for (const page of this.context.pages().reverse()) {
@@ -336,7 +464,10 @@ export class PatchrightSession implements BrowserSession {
       // On Linux the browser ends with its last tab. Asking a dying browser for a tab is a race.
       if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
       if (this.#closing) throw new Error('the browser is closing')
-      return await this.context.newPage()
+      const page = await this.context.newPage()
+      // Before the first address, so that its request and its first script see it too.
+      await this.#identify(page)
+      return page
     } finally {
       this.#opening--
       void this.#endWithoutTab()

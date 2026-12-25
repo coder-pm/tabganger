@@ -4,14 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { after, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { PatchrightSession } from '../../src/browser/patchright.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { ProfileView } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { BROWSERS_DIR } from '../helpers/environment.ts'
+import { captureLog } from '../helpers/log.ts'
 import { decodePng } from '../helpers/png.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
+import type { Page } from '../helpers/user.ts'
+import { browsersIn, waitFor } from '../helpers/wait.ts'
+import { escapeHtml } from '../site/html.ts'
 import { given } from '../site/server.ts'
 
 /**
@@ -41,11 +46,18 @@ const setHeadless = (acting: Acting, headless: boolean): Promise<unknown> =>
   acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless })
 const openWindow = (acting: Acting): Promise<Record<string, unknown>> => acting.engine.ok({ type: 'profile.open', profileId: acting.profileId })
 const close = (acting: Acting): Promise<unknown> => acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
-/** What the list says and what the page of the newest tab says about itself. */
+const folderOf = (acting: Acting): string => join(acting.dataDir, 'profiles', acting.profileId)
+/** The command line of the browser of the profile. */
+function commandLine(acting: Acting): string {
+  const [line = '', ...others] = browsersIn(folderOf(acting))
+  assert.deepEqual([line === '', others], [false, []])
+  return line
+}
+/** What the list says and how the browser was started. */
 async function mode(acting: Acting): Promise<{ headless: boolean; hasWindow: boolean; isHeadless: boolean }> {
   const { profiles } = (await acting.agent.call('GET', '/profiles')).body as { profiles: ProfileView[] }
   const [{ headless, hasWindow } = { headless: false, hasWindow: false }] = profiles
-  return { headless, hasWindow, isHeadless: (await acting.page.evaluate<string>('navigator.userAgent')).includes('HeadlessChrome') }
+  return { headless, hasWindow, isHeadless: / --headless(=| |$)/.test(commandLine(acting)) }
 }
 
 const WINDOWLESS = { headless: true, hasWindow: false, isHeadless: true }
@@ -56,9 +68,12 @@ test('an agent reads, clicks, types and captures in a profile without a window',
     given('<button id="go" type="button" onclick="this.textContent = \'Clicked\'">Go</button><input id="text" aria-label="Text"><div style="height:3000px"></div>'),
   )
   assert.deepEqual(await mode(acting), WINDOWLESS)
-  assert.deepEqual(await page.evaluate('[screen.width, screen.height, innerWidth, devicePixelRatio]'), [1440, 900, 1050, 1])
-  // The scrollbar takes room, as in a window.
-  assert.ok((await page.evaluate<number>('document.documentElement.clientWidth')) < 1050)
+  // The window has the width that the browser gives it. A viewport set by the library would be 1280 wide.
+  const width = process.platform === 'darwin' ? 1200 : 1050
+  assert.deepEqual(await page.evaluate('[screen.width, screen.height, innerWidth, devicePixelRatio]'), [1440, 900, width, 1])
+  // The scrollbar takes room, as in a window. On a Mac it can lie over the page and take none.
+  const inside = await page.evaluate<number>('document.documentElement.clientWidth')
+  assert.ok(process.platform === 'darwin' ? inside <= width : inside < width, `${inside} of ${width}`)
 
   await acting.act([click('#go'), { type: 'type', selector: '#text', text: 'Hello' }])
   const { elements } = await acting.content()
@@ -194,4 +209,162 @@ test('an agent can not change the setting', async (t) => {
     await acting.agent.fails(400, 'bad_request', 'PATCH', '/profiles/work', { body })
   }
   assert.deepEqual([acting.engine.profile(acting.profileId)?.name, acting.engine.profile(acting.profileId)?.headless], ['work', true])
+})
+
+interface Said {
+  userAgent: string
+  appVersion: string
+  hints: Record<string, unknown>
+}
+
+/** Reads what a page or a worker is told about the browser. */
+const SAY = `const say = async () => ({
+  userAgent: navigator.userAgent,
+  appVersion: navigator.appVersion,
+  hints: await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'fullVersionList', 'model', 'platformVersion', 'uaFullVersion', 'wow64', 'formFactors']),
+})`
+/** The first script of the page asks. */
+const SAYS = `<script>${SAY}; window.said = {}; const note = (name) => (value) => { said[name] = value }; say().then(note('page'))</script>`
+/** A frame of another site is told a moment after its first script. */
+const FRAME = `<script>${SAY}
+  const tell = async (left) => {
+    const said = await say()
+    if (said.hints.architecture === '' && left > 0) setTimeout(tell, 50, left - 1)
+    else parent.postMessage(said, '*')
+  }
+  tell(100)
+</script>`
+const EVERYONE = `${SAYS}<button id="open" type="button" onclick="window.open(${escapeHtml(JSON.stringify(given(SAYS)))})">Open</button><script>
+  const blob = (code) => URL.createObjectURL(new Blob([${JSON.stringify(SAY)} + ';' + code], { type: 'text/javascript' }))
+  new Worker(blob('say().then(postMessage)')).onmessage = ({ data }) => note('worker')(data)
+  new SharedWorker(blob('onconnect = ({ ports: [port] }) => say().then((said) => port.postMessage(said))')).port.onmessage = ({ data }) => note('sharedWorker')(data)
+  addEventListener('message', ({ data }) => note('frame')(data))
+  const frame = document.createElement('iframe')
+  frame.src = 'http://localhost:' + location.port + ${JSON.stringify(given(FRAME))}
+  document.body.append(frame)
+</script>`
+
+const saidIn = <Name extends string>(page: Page, ...names: Name[]): Promise<Record<Name, Said>> =>
+  waitFor(names.join(), () => page.evaluate<Record<Name, Said> | null>(`${JSON.stringify(names)}.every((name) => window.said?.[name]) ? window.said : null`, undefined, { isolatedContext: false }))
+
+/** What the site and every part of a page are told, with the tab that a click opens. */
+async function told(acting: Acting): Promise<{ headers: Record<string, unknown>; said: Record<'page' | 'worker' | 'sharedWorker' | 'frame' | 'popup', Said> }> {
+  const before = acting.site.asked.length
+  const page = await acting.open(given(EVERYONE))
+  assert.equal(acting.site.asked[before], '/given')
+  const { 'user-agent': userAgent, 'sec-ch-ua': brands, 'sec-ch-ua-platform': platform } = acting.site.headers[before] ?? {}
+  const said = await saidIn(page, 'page', 'worker', 'sharedWorker', 'frame')
+  await acting.act([click('#open')])
+  const opened = await waitFor('the opened tab', () => (acting.page === page ? null : acting.page))
+  await saidIn(opened, 'page')
+  // Its first script can come before the engine.
+  const popup = await waitFor('the hints in the opened tab', async () => {
+    const now = await opened.evaluate<Said>(`(async () => { ${SAY}; return say() })()`)
+    return now.hints.architecture === '' ? null : now
+  })
+  return { headers: { userAgent, brands, platform }, said: { ...said, popup } }
+}
+
+test('sites are told the same about the browser as with a window', async (t) => {
+  const acting = await start(t, false)
+  const shown = await told(acting)
+  assert.doesNotMatch(commandLine(acting), /--user-agent/)
+  await close(acting)
+  await setHeadless(acting, true)
+  const windowless = await told(acting)
+  assert.deepEqual(await mode(acting), WINDOWLESS)
+
+  assert.match(shown.said.page.userAgent, / Chrome\//)
+  assert.notEqual(shown.said.page.hints.architecture, '')
+  assert.deepEqual(windowless.headers, shown.headers)
+  assert.equal(windowless.headers.userAgent, shown.said.page.userAgent)
+  // A known gap: the engine does not reach a shared worker, so the browser leaves its detailed hints empty.
+  const { sharedWorker, ...others } = windowless.said
+  assert.deepEqual([sharedWorker.userAgent, sharedWorker.hints.architecture], [shown.said.page.userAgent, ''])
+  for (const [name, said] of Object.entries(others)) assert.deepEqual(said, shown.said.page, name)
+})
+
+test('a new tab loads nothing before it has the user agent of a window', async (t) => {
+  const acting = await start(t)
+  await acting.open('/')
+  // The browser takes its time for it.
+  const context = acting.engine.context(acting.profileId)
+  const newSession = context.newCDPSession.bind(context)
+  t.mock.method(context, 'newCDPSession', async (target: Parameters<typeof newSession>[0]) => {
+    const session = await newSession(target)
+    const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>
+    return Object.assign(session, {
+      send: async (method: string, params?: object) => {
+        if (method === 'Emulation.setUserAgentOverride') await sleep(500)
+        return send(method, params)
+      },
+    })
+  })
+  const { page } = await saidIn(await acting.open(given(SAYS)), 'page')
+  assert.notEqual(page.hints.architecture, '')
+})
+
+test('a frame has the hints of the window wherever it goes', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(given(`${SAYS}<iframe id="frame"></iframe>`))
+  const { page: expected } = await saidIn(page, 'page')
+  const other = acting.site.url.replace('127.0.0.1', 'localhost')
+  const sessions = t.mock.method(acting.engine.context(acting.profileId), 'newCDPSession')
+  const log = captureLog(t)
+  // Of another site, the same once more, of the site of the page and of another one again.
+  for (const [origin, asks] of [[other, 1], [other, 0], [acting.site.url, 1], [other, 1]] as const) {
+    const before = sessions.mock.callCount()
+    const path = given(`<p>${before}</p>`)
+    await page.evaluate(`document.getElementById('frame').src = ${JSON.stringify(origin + path)}`)
+    const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === origin + path))
+    const hints = await waitFor('the hints of the frame', async () => {
+      const now = await frame.evaluate<Said>(`(async () => { ${SAY}; return say() })()`)
+      return now.hints.architecture === '' ? null : now.hints
+    })
+    assert.deepEqual(hints, expected.hints)
+    assert.equal(sessions.mock.callCount() - before, asks, `${origin} after ${before}`)
+  }
+  assert.doesNotMatch(log(), / warn /)
+})
+
+test('a browser that does not say what it is starts all the same and is asked again at the next start', async (t) => {
+  const { chromium } = await import('patchright')
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  const starts: string[] = []
+  let isBroken = true
+  t.mock.method(chromium, 'launchPersistentContext', async (folder: string, options: Parameters<typeof launch>[1]) => {
+    const context = await launch(folder, options)
+    const isProfile = folder.includes('/profiles/')
+    starts.push(isProfile ? 'profile' : 'identity')
+    if (!isProfile && isBroken) t.mock.method(context, 'pages', () => assert.fail('broken'))
+    return context
+  })
+  const acting = await start(t, false)
+  const log = captureLog(t)
+  const userAgent = async (): Promise<string> => (await acting.open('/')).evaluate<string>('navigator.userAgent')
+  /** The starts of browsers for one call. */
+  const startsNow = (): string[] => starts.splice(0)
+
+  // With a window nobody asks.
+  assert.match(await userAgent(), / Chrome\//)
+  assert.deepEqual(startsNow(), ['profile'])
+  assert.doesNotMatch(log(), / warn /)
+
+  await setHeadless(acting, true)
+  await close(acting)
+  assert.match(await userAgent(), / HeadlessChrome\//)
+  assert.deepEqual(startsNow(), ['identity', 'profile'])
+  assert.match(log(), /warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=AssertionError/)
+  // The one that failed has ended and left no folder.
+  assert.equal(browsersIn(acting.dataDir).length, 1)
+  assert.ok(readdirSync(join(acting.dataDir, 'tmp')).every((name) => !name.startsWith('identity-')))
+
+  isBroken = false
+  await close(acting)
+  assert.match(await userAgent(), / Chrome\//)
+  assert.deepEqual(startsNow(), ['identity', 'profile'])
+  await close(acting)
+  assert.match(await userAgent(), / Chrome\//)
+  assert.deepEqual(startsNow(), ['profile'])
+  assert.ok(readdirSync(join(acting.dataDir, 'tmp')).every((name) => !name.startsWith('identity-')))
 })
