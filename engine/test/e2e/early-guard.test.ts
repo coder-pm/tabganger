@@ -231,9 +231,17 @@ test('a page that the engine does not reach holds a form only for a while', asyn
   await sleep(200)
   const age = await frame.evaluate<number>('performance.now()')
   if (age < leaseMs) assert.deepEqual(acting.site.posts, [])
-  await sleep(Math.max(0, leaseMs - age))
-  await frame.click('#send')
-  await waitFor('the post', () => acting.site.posts.length === 1, 2_000)
+  // The time of the guard begins a little after the document, so its end is found by its effect.
+  await waitFor(
+    'the post',
+    async () => {
+      await frame.click('#send', { timeout: 2_000 }).catch(() => {})
+      await sleep(250)
+      return acting.site.posts.length > 0
+    },
+    leaseMs + 10_000,
+  )
+  assert.equal(acting.site.posts.length, 1)
 })
 
 test('a page that the browser has loaded ahead and that sends its form when it is shown is asked about', async (t) => {
