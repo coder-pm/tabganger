@@ -168,7 +168,7 @@ test('a screen with two device pixels per CSS pixel', async (t) => {
   const [userDataDir, tmpDir] = [tempDir(t), tempDir(t)]
   // The engine never starts a browser with this argument, so the capture runs without it here.
   assert.ok((await new PatchrightDriver({ browsersDir: BROWSERS_DIR, tmpDir }).status()).installed)
-  const { settings } = launchSettings({ userDataDir, downloadsDir: tmpDir, sandbox: SANDBOX, keychain: 'mock' }, tmpDir)
+  const { settings } = launchSettings({ userDataDir, downloadsDir: tmpDir, sandbox: SANDBOX, keychain: 'mock', headless: false }, tmpDir)
   const args = [...(settings.args ?? []), '--force-device-scale-factor=2']
   const context = await (await import('patchright')).chromium.launchPersistentContext(userDataDir, { ...settings, args })
   onCleanup(t, () => context.close())

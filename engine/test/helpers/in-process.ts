@@ -116,8 +116,9 @@ export async function startLiveEngine(
   t: TestContext,
   dataDir: string,
   config: Partial<EngineConfig> = {},
+  browsersDir = BROWSERS_DIR,
 ): Promise<LiveEngine> {
-  const driver = new WatchedDriver({ browsersDir: BROWSERS_DIR, tmpDir: join(dataDir, 'tmp') })
+  const driver = new WatchedDriver({ browsersDir, tmpDir: join(dataDir, 'tmp') })
   const engine = await new TestEngine(t, driver, dataDir, config).start()
   assert.equal(engine.state.browser.status, 'ready', 'no browser found, run "npm run browser:install" first')
   const context = (profileId: string): PatchrightSession['context'] => {

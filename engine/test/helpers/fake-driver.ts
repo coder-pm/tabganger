@@ -17,6 +17,7 @@ export function fakePage(parts: Partial<Page> = {}): Page {
 
 export class FakeSession implements BrowserSession {
   readonly pid = 4242
+  hasWindow = true
   shown = 0
   closes = 0
   kills = 0
@@ -117,6 +118,7 @@ export class FakeDriver implements BrowserDriver {
     this.launches.push(options)
     await this.beforeLaunch()
     const session = new FakeSession()
+    session.hasWindow = !options.headless
     this.sessions.push(session)
     this.onLaunch(session)
     return session

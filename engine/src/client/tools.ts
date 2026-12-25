@@ -56,7 +56,10 @@ export class Tools {
     const { profiles } = await this.#ask('profiles', PROFILES, { method: 'GET', path: '/v1/profiles', signal })
     if (profiles.length === 0) return 'There is no profile yet. Tell the user to type `profile create <name>` at the terminal of Tabganger.'
     return profiles
-      .map(({ name, status, askBeforeSubmit }) => `- ${this.#visible(JSON.stringify(name))}: ${status}, ${askBeforeSubmit ? 'asks' : 'does not ask'} before a form is sent`)
+      .map(({ name, status, askBeforeSubmit, headless = false }) => {
+        const asks = askBeforeSubmit ? 'asks' : 'does not ask'
+        return `- ${this.#visible(JSON.stringify(name))}: ${status}, ${asks} before a form is sent${headless ? ', runs without a window' : ''}`
+      })
       .join('\n')
   }
 

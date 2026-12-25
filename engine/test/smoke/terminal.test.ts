@@ -134,7 +134,7 @@ test('the log is hidden without --verbose', async (t) => {
 test('each command at the prompt has its answer', async (t) => {
   const terminal = await startTerminal(t)
   const help = await terminal.answers('help', 'Ctrl+C')
-  for (const command of ['help', 'status', 'profile list', 'profile create <name>', 'profile open <name>', 'profile close <name>', 'show <n>', 'allow <n>, deny <n>', 'stop']) {
+  for (const command of ['help', 'status', 'profile list', 'profile create <name>', 'profile open <name>', 'profile close <name>', 'profile headless <name> on\\|off\\n', 'show <n>', 'allow <n>, deny <n>', 'stop']) {
     assert.match(help, new RegExp(`^${command} {2,}`, 'm'))
   }
   await terminal.answers('profile list', 'There is no profile yet. Type `profile create` and a name.\n')
@@ -145,13 +145,60 @@ test('each command at the prompt has its answer', async (t) => {
   assert.match(status, new RegExp(`^Tabganger 0\\.1\\.0\nAPI: http://127\\.0\\.0\\.1:${terminal.agent.port}/v1\nThe browser is ready\\.\nProfiles:\n-\n {2}\\| my own {2}profile\nstopped, asks`))
   await terminal.answers('profile open other\x1b[2K', 'There is no profile with the name\n  | other[ESC][2K\nType `profile list` to see them.\n')
   await terminal.answers('profile open', 'Type the name of the profile, for example `profile open work`.\n')
-  await terminal.answers('profile delete my own profile', 'Type `profile list` or `profile create`, `profile open` or `profile close` with a name.\n')
+  await terminal.answers('profile delete my own profile', 'Type `profile list` or `profile create`, `profile open`, `profile close` or `profile headless` with a name.\n')
   await terminal.answers('hello', 'There is no such command. Type `help` for the list.\n')
   for (const command of ['show', 'allow', 'deny', 'allow it']) {
     const [word = ''] = command.split(' ')
     await terminal.answers(command, `Type the number of the question, for example \`${word} 3\`.\n`)
     await terminal.answers(`${word} 4`, 'No question 4 is open.\n')
   }
+})
+
+test('the user sets a profile to run without a window and back', async (t) => {
+  const terminal = await withProfiles(t, 'work')
+  const form = 'Type `profile headless` with the name of the profile and `on` or `off`, for example `profile headless work on`.\n'
+  for (const line of ['profile headless', 'profile headless work', 'profile headless on', 'profile headless work yes', 'profile headless workon']) {
+    await terminal.answers(line, form)
+  }
+  await terminal.answers('profile headless other on', 'There is no profile with the name other. Type `profile list` to see them.\n')
+  await terminal.answers('profile list', '- work: stopped, asks before a form or a post is sent\n')
+
+  await terminal.answers('profile headless WORK on', 'The profile work runs without a window from its next start. Type `profile open work` when you need the window, for example to log in.\n')
+  await terminal.answers('profile list', '- work: stopped, asks before a form or a post is sent, runs without a window\n')
+  await terminal.answers('profile headless work off', 'The profile work runs with a window from its next start.\n')
+  await terminal.answers('profile list', '- work: stopped, asks before a form or a post is sent\n')
+
+  // The name of a profile can end in a word of the command.
+  await terminal.answers('profile create my own on', 'is there.')
+  await terminal.answers(
+    'profile headless my own on on',
+    'The profile\n  | my own on\nruns without a window from its next start. Type `profile open` and its name when you need the window, for example to log in.\n',
+  )
+  await terminal.answers('profile list', '- work: stopped, asks before a form or a post is sent\n-\n  | my own on\nstopped, asks before a form or a post is sent, runs without a window\n')
+  await terminal.answers('profile headless my own on off', 'The profile\n  | my own on\nruns with a window from its next start.\n')
+})
+
+test('the window of a profile without one says so and counts the tabs that it has closed', async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const terminal = await withProfiles(t, 'work')
+  await terminal.answers('profile create my lab', 'is there.')
+  await terminal.answers(['profile headless work on', 'profile headless my lab on'], /The profile work runs without[\s\S]*my lab\nruns without/)
+  const shown = 'The window of the profile work is open. The profile is set to run without a window. Close it with `profile close work` when you are done.'
+  for (const [tabs, closed] of [[1, ' 1 tab of agents was closed.'], [2, ' 2 tabs of agents were closed.'], [0, '']] as const) {
+    for (let n = 0; n < tabs; n++) await terminal.agent.openTab('work', `${site.url}/`)
+    await terminal.answers('profile open work', `${shown}${closed}\n`)
+    await terminal.answers('profile close work', 'The profile work is closed.\n')
+  }
+  await terminal.answers(
+    'profile open my lab',
+    'The window of the profile\n  | my lab\nis open. The profile is set to run without a window. Close it with `profile close` and its name when you are done.\n',
+  )
+
+  // The setting is off again and the browser still runs without a window.
+  await terminal.agent.openTab('work', `${site.url}/`)
+  await terminal.answers('profile headless work off', 'runs with a window from its next start.\n')
+  await terminal.answers('profile open work', 'The window of the profile work is open. 1 tab of agents was closed.\n')
 })
 
 test('lines that are typed before the engine is ready wait for it in their order', async (t) => {

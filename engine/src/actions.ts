@@ -586,7 +586,7 @@ export class Runner<T> {
     const element = await this.#resolve(ref)
     if (element) {
       const frame = await this.#step(() => element.ownerFrame().catch(() => null))
-      if (frame) mustNotBeService(frame)
+      if (frame) mustNotBeService(frame, this.#tools.submits.hasWindow)
       return element
     }
     await this.#step(() => sleep(NEWS_MS))

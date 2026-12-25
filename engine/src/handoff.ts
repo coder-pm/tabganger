@@ -95,7 +95,8 @@ export class Handoffs<T extends ChallengedTab> {
 
   /**
    * Resolves when the page shows no challenge: to true when it had to wait for that. Rejects with
-   * `challenge_required` when the challenge is still there after the time of the call.
+   * `challenge_required` when the challenge is still there after the time of the call. Without a window nobody
+   * can solve it, so the call does not wait for the user then.
    */
   async pass(tab: T, visitor: Visitor): Promise<boolean> {
     const { step } = visitor
@@ -144,6 +145,7 @@ export class Handoffs<T extends ChallengedTab> {
         else note(tab, 'challenge.cleared', challenge)
         return
       }
+      if (!tab.session.hasWindow) throw windowlessChallenge()
       const isNew = mark === undefined
       mark = this.#mark(tab, challenge)
       if (isNew) await handed?.()
@@ -262,4 +264,12 @@ export class Handoffs<T extends ChallengedTab> {
   #isCurrent(mark: Mark<T>): boolean {
     return this.#marks.get(mark.entry.tabId) === mark
   }
+}
+
+function windowlessChallenge(): ApiError {
+  return new ApiError(
+    'challenge_required',
+    'The site shows a check that only a person can pass (such as a CAPTCHA) and this profile runs without a window. Ask the user to open the profile in a window, to pass the check on this site there and to close the profile again. Then open the page again. The tab is closed when the window opens.',
+    { headless: true },
+  )
 }

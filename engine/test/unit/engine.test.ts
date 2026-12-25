@@ -12,9 +12,11 @@ import { ProfileStore } from '../../src/profiles.ts'
 import type { ProfileView } from '../../src/protocol.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
-import { FakeDriver } from '../helpers/fake-driver.ts'
+import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
+import { captureLog } from '../helpers/log.ts'
 import { pickPort } from '../helpers/ports.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 interface Setup {
   engine: TestEngine
@@ -170,6 +172,61 @@ test('a failed launch is reported without the reason of the browser library', as
   driver.beforeLaunch = () => Promise.reject(new LaunchError('sandbox'))
   await engine.fails({ type: 'profile.open', profileId }, 'browser_launch_failed')
   assert.equal(engine.profile(profileId)?.status, 'stopped')
+})
+
+test('a computer without a screen is named in the answer and in the log', async (t) => {
+  const { engine, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  const log = captureLog(t)
+  driver.beforeLaunch = () => Promise.reject(new LaunchError('no_display'))
+  assert.equal(
+    await engine.fails({ type: 'profile.open', profileId }, 'browser_launch_failed'),
+    'The browser could not be started, because this computer has no screen for a window. Set the profile to run without a window, or start Tabganger under a virtual display.',
+  )
+  assert.match(log(), /the browser did not start.* reason=no_display/)
+})
+
+/** A profile without a window in which an agent has opened a tab. The browser closes only when the test ends it. */
+async function windowless(t: TestContext): Promise<Setup & { profileId: string; openTab: () => Promise<unknown> }> {
+  const driver = new FakeDriver()
+  driver.onLaunch = (session) => {
+    session.newTab = () => Promise.resolve(fakePage())
+  }
+  const { engine, dataDir } = await setup(t, driver)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profiles.update', profileId, headless: true })
+  const visit = { url: 'http://127.0.0.1/', allowLogin: false, timeoutMs: 20_000, challengeMs: 0 }
+  const openTab = (): Promise<unknown> => engine.engine.tabs.open(profileId, visit, new AbortController().signal)
+  await openTab()
+  const [session] = driver.sessions
+  assert.ok(session)
+  session.stuck = true
+  return { engine, driver, dataDir, profileId, openTab }
+}
+
+test('no call of an agent starts the browser while it gets its window', async (t) => {
+  const { engine, driver, profileId, openTab } = await windowless(t)
+  await openTab()
+  const opening = engine.ok({ type: 'profile.open', profileId })
+  await waitFor('the end of the browser', () => engine.profile(profileId)?.status === 'closing')
+  const late = openTab()
+  driver.sessions[0]?.end()
+  assert.deepEqual(await opening, { closedTabs: 2 })
+  await late
+  assert.deepEqual(driver.launches.map(({ headless }) => headless), [true, false])
+  assert.deepEqual(driver.sessions.map(({ shown, opened }) => [shown, opened]), [[0, 2], [1, 1]])
+})
+
+test('stop while a profile gets its window starts no browser', async (t) => {
+  const { engine, driver, profileId } = await windowless(t)
+  const opening = engine.fails({ type: 'profile.open', profileId }, 'shutting_down')
+  await waitFor('the end of the browser', () => engine.profile(profileId)?.status === 'closing')
+  const stopping = engine.engine.stop()
+  await sleep(20)
+  driver.sessions[0]?.end()
+  await opening
+  assert.equal(await stopping, true)
+  assert.equal(driver.launches.length, 1)
 })
 
 test('the message of an unknown launch error is in neither the reply nor the log', async (t) => {

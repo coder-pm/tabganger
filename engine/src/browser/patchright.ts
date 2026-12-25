@@ -63,10 +63,18 @@ export function launchSettings(
   options: LaunchOptions,
   downloadsPath: string,
 ): { userDataDir: string; settings: ContextOptions } {
+  const { headless } = options
+  const ignoreDefaultArgs = [
+    ...(options.keychain === 'system' ? ['--use-mock-keychain', '--password-store=basic'] : []),
+    // Patchright adds it without a window. Pages lay out with scrollbars, as they do with a window.
+    ...(headless ? ['--hide-scrollbars'] : []),
+  ]
   return {
     userDataDir: options.userDataDir,
     settings: {
-      headless: false,
+      headless,
+      // Without it Patchright starts the headless shell, another browser that is not installed.
+      ...(headless ? { channel: 'chromium' } : {}),
       viewport: null,
       // Off by default in Patchright. This browser holds logins and loads untrusted pages.
       chromiumSandbox: options.sandbox,
@@ -85,10 +93,12 @@ export function launchSettings(
       downloadsPath,
       // Chromium moves the caches of a profile in the platform's application data folder to another
       // place. There they would outlive the profile.
-      args: [`--disk-cache-dir=${join(options.userDataDir, 'cache')}`],
-      ...(options.keychain === 'system'
-        ? { ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'] }
-        : {}),
+      args: [
+        `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
+        // Without a window the screen would be 800 by 600.
+        ...(headless ? ['--screen-info={1440x900}'] : []),
+      ],
+      ...(ignoreDefaultArgs.length > 0 ? { ignoreDefaultArgs } : {}),
     },
   }
 }
@@ -160,6 +170,7 @@ export class PatchrightDriver implements BrowserDriver {
 export class PatchrightSession implements BrowserSession {
   readonly context: BrowserContext
   readonly pid: number | null
+  readonly hasWindow: boolean
   readonly #userDataDir: string
   readonly #downloadsDir: string
   readonly #ended: Promise<void>
@@ -199,6 +210,7 @@ export class PatchrightSession implements BrowserSession {
   ) {
     this.context = context
     this.pid = pid
+    this.hasWindow = !options.headless
     this.#userDataDir = options.userDataDir
     this.#downloadsDir = options.downloadsDir
     // The context reports its end a moment before the process is gone. A new browser on the same
@@ -655,10 +667,12 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function launchFailure(error: unknown): LaunchFailure {
+export function launchFailure(error: unknown): LaunchFailure {
   const message = error instanceof Error ? error.message : ''
   if (/existing browser session|ProcessSingleton|SingletonLock/i.test(message)) return 'profile_in_use'
   if (/no usable sandbox|chromium sandboxing failed/i.test(message)) return 'sandbox'
+  // The first is the text that Patchright puts in the place of the second, which is Chromium's own.
+  if (/without having a XServer running|Missing X server/i.test(message)) return 'no_display'
   if (/missing dependencies|shared librar/i.test(message)) return 'missing_libraries'
   if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
   return 'unknown'

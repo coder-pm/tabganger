@@ -61,7 +61,8 @@ export type Command =
   | { type: 'profiles.list'; id: string }
   | { type: 'profiles.create'; id: string; name: string }
   | { type: 'profiles.rename'; id: string; profileId: string; name: string }
-  | { type: 'profiles.update'; id: string; profileId: string; askBeforeSubmit: boolean }
+  /** With at least one of the two settings. */
+  | { type: 'profiles.update'; id: string; profileId: string; askBeforeSubmit?: boolean; headless?: boolean }
   | { type: 'profiles.delete'; id: string; profileId: string }
   | { type: 'profile.open'; id: string; profileId: string }
   | { type: 'profile.close'; id: string; profileId: string }
@@ -82,6 +83,10 @@ export interface ProfileView {
   id: string
   name: string
   askBeforeSubmit: boolean
+  /** The setting. The browser that runs now can have been started in the other way. */
+  headless: boolean
+  /** The browser runs and has a window. */
+  hasWindow: boolean
   createdAt: string
   status: ProfileStatus
   pid: number | null
@@ -196,7 +201,7 @@ const FIELDS: Record<CommandType, Record<string, Field>> = {
     profileId: text,
     name: { test: (v) => typeof v === 'string', expected: 'a text' },
   },
-  'profiles.update': { profileId: text, askBeforeSubmit: flag },
+  'profiles.update': { profileId: text, askBeforeSubmit: optional(flag), headless: optional(flag) },
   'profiles.delete': { profileId: text },
   'profile.open': { profileId: text },
   'profile.close': { profileId: text },
@@ -246,6 +251,9 @@ export function parseCommand(line: string): ParsedLine {
       }
     }
     command[name] = message[name]
+  }
+  if (known === 'profiles.update' && command.askBeforeSubmit === undefined && command.headless === undefined) {
+    return { kind: 'invalid', id, type: known, code: 'bad_request', message: 'The command needs the field "askBeforeSubmit" or "headless".' }
   }
   return { kind: 'command', command: command as Command }
 }

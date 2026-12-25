@@ -71,8 +71,8 @@ test('a profile made through the API is in the list and in the state of the app'
   const answer = await agent.call('POST', '/profiles', { body: { name: ' work ' } })
   assert.equal(answer.status, 201)
   const { profile } = answer.body as { profile: Record<string, unknown> }
-  assert.deepEqual(Object.keys(profile).sort(), ['askBeforeSubmit', 'createdAt', 'id', 'name', 'status'])
-  assert.deepEqual([profile.name, profile.askBeforeSubmit, profile.status], ['work', true, 'stopped'])
+  assert.deepEqual(Object.keys(profile).sort(), ['askBeforeSubmit', 'createdAt', 'hasWindow', 'headless', 'id', 'name', 'status'])
+  assert.deepEqual([profile.name, profile.askBeforeSubmit, profile.headless, profile.hasWindow, profile.status], ['work', true, false, false, 'stopped'])
   assert.deepEqual((await agent.call('GET', '/profiles')).body, { profiles: [profile] })
   assert.deepEqual(engine.state.profiles, [{ ...profile, pid: null }])
   await agent.fails(400, 'name_invalid', 'POST', '/profiles', { body: { name: '' } })
@@ -200,6 +200,8 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
     ['POST', '/profiles', 'x'],
     ['PATCH', `/profiles/${id}`, { askBeforeSubmit: false }],
     ['PATCH', `/profiles/${id}`, { name: 'x', askBeforeSubmit: false }],
+    ['PATCH', `/profiles/${id}`, { headless: true }],
+    ['PATCH', `/profiles/${id}`, { name: 'x', headless: true }],
     ['DELETE', `/profiles/${id}`, { force: true }],
     ['DELETE', '/tabs/t_example', { force: true }],
     ['POST', `/profiles/${id}/tabs`, {}],

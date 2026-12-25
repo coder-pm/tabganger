@@ -97,9 +97,16 @@ function siteOfServiceAround(frame: Frame): string | null {
 }
 
 /** Fails when the frame is a part of a service. No click and no key may go there. */
-export function mustNotBeService(frame: Frame): void {
+export function mustNotBeService(frame: Frame, hasWindow: boolean): void {
   const service = serviceAround(frame)
   if (!service) return
+  if (!hasWindow) {
+    throw new ApiError(
+      'challenge_required',
+      `This part of the page is a check of ${SERVICE_NAMES[service]} that only the user can do and this profile runs without a window. Ask the user to open the profile in a window and to leave it open while you work on this page. Then open the page again. The tab is closed when the window opens.`,
+      { headless: true },
+    )
+  }
   throw new ApiError(
     'challenge_required',
     `This part of the page is a check of ${SERVICE_NAMES[service]} that only the user can do. Ask the user to do it in the browser window, then read the content again.`,

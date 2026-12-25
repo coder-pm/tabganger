@@ -91,6 +91,8 @@ curl -H "Authorization: Bearer $TOKEN" $API/profiles
       "id": "p_k3v5x2m4q7ab",
       "name": "work",
       "askBeforeSubmit": true,
+      "headless": false,
+      "hasWindow": false,
       "createdAt": "2026-12-23T21:00:00.000Z",
       "status": "stopped"
     }
@@ -99,6 +101,8 @@ curl -H "Authorization: Bearer $TOKEN" $API/profiles
 ```
 
 `status` is `stopped`, `starting`, `running` or `closing`. `askBeforeSubmit` can't be changed through the API.
+
+`headless` is the setting that the browser of the profile starts without a window when an agent needs it. It can't be changed through the API. `hasWindow` is `true` only while the browser runs with a window. Both can be `true` at the same time. The user always gets a window with `profile open` and a change of the setting counts from the next start. [Development](development.md#run-a-profile-without-a-window) says how the user changes it and how a browser without a window differs.
 
 Create a profile:
 
@@ -728,7 +732,7 @@ A name is made of the time in UTC, the id of the profile and six random characte
 
 ## Pages that need a login
 
-If a site sends the tab to a page to sign in, the call gets 409 `login_required`. The tab stays open and the error has its `tabId`. Ask the user to sign in there, then repeat the call with `POST /tabs/{tabId}/navigate`.
+If a site sends the tab to a page to sign in, the call gets 409 `login_required`. The tab stays open and the error has its `tabId`. Ask the user to sign in there, then repeat the call with `POST /tabs/{tabId}/navigate`. When the browser of the profile runs without a window, the user can't do that. The error then has `"headless": true` and another message, see [A profile without a window](#a-profile-without-a-window).
 
 The check is a rule of thumb. It looks at the address after the redirects. A path segment such as `login`, `signin`, `sso` or `auth` counts. So does a host that starts with `accounts.`, `login.`, `signin.`, `auth.` or `sso.`. A request for a path that ends in a sign-in word, such as `/login`, is a direct visit to a sign-in page and gets that page. If the requested host already starts with one of these prefixes, the host does not count. It misses a site that shows its login form without a redirect. If it is wrong for a page, send `"allowLogin": true`.
 
@@ -797,6 +801,23 @@ Little text means fewer than 600 characters that can be seen. A field is a text 
 
 The list of signs is a rule of thumb. It can miss a challenge, for example one in another language, or take an ordinary page for one. Such a page stays closed to content, captures, forms and actions as long as it has the sign. The badge of reCAPTCHA and the check boxes of reCAPTCHA and hCaptcha do not count. The check box of Cloudflare does not count when the page or the frame that it is in has fields, such as a form to log in or to sign up. It also does not count once it is solved. The engine knows that by the field `cf-turnstile-response` in the same page or frame. If a page with little text and no fields has this box and gives that field another name, it stays closed also after the user has solved it. A page that does not answer within a second counts as one without a challenge, unless the engine has already seen one there.
 
+### A profile without a window
+
+When the browser of the profile runs without a window, the user can't see the page. The engine still waits up to 8 seconds for the challenge to pass. After that the call gets 409 `challenge_required` at once, whatever `challengeTimeoutMs` says. The tab stays open and gets no entry in `attention`. The error has the field `headless` with the value `true`. Its message names the way out:
+
+```json
+{
+  "error": {
+    "code": "challenge_required",
+    "message": "The site shows a check that only a person can pass (such as a CAPTCHA) and this profile runs without a window. Ask the user to open the profile in a window, to pass the check on this site there and to close the profile again. Then open the page again. The tab is closed when the window opens.",
+    "tabId": "t_m4q7abk3v5x2",
+    "headless": true
+  }
+}
+```
+
+The tabs of the profile close when the user opens it, so open the page in a new tab after that. The same goes for a `challenge_required` about a tab that the page has opened. For a check in a [part of a page](#check-boxes-and-picture-tasks-in-a-page) the message asks the user to leave the window open while the agent works on that page, because such a check comes again with the page. A page to sign in gets 409 `login_required` with the same field and a message on the same pattern.
+
 ### Check boxes and picture tasks in a page
 
 Many ordinary pages have the check box of reCAPTCHA, hCaptcha or Cloudflare or a frame of DataDome in them. Such a page can be used, but what is in the frame of the service is for the user alone. The engine sends no click and no key into it, whether an action names a ref, a selector or a point that the frame covers, or a key is pressed while the focus is in the frame. The same goes for a form and an upload. The call gets 409 `challenge_required` at once and does not wait. Its message names the service. The tab gets no entry in `attention`. Ask the user to do the check in the browser window, then read the content again.
@@ -844,7 +865,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. `error.headless` is `true` in a `login_required` or a `challenge_required` when the browser of the profile runs without a window, see [A profile without a window](#a-profile-without-a-window). Otherwise it is not there. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|
@@ -872,7 +893,7 @@ Every error has this shape:
 | 500 | `internal` | something failed in the engine, its log has the details |
 | 500 | `delete_incomplete` | the profile is gone but its folder could not be removed yet |
 | 502 | `navigation_failed` | the page could not be loaded |
-| 502 | `browser_launch_failed` | the browser of the profile did not start |
+| 502 | `browser_launch_failed` | the browser of the profile did not start. The message says so when the computer has no screen for a window |
 | 503 | `browser_missing` | the browser is not downloaded yet |
 | 503 | `shutting_down` | the engine is stopping |
 | 504 | `timeout` | the call ran out of time |

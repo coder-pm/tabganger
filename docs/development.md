@@ -47,6 +47,8 @@ With `npm start -- --approve=allow` or `--approve=deny` the engine answers by it
 {"type":"profiles.update","id":"4","profileId":"<id of the profile>","askBeforeSubmit":false}
 ```
 
+The same command takes `headless`, which is `true` for a [profile without a window](#run-a-profile-without-a-window). It needs at least one of the two fields.
+
 There is an example of every message in `engine/test/fixtures/protocol/`. Press Ctrl+C to stop the engine. It closes its browsers first.
 
 At its start the engine removes debug switches such as `DEBUG`, `NODE_OPTIONS`, `SSLKEYLOGFILE` and every variable that begins with `PLAYWRIGHT_` or `PW_` from its environment. With `DEBUG=pw:*` the browser library would write passwords and cookies to the log. The full list is in `engine/src/environment.ts`.
@@ -83,11 +85,39 @@ Type one of these lines and press Enter:
 | `profile create <name>` | Creates a profile. The name may hold spaces. |
 | `profile open <name>` | Opens its window, so that you can log in by hand. |
 | `profile close <name>` | Closes its tabs and its browser. |
+| `profile headless <name> on`, `profile headless <name> off` | Runs the profile without a window when an agent needs it, or with one again. See [Run a profile without a window](#run-a-profile-without-a-window). |
 | `show <n>` | Puts question n on the screen, in full. |
 | `allow <n>`, `deny <n>` | Answers question n, which must be the one on the screen. |
 | `stop` | Stops the engine, the same as Ctrl+C. The end of the input does it too. |
 
 The prompt does not wait for a command before it takes the next line. Renaming and deleting a profile, the setting that turns questions off and a new token are not at this prompt.
+
+### Run a profile without a window
+
+`profile headless work on` sets the profile `work` to run without a window. When an agent needs the browser of the profile, the engine then starts it without one. `profile headless work off` turns that off. A change counts from the next start of the browser. A new profile runs with a window. An agent can see the setting and can't change it.
+
+To log in, open the profile, log in by hand and close it again:
+
+```
+profile open work
+profile close work
+```
+
+`profile open` always gives a window. If the browser runs without one at that moment, the engine closes it with the tabs of agents and starts it again with a window. The terminal says how many tabs were closed. The window stays until you close the profile. The next start for an agent is without a window again. Without a login the profile works too and is logged out everywhere.
+
+When an agent comes to a login or to a check such as a CAPTCHA in a profile without a window, nobody can see the page. The engine waits up to 8 seconds, because many checks pass by themselves. Then the call ends. The agent is told to ask you to open the profile in a window, to log in or to pass the check there and to close the profile again. After that it opens the page again.
+
+A check inside a page, such as a box to tick in a form, can't be done without a window and comes again with the page. Leave the profile open in a window while the agent works on such a page. Do the same for a site whose check comes back each time.
+
+A browser without a window is easier for sites to flag. It differs from one with a window in this:
+
+- The user agent says `HeadlessChrome` where a browser with a window says `Chrome`. Every site sees it in every request.
+- The screen is 1440 by 900 at scale 1 on every computer.
+- There is no sound.
+
+Measured on Linux only, with the browser build that Tabganger downloads.
+
+On Linux without a screen you can also start the engine under `xvfb-run -a`, which runs every profile in a window that nobody sees and is the same browser as with a window.
 
 ### Questions in the terminal
 

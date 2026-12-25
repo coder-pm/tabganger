@@ -46,6 +46,8 @@ interface ErrorDetails {
   results?: object[]
   /** The call had sent a form before the error. */
   submitted?: true
+  /** The user has to do something in a window and the browser of the profile has none. */
+  headless?: true
 }
 
 /** A sentence ends with a full stop and a space. An address or a number can have a full stop inside. */
@@ -102,9 +104,9 @@ export class EndedError extends ApiError {
   }
 }
 
-export function errorBody({ code, message, details: { tabId, index, results, submitted } }: ApiError): Record<string, unknown> {
+export function errorBody({ code, message, details: { tabId, index, results, submitted, headless } }: ApiError): Record<string, unknown> {
   // JSON leaves out the fields that are undefined.
-  return { error: { code, message, tabId, index, results, submitted } }
+  return { error: { code, message, tabId, index, results, submitted, headless } }
 }
 
 /** The code of any error, without its message. */

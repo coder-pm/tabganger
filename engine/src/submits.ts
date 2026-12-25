@@ -70,6 +70,8 @@ interface Options {
   page: Page
   /** The setting of the profile. Without it nothing is guarded and nobody is asked. */
   asks: boolean
+  /** Whether the user can do something in the page. */
+  hasWindow: boolean
   step: Step
   job: Job
   /** What the user has answered about presses in this tab. */
@@ -93,6 +95,7 @@ interface Options {
  */
 export class Submits {
   readonly asks: boolean
+  readonly hasWindow: boolean
   readonly waits: FrameWaits
   readonly #page: Page
   readonly #step: Step
@@ -136,8 +139,9 @@ export class Submits {
   #hasLost = false
   #over = false
 
-  constructor({ page, asks, step, job, submitMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
     this.asks = asks
+    this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
     this.#page = page
     this.#step = step
@@ -681,7 +685,7 @@ export class Submits {
   async #search(start: Frame, from: Point, look: (frame: Frame, point: Point) => Promise<Found>): Promise<Hit> {
     let [frame, point] = [start, from]
     for (;;) {
-      mustNotBeService(frame)
+      mustNotBeService(frame, this.hasWindow)
       const found = await this.#step(() => look(frame, point))
       if (found.kind !== 'frame') return { ...found, frame }
       const inner = await innerFrame(frame, this.#step)

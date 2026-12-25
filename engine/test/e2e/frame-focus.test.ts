@@ -301,6 +301,24 @@ for (const [what, field, takesText] of [
   })
 }
 
+test('a text for an editor that is the whole frame goes in beside a service without a window', async (t) => {
+  const acting = await startActing(t, TIMES)
+  await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless: true })
+  await playServices(acting, '<input id="box">')
+  const address = 'https://docs.google.com/form'
+  await acting.engine.context(acting.profileId).route(address, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body contenteditable id="field">Old' }))
+  const page = await acting.open(given(framed('form', address) + framed('check', SERVICES.reCAPTCHA)))
+  assert.equal(acting.engine.profile(acting.profileId)?.hasWindow, false)
+  const frame = await at(page, address)
+  await at(page, SERVICES.reCAPTCHA)
+  const ref = (await acting.content()).elements.find((element) => element.ref.startsWith('f'))?.ref
+  // Another tab and another browser without a window do not take the focus away.
+  await acting.agent.openTab(acting.profileId, `${acting.site.url}/`)
+  await workElsewhere(t, acting)
+  await acting.act([{ type: 'type', ref, text: 'hello' }])
+  assert.equal(await textIn(frame), 'hello')
+})
+
 for (const [what, script] of [['its hash', `location.hash = 'x'`], ['its query', `history.pushState(null, '', '?x')`]] as const) {
   test(`a frame on its way to a service is not forgotten when it changes ${what}`, async (t) => {
     const { acting, sessions } = await startServices(t)

@@ -122,11 +122,11 @@ export class Acting {
   }
 }
 
-export async function startActing(t: TestContext, limits: Partial<Limits> = {}, config: Partial<EngineConfig> = {}): Promise<Acting> {
+export async function startActing(t: TestContext, limits: Partial<Limits> = {}, config: Partial<EngineConfig> = {}, browsersDir?: string): Promise<Acting> {
   const site = await startSite()
   onCleanup(t, () => site.close())
   const dataDir = tempDir(t)
-  const engine = await startLiveEngine(t, dataDir, { ...config, limits: { ...QUICK, ...limits } })
+  const engine = await startLiveEngine(t, dataDir, { ...config, limits: { ...QUICK, ...limits } }, browsersDir)
   return new Acting(engine, site, dataDir, await engine.create('work'))
 }
 

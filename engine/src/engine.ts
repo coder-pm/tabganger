@@ -417,17 +417,18 @@ export class Engine implements ApiHost {
         return { profile: this.#view(this.#rename(command.profileId, command.name)) }
       case 'profiles.update': {
         this.#slot(command.profileId)
-        const profile = this.#profiles.setAskBeforeSubmit(command.profileId, command.askBeforeSubmit)
+        const { profileId, askBeforeSubmit, headless } = command
+        if (askBeforeSubmit !== undefined) this.#profiles.setAskBeforeSubmit(profileId, askBeforeSubmit)
+        if (headless !== undefined) this.#profiles.setHeadless(profileId, headless)
         this.sendState()
-        return { profile: this.#view(profile) }
+        return { profile: this.#view(this.#profiles.get(profileId)) }
       }
       case 'profiles.delete':
         await this.#delete(command.profileId)
         return {}
       case 'profile.open':
         this.#slot(command.profileId)
-        await this.#noted(command.profileId, 'browser.open', () => this.#open(command.profileId))
-        return {}
+        return { closedTabs: await this.#noted(command.profileId, 'browser.open', () => this.#open(command.profileId)) }
       case 'profile.close': {
         const slot = this.#slot(command.profileId)
         // At once. A long job must not hold up the user.
@@ -494,6 +495,8 @@ export class Engine implements ApiHost {
       id: profile.id,
       name: profile.name,
       askBeforeSubmit: profile.askBeforeSubmit,
+      headless: profile.headless,
+      hasWindow: slot?.status === 'running' && slot.session?.hasWindow === true,
       createdAt: profile.createdAt,
       status: slot?.deleting ? 'deleting' : (slot?.status ?? 'stopped'),
       pid: slot?.session?.pid ?? null,
@@ -501,8 +504,8 @@ export class Engine implements ApiHost {
   }
 
   #apiView(profile: Profile): ApiProfile {
-    const { id, name, askBeforeSubmit, createdAt, status } = this.#view(profile)
-    return { id, name, askBeforeSubmit, createdAt, status }
+    const { id, name, askBeforeSubmit, headless, hasWindow, createdAt, status } = this.#view(profile)
+    return { id, name, askBeforeSubmit, headless, hasWindow, createdAt, status }
   }
 
   #create(name: string): Profile {
@@ -562,66 +565,79 @@ export class Engine implements ApiHost {
     this.sendState()
   }
 
-  #open(profileId: string): Promise<void> {
-    return this.#withBrowser(profileId, (session) => session.show())
-  }
-
-  async #openPage(profileId: string, signal: AbortSignal): Promise<OpenPage> {
-    return await this.#withBrowser(
-      profileId,
-      async (session) => {
-        const page = await session.openTab()
-        await session.background()
-        return { session, page }
-      },
-      signal,
-    )
-  }
-
   /**
-   * Runs the work on the profile's browser, which is started first if it does not run. Once the
-   * signal has fired, nothing new is started.
+   * For the user, who always gets a window. A browser without one is closed and started again. Resolves to the
+   * number of tabs of agents that this has closed.
    */
-  #withBrowser<T>(
-    profileId: string,
-    work: (session: BrowserSession) => Promise<T>,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  #open(profileId: string): Promise<number> {
     const slot = this.#slot(profileId)
+    // One job of the queue, so that no call of an agent starts the browser in between.
     return this.#enqueue(slot, async () => {
-      signal?.throwIfAborted()
-      if (slot.deleting) throw profileNotFound()
-      if (slot.session) {
-        try {
-          return await work(slot.session)
-        } catch {
-          // The user can end the browser at any moment, for example by closing the last tab.
-          if (!(await within(slot.ended, ENDING_LIMIT_MS))) {
-            throw new EngineError('internal', 'The browser of this profile does not answer. Close it and try again.')
-          }
-          if (this.#stopping) throw shuttingDown()
-          if (slot.deleting) throw profileNotFound()
-        }
-      }
-      if (signal) {
-        // A deadline that is due by now fires first, so no browser starts for a call that is over.
-        await sleep(1)
-        signal.throwIfAborted()
-      }
-      const session = await this.#launch(slot, this.#profiles.get(profileId))
-      signal?.throwIfAborted()
-      try {
-        return await work(session)
-      } catch (error) {
+      let closedTabs = 0
+      if (slot.session && !slot.session.hasWindow) {
+        closedTabs = this.tabs.endProfile(profileId)
+        await this.#closeBrowser(slot)
         if (this.#stopping) throw shuttingDown()
-        if (slot.deleting) throw profileNotFound()
-        log.warn('the browser ended or hung right after its start', { profileId, ...errorFields(error) })
-        throw launchFailed()
       }
+      await this.#withBrowser(slot, false, (session) => session.show())
+      return closedTabs
     })
   }
 
-  async #launch(slot: Slot, profile: Profile): Promise<BrowserSession> {
+  async #openPage(profileId: string, signal: AbortSignal): Promise<OpenPage> {
+    const slot = this.#slot(profileId)
+    return this.#enqueue(slot, () => {
+      const work = async (session: BrowserSession): Promise<OpenPage> => {
+        const page = await session.openTab()
+        await session.background()
+        return { session, page }
+      }
+      return this.#withBrowser(slot, this.#profiles.get(profileId).headless, work, signal)
+    })
+  }
+
+  /**
+   * Runs the work on the profile's browser, as a part of a job in its queue. The browser is started first if it
+   * does not run and only then `headless` counts. Once the signal has fired, nothing new is started.
+   */
+  async #withBrowser<T>(
+    slot: Slot,
+    headless: boolean,
+    work: (session: BrowserSession) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    signal?.throwIfAborted()
+    if (slot.deleting) throw profileNotFound()
+    if (slot.session) {
+      try {
+        return await work(slot.session)
+      } catch {
+        // The user can end the browser at any moment, for example by closing the last tab.
+        if (!(await within(slot.ended, ENDING_LIMIT_MS))) {
+          throw new EngineError('internal', 'The browser of this profile does not answer. Close it and try again.')
+        }
+        if (this.#stopping) throw shuttingDown()
+        if (slot.deleting) throw profileNotFound()
+      }
+    }
+    if (signal) {
+      // A deadline that is due by now fires first, so no browser starts for a call that is over.
+      await sleep(1)
+      signal.throwIfAborted()
+    }
+    const session = await this.#launch(slot, this.#profiles.get(slot.profileId), headless)
+    signal?.throwIfAborted()
+    try {
+      return await work(session)
+    } catch (error) {
+      if (this.#stopping) throw shuttingDown()
+      if (slot.deleting) throw profileNotFound()
+      log.warn('the browser ended or hung right after its start', { profileId: slot.profileId, ...errorFields(error) })
+      throw launchFailed()
+    }
+  }
+
+  async #launch(slot: Slot, profile: Profile, headless: boolean): Promise<BrowserSession> {
     if (this.#browser.status !== 'ready') throw browserMissing()
     const userDataDir = this.#profiles.ensureFolder(profile.id)
     this.#setStatus(slot, 'starting')
@@ -631,6 +647,7 @@ export class Engine implements ApiHost {
         downloadsDir: this.#config.downloadsDir,
         sandbox: this.#config.sandbox,
         keychain: profile.keychain,
+        headless,
       })
       .then((session) => {
         slot.session = session
@@ -666,7 +683,7 @@ export class Engine implements ApiHost {
         this.sendState()
         throw browserMissing()
       }
-      throw launchFailed()
+      throw error instanceof LaunchError && error.reason === 'no_display' ? noDisplay() : launchFailed()
     }
     if (this.#stopping) throw shuttingDown()
     if (slot.deleting) throw profileNotFound()
@@ -786,6 +803,13 @@ function browserMissing(): EngineError {
 
 function launchFailed(): EngineError {
   return new EngineError('browser_launch_failed', 'The browser could not be started for this profile. The engine log has the reason.')
+}
+
+function noDisplay(): EngineError {
+  return new EngineError(
+    'browser_launch_failed',
+    'The browser could not be started, because this computer has no screen for a window. Set the profile to run without a window, or start Tabganger under a virtual display.',
+  )
 }
 
 function dataDirInUse(paths: DataPaths): FatalError {

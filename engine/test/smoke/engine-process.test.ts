@@ -342,6 +342,7 @@ for (const [what, flags, sandbox] of [
       downloadsDir: '/tmp/my-downloads',
       sandbox,
       keychain: 'mock',
+      headless: false,
     })
   })
 }

@@ -29,6 +29,7 @@ test('created profiles survive a new load', async (t) => {
 
   assert.match(work.id, /^p_[a-z2-7]{12}$/)
   assert.equal(work.askBeforeSubmit, true)
+  assert.equal(work.headless, false)
   assert.equal(work.keychain, 'mock')
   assert.deepEqual((await ProfileStore.load(p)).all(), store.all())
   assert.deepEqual(store.all().map((profile) => profile.name), ['work', 'lab-a'])
@@ -41,9 +42,19 @@ test('rename and update change one profile and keep its id', async (t) => {
   const { id } = store.create('work')
   store.rename(id, 'lab-a')
   store.setAskBeforeSubmit(id, false)
+  store.setHeadless(id, true)
   const loaded = (await ProfileStore.load(p)).get(id)
   assert.equal(loaded.name, 'lab-a')
   assert.equal(loaded.askBeforeSubmit, false)
+  assert.equal(loaded.headless, true)
+})
+
+test('a profile without the setting for the window has one and the setting is kept', async (t) => {
+  for (const [stored, headless] of [[undefined, false], [false, false], [true, true]] as const) {
+    const p = paths(t)
+    writeFileSync(p.profilesFile, JSON.stringify({ version: 1, profiles: [{ ...valid, headless: stored }], deleting: [] }))
+    assert.deepEqual((await ProfileStore.load(p)).all(), [{ ...valid, headless }])
+  }
 })
 
 test('a name can be used once, whatever its case or form', async (t) => {
@@ -116,6 +127,8 @@ const corrupt: Array<[string, string]> = [
   ['no list of deletes', JSON.stringify({ version: 1, profiles: [] })],
   ['an id that is a path', JSON.stringify({ version: 1, profiles: [], deleting: ['../..'] })],
   ['a profile without a keychain mode', JSON.stringify({ version: 1, profiles: [{ ...valid, keychain: undefined }], deleting: [] })],
+  ['a setting for the window that is a text', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: 'yes' }], deleting: [] })],
+  ['a setting for the window that is null', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: null }], deleting: [] })],
   ['a name with a line break', JSON.stringify({ version: 1, profiles: [{ ...valid, name: 'wo\nrk' }], deleting: [] })],
   ['a name with a space at its end', JSON.stringify({ version: 1, profiles: [{ ...valid, name: 'work ' }], deleting: [] })],
   ['a date that is none', JSON.stringify({ version: 1, profiles: [{ ...valid, createdAt: 'nonsense 1' }], deleting: [] })],

@@ -45,6 +45,8 @@ const profile = object({
   id: (value, path) => assert.match(String(value), /^p_[a-z2-7]{12}$/, path),
   name: text,
   askBeforeSubmit: flag,
+  headless: flag,
+  hasWindow: flag,
   createdAt: time,
   status: oneOf(...PROFILE_STATUSES),
   pid: nullable(number),
@@ -124,6 +126,7 @@ const result: Check = (value, path) => {
   if (fields.length === 0) return
   if (fields.includes('profiles')) object({ profiles: list(profile) })(value, path)
   else if (fields.includes('profile')) object({ profile })(value, path)
+  else if (fields.includes('closedTabs')) object({ closedTabs: number })(value, path)
   else object({ version: text, protocol: oneOf(1), dataDir: text })(value, path)
 }
 

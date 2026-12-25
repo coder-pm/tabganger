@@ -176,7 +176,7 @@ test('what a page chose stands below the line, one line each, and the rest above
   ]
   const played = await play(t, { status: 201, body: { tab } }, { status: 200, body: { ...place, results } }, { status: 201, body: { tab: { ...tab, status: null } } }, {
     status: 200,
-    body: { profiles: [{ name: 'work', status: 'running', askBeforeSubmit: true }, { name: 'a "b": stopped', status: 'stopped', askBeforeSubmit: false }] },
+    body: { profiles: [{ name: 'work', status: 'running', askBeforeSubmit: true }, { name: 'a "b": stopped', status: 'stopped', askBeforeSubmit: false, headless: false, hasWindow: false }, { name: 'lab', status: 'stopped', askBeforeSubmit: true, headless: true, hasWindow: false }] },
   })
   const client = await startMcp(t, { port: played.port })
   assert.deepEqual((await client.ok('open', INPUTS.open)).split('\n'), [
@@ -202,7 +202,7 @@ test('what a page chose stands below the line, one line each, and the rest above
     `Title of tab ${OTHER}: ${shown}`,
   ])
   assert.match(await client.ok('open', INPUTS.open), /^Tab \S+ is open\. It has no HTTP status\. Read it with read\.\n/)
-  assert.equal(await client.ok('profiles'), '- "work": running, asks before a form is sent\n- "a \\"b\\": stopped": stopped, does not ask before a form is sent')
+  assert.equal(await client.ok('profiles'), '- "work": running, asks before a form is sent\n- "a \\"b\\": stopped": stopped, does not ask before a form is sent\n- "lab": stopped, asks before a form is sent, runs without a window')
 })
 
 test('what the actions before a failed one did is told as in a success', async (t) => {
@@ -303,6 +303,8 @@ for (const [what, tool, reply, text] of [
   ['a redirect', 'read', { status: 302 }, STRANGER],
   ['a login', 'open', failure(409, 'login_required', 'Send "allowLogin": true.', { tabId: TAB }), `This page asks for a login. Tell the user to log in in the window of the profile, then read the tab again. ${OPEN}`],
   ['a challenge', 'read', failure(409, 'challenge_required', 'A check.', { tabId: TAB }), `A check. Tell the user. Do not try to pass the check yourself. ${OPEN}`],
+  ['a login without a window', 'open', failure(409, 'login_required', 'Send "allowLogin": true.', { tabId: TAB, headless: true }), `This page asks for a login and the profile runs without a window. Tell the user to type \`profile open\` with the name of the profile at the terminal of Tabganger, to log in in the window and to type \`profile close\` with the name. Then open the page again. ${OPEN}`],
+  ['a challenge without a window', 'read', failure(409, 'challenge_required', 'A check.', { tabId: TAB, headless: true }), `A check. The user opens the profile in a window with \`profile open\` and its name at the terminal of Tabganger and closes it with \`profile close\` and its name. Do not try to pass the check yourself. ${OPEN}`],
   ['a no', 'act', failure(403, 'approval_denied', 'The user did not allow this.', { tabId: TAB, index: 0, results: [] }), `Action 1 failed. The user did not allow this. ${OPEN}`],
   ['no answer of the user', 'act', failure(408, 'approval_timeout', 'No answer.', { tabId: TAB, index: 2, results: [{}, {}] }), `Action 1, click: done.\nAction 2, click: done.\nAction 3 failed. No answer. ${OPEN}`],
   ['an open question', 'read', failure(409, 'approval_pending', 'Asked.', { tabId: TAB }), `Asked. The user has not answered the question on this tab yet. Wait for that call to end. ${OPEN}`],

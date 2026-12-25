@@ -23,7 +23,7 @@ const RESULT = z.object({
 export type ActionResult = z.infer<typeof RESULT>
 
 export const PROFILES = z.object({
-  profiles: z.array(z.object({ name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean() })),
+  profiles: z.array(z.object({ name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean(), headless: z.boolean().optional(), hasWindow: z.boolean().optional() })),
 })
 export const OPENED = z.object({ tab: TAB })
 export const CONTENT = z.object({ ...PLACE, snapshot: z.string() })
@@ -42,6 +42,8 @@ export const FAILURE = z.object({
     results: z.array(RESULT).optional(),
     /** The call had sent a form before the error. */
     submitted: z.boolean().optional(),
+    /** The user has to do something in a window and the browser of the profile has none. */
+    headless: z.boolean().optional(),
   }),
 })
 

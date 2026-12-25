@@ -425,6 +425,7 @@ export class Tabs {
           const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
+            hasWindow: tab.session.hasWindow,
             step,
             job,
             submitMs: this.#limits.submitMs,
@@ -508,6 +509,13 @@ export class Tabs {
       return await this.#handoffs.pass(tab, visitor)
     } catch (error) {
       if (tab === own || !(error instanceof ApiError) || error.code !== 'challenge_required') throw error
+      if (!tab.session.hasWindow) {
+        throw new ApiError(
+          'challenge_required',
+          'A tab that this page has opened shows a check that only a person can pass and this profile runs without a window. Ask the user to open the profile in a window, to pass the check on this site there and to close the profile again. Then open the page again. The tabs are closed when the window opens.',
+          { headless: true },
+        )
+      }
       throw new ApiError(
         'challenge_required',
         'A tab that this page has opened shows a check that only a person can pass. Ask the user to solve it in the browser window, then read the content before you go on.',
@@ -654,13 +662,15 @@ export class Tabs {
     )
   }
 
-  /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. */
-  endProfile(profileId: string): void {
-    for (const tab of this.#of(profileId)) {
+  /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. Returns how many there were. */
+  endProfile(profileId: string): number {
+    const tabs = this.#of(profileId)
+    for (const tab of tabs) {
       this.#closedPages.add(tab.page)
       this.#forget(tab)
       this.#noteTab(tab, 'tab.close', undefined, { reason: 'profile_closed' })
     }
+    return tabs.length
   }
 
   #of(profileId: string): Tab[] {
@@ -857,6 +867,13 @@ export class Tabs {
       tab.page.off('framenavigated', arrived)
     }
     if (!allowLogin && sentToSignIn(url, tab.page.url())) {
+      if (!tab.session.hasWindow) {
+        throw new ApiError(
+          'login_required',
+          'The site sent the tab to a page to sign in and this profile runs without a window. Ask the user to open the profile in a window, to sign in on this site there and to close the profile again. Then open the page again. The tab is closed when the window opens. Send "allowLogin": true to get the page as it is.',
+          { headless: true },
+        )
+      }
       throw new ApiError(
         'login_required',
         'The site sent the tab to a page to sign in. Ask the user to sign in there, then repeat the call on this tab. Send "allowLogin": true to get the page as it is.',

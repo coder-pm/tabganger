@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 import { test } from 'node:test'
 import { InstallProgress } from '../../src/browser/install.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
-import { launchSettings, parseBrowserPid, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
+import { launchFailure, launchSettings, parseBrowserPid, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 
 function progressOf(chunks: string[]): number[] {
@@ -155,6 +155,7 @@ test('the browser gets exactly these settings', () => {
     downloadsDir: '/tmp/downloads',
     sandbox: true,
     keychain: 'mock',
+    headless: false,
   }
   const { userDataDir, settings } = launchSettings(options, '/tmp/data/tmp/downloads-1')
   assert.equal(userDataDir, options.userDataDir)
@@ -180,6 +181,30 @@ test('the browser gets exactly these settings', () => {
     ...settings,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
   })
+  const windowless = {
+    ...settings,
+    headless: true,
+    channel: 'chromium',
+    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--screen-info={1440x900}'],
+    ignoreDefaultArgs: ['--hide-scrollbars'],
+  }
+  assert.deepEqual(launchSettings({ ...options, headless: true }, '/tmp/data/tmp/downloads-1').settings, windowless)
+  assert.deepEqual(launchSettings({ ...options, headless: true, keychain: 'system' }, '/tmp/data/tmp/downloads-1').settings, {
+    ...windowless,
+    ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic', '--hide-scrollbars'],
+  })
+})
+
+test('a launch that fails without a screen has its own reason', () => {
+  for (const [message, reason] of [
+    // What Patchright makes of the message of the browser.
+    ["browserType.launchPersistentContext: Target page, context or browser has been closed\nBrowser logs:\n\n║ Looks like you launched a headed browser without having a XServer running. ║\n║ Set either 'headless: true' or use 'xvfb-run <your-playwright-app>' before running Playwright. ║", 'no_display'],
+    ['[1:1:ERROR:ui/ozone/platform/x11/ozone_platform_x11.cc:256] Missing X server or $DISPLAY', 'no_display'],
+    ['Chromium sandboxing failed!', 'sandbox'],
+    ['Target page, context or browser has been closed', 'unknown'],
+  ] as const) {
+    assert.equal(launchFailure(new Error(message)), reason)
+  }
 })
 
 test('a profile folder that is not writable has its own reason', async (t) => {
@@ -188,7 +213,7 @@ test('a profile folder that is not writable has its own reason', async (t) => {
   mkdirSync(userDataDir, { mode: 0o500 })
   onCleanup(t, () => chmodSync(userDataDir, 0o700))
   const driver = new PatchrightDriver({ browsersDir, tmpDir: join(browsersDir, 'tmp') })
-  await assert.rejects(driver.launch({ userDataDir, downloadsDir: browsersDir, sandbox: true, keychain: 'mock' }), {
+  await assert.rejects(driver.launch({ userDataDir, downloadsDir: browsersDir, sandbox: true, keychain: 'mock', headless: false }), {
     reason: 'profile_not_writable',
   })
 })

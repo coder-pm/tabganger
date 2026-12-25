@@ -97,6 +97,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
   const submits = new Submits({
     page,
     asks: true,
+    hasWindow: true,
     step: (work) => work(),
     job,
     submitMs: 50,

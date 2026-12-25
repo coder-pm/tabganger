@@ -23,6 +23,8 @@ profile list            the profiles with their state
 profile create <name>   create a profile
 profile open <name>     open its window, so that you can log in by hand
 profile close <name>    close its tabs and its browser
+profile headless <name> on|off
+                        run it without a window when an agent needs it, or with one again
 show <n>                put question n on the screen, in full
 allow <n>, deny <n>     answer question n, which must be the one on the screen
 stop                    stop Tabganger, the same as Ctrl+C`
@@ -302,14 +304,39 @@ export class Terminal {
   #onProfile(line: string): void {
     const { command, rest: name } = wordsOf(line)
     if (command === 'list') return this.#printProfiles()
+    if (command === 'headless') return this.#onHeadless(name)
     if (command !== 'create' && command !== 'open' && command !== 'close') {
-      return this.#print('Type `profile list` or `profile create`, `profile open` or `profile close` with a name.')
+      return this.#print('Type `profile list` or `profile create`, `profile open`, `profile close` or `profile headless` with a name.')
     }
     if (name === '') return this.#print(`Type the name of the profile, for example \`profile ${command} work\`.`)
     if (command === 'create') return void this.#create(name)
+    const profile = this.#named(name)
+    if (profile) void (command === 'open' ? this.#open(profile) : this.#close(profile))
+  }
+
+  /** The profile with this name. Says so when there is none. */
+  #named(name: string): ProfileView | null {
     const profile = this.#state?.profiles.find((one) => nameKey(one.name) === nameKey(name))
-    if (!profile) return this.#print(this.#text`There is no profile with the name ${name}. Type \`profile list\` to see them.`)
-    void this.#openOrClose(profile, command === 'open')
+    if (!profile) this.#print(this.#text`There is no profile with the name ${name}. Type \`profile list\` to see them.`)
+    return profile ?? null
+  }
+
+  #onHeadless(rest: string): void {
+    // A name can hold spaces.
+    const [, name, value] = /^(.*\S)\s+(on|off)$/su.exec(rest) ?? []
+    if (name === undefined) {
+      return this.#print('Type `profile headless` with the name of the profile and `on` or `off`, for example `profile headless work on`.')
+    }
+    const profile = this.#named(name)
+    if (profile) void this.#setHeadless(profile, value === 'on')
+  }
+
+  async #setHeadless({ id, name }: ProfileView, headless: boolean): Promise<void> {
+    const reply = await this.#ask({ type: 'profiles.update', profileId: id, headless })
+    if (!reply.ok) return this.#print(visible(reply.error.message))
+    if (!headless) return this.#print(this.#text`The profile ${name} runs with a window from its next start.`)
+    const first = this.#text`The profile ${name} runs without a window from its next start.`
+    this.#print(`${first} ${this.#withCommand('Type', 'profile open', name, 'when you need the window, for example to log in.')}`)
   }
 
   async #create(name: string): Promise<void> {
@@ -319,10 +346,22 @@ export class Terminal {
     this.#print(this.#text`The profile ${stored} is there. Open its window with \`profile open\` and its name to log in by hand.`)
   }
 
-  async #openOrClose({ id, name }: ProfileView, isOpen: boolean): Promise<void> {
-    const reply = await this.#ask({ type: isOpen ? 'profile.open' : 'profile.close', profileId: id })
-    if (reply.ok) return isOpen ? this.#print(this.#text`The window of the profile ${name} is open.`) : this.#print(this.#text`The profile ${name} is closed.`)
-    this.#print(reply.error.code === 'browser_missing' ? this.#browserText() : visible(reply.error.message))
+  async #open({ id, name }: ProfileView): Promise<void> {
+    const reply = await this.#ask({ type: 'profile.open', profileId: id })
+    if (!reply.ok) return this.#print(reply.error.code === 'browser_missing' ? this.#browserText() : visible(reply.error.message))
+    const texts = [this.#text`The window of the profile ${name} is open.`]
+    // As it is now. The browser can have taken a while to start.
+    if (this.#state?.profiles.find((one) => one.id === id)?.headless) {
+      texts.push('The profile is set to run without a window.', this.#withCommand('Close it with', 'profile close', name, 'when you are done.'))
+    }
+    const closedTabs = reply.result.closedTabs as number
+    if (closedTabs > 0) texts.push(closedTabs === 1 ? '1 tab of agents was closed.' : `${closedTabs} tabs of agents were closed.`)
+    this.#print(texts.join(' '))
+  }
+
+  async #close({ id, name }: ProfileView): Promise<void> {
+    const reply = await this.#ask({ type: 'profile.close', profileId: id })
+    this.#print(reply.ok ? this.#text`The profile ${name} is closed.` : visible(reply.error.message))
   }
 
   #printStatus(): void {
@@ -344,9 +383,9 @@ export class Terminal {
   #printProfiles(): void {
     const { profiles = [] } = this.#state ?? {}
     this.#print(profiles.length === 0 ? 'There is no profile yet. Type `profile create` and a name.' : 'Profiles:')
-    for (const { name, status, askBeforeSubmit } of profiles) {
+    for (const { name, status, askBeforeSubmit, headless } of profiles) {
       const asks = askBeforeSubmit ? 'asks before a form or a post is sent' : 'does not ask before a form or a post is sent'
-      this.#print(sentence(this.#width, ['- ', `: ${status}, ${asks}`], name))
+      this.#print(sentence(this.#width, ['- ', `: ${status}, ${asks}${headless ? ', runs without a window' : ''}`], name))
     }
   }
 
@@ -388,6 +427,15 @@ export class Terminal {
   /** A sentence with texts from somewhere else in it. */
   #text(words: TemplateStringsArray, ...texts: string[]): string {
     return sentence(this.#width, words, ...texts)
+  }
+
+  /**
+   * A sentence with a command for a profile. A name that needs a line of its own would tear the command apart,
+   * so the sentence says then that the name comes after it.
+   */
+  #withCommand(before: string, command: string, name: string, after: string): string {
+    const whole = sentence(this.#width, [`${before} \`${command} `, `\` ${after}`], name)
+    return whole.includes('\n') ? `${before} \`${command}\` and its name ${after}` : whole
   }
 }
 

@@ -114,6 +114,8 @@ const invalid: Array<[string, Record<string, unknown>, string]> = [
   ['no type', {}, 'bad_request'],
   ['a missing field', { type: 'profile.open' }, 'bad_request'],
   ['a wrong field', { type: 'profiles.update', profileId: 'p', askBeforeSubmit: 'yes' }, 'bad_request'],
+  ['another wrong field', { type: 'profiles.update', profileId: 'p', askBeforeSubmit: true, headless: 'yes' }, 'bad_request'],
+  ['no setting to change', { type: 'profiles.update', profileId: 'p' }, 'bad_request'],
   ['a port out of range', { type: 'settings.update', port: 70000 }, 'bad_request'],
   ['a relative path', { type: 'settings.update', captureDir: 'captures' }, 'bad_request'],
 ]
@@ -124,6 +126,13 @@ for (const [what, message, expected] of invalid) {
     assert.equal(parsed.kind === 'invalid' && parsed.id, '1')
   })
 }
+
+test('an update takes each setting alone and both together', () => {
+  for (const settings of [{ askBeforeSubmit: false }, { headless: true }, { askBeforeSubmit: true, headless: false }]) {
+    const command = { type: 'profiles.update', id: '1', profileId: 'p', ...settings }
+    assert.deepEqual(parseCommand(JSON.stringify(command)), { kind: 'command', command })
+  }
+})
 
 test('a short token is refused and not repeated in the answer', () => {
   const short = 'short-token-with-31-characters-'

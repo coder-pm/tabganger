@@ -26,6 +26,8 @@ export interface Profile {
   name: string
   createdAt: string
   askBeforeSubmit: boolean
+  /** Whether the engine starts the browser without a window when an agent needs it. */
+  headless: boolean
   /** How the cookies are encrypted. Fixed for life: one mode can't read the cookies of the other. */
   keychain: KeychainMode
 }
@@ -36,6 +38,11 @@ interface ProfileList {
   /** Profiles that are gone from the list but whose folder may still be on disk. */
   deleting: string[]
 }
+
+/** A profile in the file. One that was written before there was the setting has no `headless`. */
+type StoredProfile = Omit<Profile, 'headless'> & Partial<Pick<Profile, 'headless'>>
+
+type StoredList = Omit<ProfileList, 'profiles'> & { profiles: StoredProfile[] }
 
 const DEFAULT_KEYCHAIN: KeychainMode = 'mock'
 
@@ -103,6 +110,7 @@ export class ProfileStore {
       name: this.checkName(name),
       createdAt: new Date().toISOString(),
       askBeforeSubmit: true,
+      headless: false,
       keychain: DEFAULT_KEYCHAIN,
     }
     this.#save({ ...this.#list, profiles: [...this.#list.profiles, profile] })
@@ -115,6 +123,10 @@ export class ProfileStore {
 
   setAskBeforeSubmit(id: string, askBeforeSubmit: boolean): Profile {
     return this.#replace({ ...this.get(id), askBeforeSubmit })
+  }
+
+  setHeadless(id: string, headless: boolean): Profile {
+    return this.#replace({ ...this.get(id), headless })
   }
 
   /** Makes sure the browser's folder for this profile exists and returns its path. */
@@ -216,7 +228,7 @@ function readList(file: string): ProfileList {
     throw corrupt(file)
   }
   if (!isProfileList(value)) throw corrupt(file)
-  return value
+  return { ...value, profiles: value.profiles.map((profile) => ({ ...profile, headless: profile.headless ?? false })) }
 }
 
 function corrupt(file: string): FatalError {
@@ -227,7 +239,7 @@ function corrupt(file: string): FatalError {
   )
 }
 
-function isProfileList(value: unknown): value is ProfileList {
+function isProfileList(value: unknown): value is StoredList {
   if (typeof value !== 'object' || value === null) return false
   const list = value as Partial<Record<keyof ProfileList, unknown>>
   if (list.version !== 1 || !Array.isArray(list.profiles) || !Array.isArray(list.deleting)) return false
@@ -238,7 +250,7 @@ function isProfileList(value: unknown): value is ProfileList {
   return new Set(ids).size === ids.length && new Set(names).size === names.length
 }
 
-function isProfile(value: unknown): value is Profile {
+function isProfile(value: unknown): value is StoredProfile {
   if (typeof value !== 'object' || value === null) return false
   const p = value as Partial<Record<keyof Profile, unknown>>
   return (
@@ -249,6 +261,7 @@ function isProfile(value: unknown): value is Profile {
     typeof p.createdAt === 'string' &&
     isStoredDate(p.createdAt) &&
     typeof p.askBeforeSubmit === 'boolean' &&
+    (p.headless === undefined || typeof p.headless === 'boolean') &&
     (p.keychain === 'mock' || p.keychain === 'system')
   )
 }

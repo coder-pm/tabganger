@@ -82,7 +82,7 @@ function messageOf({ code, message, tabId, submitted = false }: Failure, visible
   return message.includes('"upload"') ? `${shown} These tools have no action "upload". Tell the user that the page wants a file.` : shown
 }
 
-function sentenceFor({ code, submitted = false }: Failure, browser: string): string {
+function sentenceFor({ code, submitted = false, headless = false }: Failure, browser: string): string {
   switch (code) {
     case 'unauthorized':
       return 'Tabganger refused the token. Tell the user to run `tabganger doctor` here.'
@@ -93,8 +93,15 @@ function sentenceFor({ code, submitted = false }: Failure, browser: string): str
       return `Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.${submitted ? form : ''}`
     }
     case 'login_required':
+      if (headless) {
+        return 'This page asks for a login and the profile runs without a window. Tell the user to type `profile open` with the name of the profile at the terminal of Tabganger, to log in in the window and to type `profile close` with the name. Then open the page again.'
+      }
       return 'This page asks for a login. Tell the user to log in in the window of the profile, then read the tab again.'
     case 'challenge_required':
+      if (headless) {
+        // The message of the engine says what the user has to do there. This names the commands.
+        return 'The user opens the profile in a window with `profile open` and its name at the terminal of Tabganger and closes it with `profile close` and its name. Do not try to pass the check yourself.'
+      }
       return 'Tell the user. Do not try to pass the check yourself.'
     case 'approval_pending':
       return PENDING

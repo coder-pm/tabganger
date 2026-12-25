@@ -7,6 +7,8 @@ export interface LaunchOptions {
   downloadsDir: string
   sandbox: boolean
   keychain: KeychainMode
+  /** Starts the browser without a window. */
+  headless: boolean
 }
 
 /** Everything the engine needs from a browser. Another browser means another implementation. */
@@ -22,6 +24,8 @@ export interface BrowserDriver {
 
 export interface BrowserSession {
   readonly pid: number | null
+  /** Without one, `show` and `showTab` have nothing to show and are not called. */
+  readonly hasWindow: boolean
   /** Brings a window to the front. Opens one if none is left. Rejects when the browser has ended. */
   show(): Promise<void>
   /** Brings the window to the front with this tab in it. Rejects when the tab does not answer. */
@@ -58,6 +62,7 @@ export type LaunchFailure =
   | 'profile_in_use'
   | 'profile_not_writable'
   | 'missing_libraries'
+  | 'no_display'
   | 'timeout'
   | 'unknown'
 
