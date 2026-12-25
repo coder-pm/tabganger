@@ -11,6 +11,7 @@ import { log } from '../log.ts'
 import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
 import { LaunchError } from './driver.ts'
+import { keepFrameSessions } from './frame-sessions.ts'
 import type { Identity } from './identity.ts'
 import { readIdentity } from './identity.ts'
 import { installBrowser } from './install.ts'
@@ -203,6 +204,7 @@ export class PatchrightDriver implements BrowserDriver {
     const reading = (async () => {
       const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: IDENTITY_LIMIT_MS })
       try {
+        keepSessionsOf(context)
         return await readIdentity(context, folder)
       } finally {
         await context.close()
@@ -293,6 +295,7 @@ export class PatchrightSession implements BrowserSession {
     downloadsPath: string,
     identity: Identity | null,
   ): Promise<PatchrightSession> {
+    keepSessionsOf(context)
     // Listen before the first await, or an early end of the browser goes unnoticed.
     const ended = new Promise<void>((resolve) => context.once('close', () => resolve()))
     const downloads: Download[] = []
@@ -659,6 +662,15 @@ export class PatchrightSession implements BrowserSession {
       log.warn('a download was not saved', errorFields(error))
     }
   }
+}
+
+/** One page is enough for the whole process. Without one now the next that comes is taken. */
+function keepSessionsOf(context: BrowserContext): void {
+  if (context.pages().some((page) => keepFrameSessions(page))) return
+  const keep = (page: Page): void => {
+    if (keepFrameSessions(page)) context.off('page', keep)
+  }
+  context.on('page', keep)
 }
 
 async function saveDownload(download: Download, folder: string): Promise<void> {
