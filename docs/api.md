@@ -349,9 +349,9 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 `type` never presses Enter, so it does not send a form that way. In a `textarea` a line break goes in as text and the page gets no key event for it. In an editable element it is typed as Shift+Enter. In a field with one line it gets 400 `bad_request`. To press Enter, use `press`.
 
-The engine reads the field before and after each line break. Some pages send a text at every Enter, also with Shift. If the text typed so far was in the field before the break and is not there after it, the engine stops typing and the call gets 409 `page_changed` with a message that says so. The tab stays open. The page may have sent that text, so read the content before you do anything else. Only letters and digits are compared. A page that changes a word at the break itself can stop the typing too.
+In a text with line breaks the engine reads the field before and after each break and once after the last character. Some pages send a text at every Enter, also with Shift. Some of them empty the field a moment later. The engine remembers the longest text that the field held at one of these looks. If that text is not in the field at a later look, the engine stops typing and the call gets 409 `page_changed` with a message that says so. The tab stays open. The page may have sent that text, so read the content before you do anything else. Only letters and digits are compared. A text without any is compared as a whole except for its spaces. A page that changes a word at the break or a moment after it can stop the typing too.
 
-If the field did not hold the text before the break, the engine types on. This happens in an editor that takes each key out of a hidden field and on a page that corrects a word while it is typed. The engine can't tell there whether the page sends at a line break. See [What is not caught](#what-is-not-caught).
+If the field never held the text at a look, the engine types on. It also does when only words after the remembered text differ. This happens in an editor that takes each key out of a hidden field and on a page that corrects a word while it is typed. The engine can't tell there whether the page sends at a line break. See [What is not caught](#what-is-not-caught).
 
 `type` does not work for dates, times, colours and sliders. Click them and use `press`.
 
@@ -555,10 +555,15 @@ Many sites send a post, a comment or a message with a script and without a form.
 These fields count, in all frames of the tab and in open shadow roots:
 
 - a `textarea` or an editable element that can be seen and is not empty, whoever wrote the text. An editable element with only a picture in it is not empty.
-- a field that the engine typed into, also an `input` with one line, as long as it is not empty. If the page takes the field away, it still counts with the text that it held. If the page removes the frame that the field is in, it counts without its text. If the page takes the text or a part of it while the engine types or presses a key, the field counts too, also when it is empty.
+- a field that the engine typed into, also an `input` with one line, until the user allows a press. It also counts when it is empty by then, unless the engine emptied it itself. If the page takes the field away, it still counts with the text that it held. If the page removes the frame that the field is in, it counts without its text.
+- a `textarea` or an editable element whose text the page took at a key that `press` sent, whoever wrote the text. If the page removed the field at that key, it counts with the text that it held.
 - a search field counts only for Enter in it and for the buttons in the same form or in the same part with the role `search`.
 
-A field that the engine typed into stops counting when it is empty or when its page is gone. One whose text the page took counts until the user allows a press or the field holds a text again. If the page took only a part, it counts until the user allows a press or the engine types a new text into it. A field in a frame that the page removed counts until the user allows a press or another page is in the tab. A field also stops counting after a press that the user allowed, once the path or the query of the address changed or once the page removed the field and made a request that counts as sent. Such a request is not GET, is no beacon (`navigator.sendBeacon` or the `ping` attribute of a link) and goes to the host of the page or to a host below it. A `www.` at the start of the page's host plays no part.
+The engine empties a field with `Backspace` or `Delete`, with a key over a selected text or with a `type` whose text is empty. What a key does is judged on the field that had the focus before the key, also when the page moves the focus at that key.
+
+A field whose text the page took, or a part of it, keeps the mark `taken` until the user allows a press. It keeps the mark also when it holds a text again. The engine sees that a part is missing at the end of a `type` and at each key that `press` sends. If a `type` does not come to its end, for example because the client disconnects, its field has the mark too. A field with a `maxlength` that holds exactly the first characters of the text does not get it.
+
+After a press that the user allowed, a field that still holds a text goes on counting until it is empty. A field stops counting when its page is gone. A field in a frame that the page removed counts until the user allows a press or another page is in the tab. A field also stops counting after a press that the user allowed, once the path or the query of the address changed or once the page removed the field and made a request that counts as sent. Such a request is not GET, is no beacon (`navigator.sendBeacon` or the `ping` attribute of a link) and goes to the host of the page or to a host below it. A `www.` at the start of the page's host plays no part.
 
 While a field counts, the user is asked before every click and before Enter or Space on something that is not a field. These never ask:
 
@@ -569,7 +574,7 @@ While a field counts, the user is asked before every click and before Enter or S
 - a control with `aria-haspopup`, `aria-expanded` or `popovertarget`
 - a link to another path or query on the web, unless it has the role `button`
 
-A part of such an element that is no control itself, for example a plain text in a `treeitem`, does not ask either. It asks when a field that counts is in the same element.
+A part of such an element that is no control itself, for example a plain text in a `treeitem`, does not ask either. The same goes for a plain element in the label of a check box, a radio button or a `select`. It asks when a field that counts is in the same element or label. It also asks when the engine does not know where a field that counts was, because the field is gone or went away with its frame. For an element in a frame a field on the page around the frame is treated in the same way.
 
 So a button such as "Cancel", "Close" or "Bold" asks as well when the page does not say what it is.
 
@@ -579,7 +584,7 @@ The question has the kind `submit` and `post` is `true` in its summary. Besides 
 - `near`: the name of the dialog around it, else the nearest heading before the first field that counts
 - `target`: the address of the page. For a press in a frame it is the address of that frame. If the pressed control or a field that counts belongs to a form, it is the address of the form. The question then also has the `method` and the hidden fields of the form. When a script then sends that form with the same data, there is no second question. If the script sends it with a button that has a name and is not the pressed one, the engine holds the form and asks again with that button.
 
-The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text while the engine typed and `frame` when it is in another frame. A field with `taken` and a `value` still holds that value and the page took the rest. A field that takes only a few characters can have `taken` as well. A field that went away with its frame has no `value`. The values of the secret fields of all frames are taken out of every question.
+The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text or a part of it and `frame` when it is in another frame. A field with `taken` and a `value` still holds that value and the page took other text out of it. A field that a script of the page keeps short can have `taken` as well. A field that went away with its frame has no `value`. The values of the secret fields of all frames are taken out of every question, as long as those fields hold them. [What is not caught](#what-is-not-caught) has the exceptions.
 
 When the page sends a text without a form, the result of the press has no `submitted`. If the call fails at a later action, the text can be out already, so read the page before you repeat the call.
 
@@ -605,7 +610,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script changes the text between the press and its own handler
 - the text is in a closed shadow root
 - the button that sends is in a `toolbar`, a `menubar` or a `tablist` that comes before all texts that count
-- an editable element sends at every Enter, also with Shift. The first line of a text with a line break goes out then. The engine stops typing after it, see [Typing](#typing).
+- an editable element sends at every Enter, also with Shift. One line of a text with line breaks can go out before the engine notices that the field lost its text. The engine then stops typing, see [Typing](#typing). If the page empties the field only after the next line break, more than one line can go out.
 - an editor takes each key out of its field, or a page changes what is typed, and it sends at every Enter, also with Shift. The engine does not notice it at the line break and types on, so each line can go out by itself.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
@@ -618,6 +623,11 @@ Some ways to send data can't be told from other things a page does all the time.
 - the page shows a [challenge](#challenges) that takes the whole page. The user has the page then, so the engine holds no form in any tab of the call until the challenge is gone.
 - a challenge that takes the whole page sends its own form. The page has to be one that came after the last click or key.
 - a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome and a script sends it
+
+The question can also show less or more than it should:
+
+- A page can take a part of a text out of its field after the typing. The question then shows what is left without `taken`.
+- The value of a secret field is taken out of a question only while that field holds it. If the page moves a secret into another field and out of its own, the question shows it there. The same goes for a secret of a frame that the page removed.
 
 A page can also change what is sent after the user allowed it. The engine checks the form again when the submit handlers of the page have run. It does not see
 

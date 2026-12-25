@@ -1,5 +1,5 @@
 import type { CountOptions } from './page-presses.ts'
-import { PAGE_PRESSES } from './page-presses.ts'
+import { PAGE_PRESSES, WHEEL_TYPES } from './page-presses.ts'
 import type { Field } from './secrets.ts'
 import { MAX_SECRETS } from './hide.ts'
 import { SECRET_RULE, VALUE_ROLES } from './secrets.ts'
@@ -33,7 +33,7 @@ export interface FieldFacts {
   byAgent?: true
   /** It is not on the page any more. The value is what it held. */
   gone?: true
-  /** The page took the text or a part of it while the engine typed. The value is what was left. */
+  /** The page took the text or a part of it. The value is what the field holds now. */
   taken?: true
   /** The address of its frame, when that is another one than the frame of the question. */
   frame?: string
@@ -94,7 +94,7 @@ export interface Found {
   allowed: boolean
   /** The browser itself sends the form. For the others a script of the page decides. */
   sends: boolean
-  /** For a press: it is in a bar of controls or in an entry of a tree or a list. `isExempt` says whether that makes it harmless. */
+  /** For a press: it is in a bar of controls, in an entry of a tree or a list or in the label of a check box. `isExempt` says whether that makes it harmless. */
   inPart?: true
   /** The point inside the frame. */
   point?: { x: number; y: number }
@@ -138,10 +138,16 @@ export interface PageTools {
   fileIn(node: unknown): WatchedFile
   /** Whether the element or the editable element around it has the focus. */
   hasFocus(node: unknown): boolean
-  /** Remembers what is in the field. With `clear` that is nothing, because it is about to be emptied. */
-  beforeTyping(node: unknown, clear: boolean): void
-  /** Whether the text is still in the field or in the one that the page has put in its place, by its letters and digits. */
-  holdsTyped(text: string): boolean
+  /**
+   * Remembers what is in the field. With `clear` that is nothing, because it is about to be emptied. Until
+   * `afterTyping` the field counts as one whose text the page took. `press` is the last one that the user allowed.
+   */
+  beforeTyping(node: unknown, clear: boolean, press: number | null): void
+  /**
+   * Whether the text is in the field or in the one that the page has put in its place, by its letters and
+   * digits. `taken`: also `seen` is not, which was in it before.
+   */
+  lookAtTyped(text: string, seen: string): 'held' | 'taken' | 'other'
   /**
    * Whether the field now holds that and the text. Null when it does or when the page is another one. With
    * `isTaken` the page is known to have taken the text.
@@ -163,17 +169,21 @@ export interface PageTools {
   expected(): Promise<boolean>
   unexpect(): void
   /**
-   * Marks the field with the focus as written by the engine when it holds a text. After a key that writes
-   * something, an empty one counts as a field whose text the page took. Returns whether to look in the frame
-   * of `inner`.
+   * Remembers the field with the focus and what it holds, right before a key. Returns whether there is one or
+   * whether to look in the frame of `inner`. `press` is the last one that the user allowed.
    */
-  markFocus(isWriting: boolean): 'frame' | null
+  beforeKey(press: number | null): 'field' | 'frame' | 'none'
+  /**
+   * Marks that field after the key, wherever the focus is now. It counts when the key wrote into it or when the
+   * page took a text out of it. Returns whether a mark has changed.
+   */
+  afterKey(key: string): boolean
   /** The fields that count. With `isPressed` for the press that was found last, which is in this frame. */
   counted(count: CountOptions, isPressed: boolean): CountedFields
   /**
    * Whether the press that was found last sends nothing because of the part of the page that it is in: a bar
-   * that comes before all fields that count and before these frames, which have others, or an entry without
-   * such a field. With `hasMore` there are fields whose place is not known.
+   * that comes before all fields that count and before these frames, which have others, or an entry or a label
+   * without such a field. With `hasMore` there are fields whose place is not known. Then it is not exempt.
    */
   isExempt(count: CountOptions, frames: unknown[], hasMore: boolean): boolean
   /**
@@ -243,8 +253,6 @@ const SENT_VALUES = 10_000
 const SHOWN_FIELDS = 500
 /** How many dates go out for one element. Those of its children without a ref are among them. */
 const SENT_DATES = 5
-/** The inputs whose value the wheel changes when they have the focus. */
-const WHEEL_TYPES = ['number', 'range', 'date', 'datetime-local', 'month', 'time', 'week']
 
 /**
  * Finds out what an action is about to send and holds what nobody has allowed. An expression that puts
@@ -683,7 +691,7 @@ export const PAGE_TOOLS = String.raw`(() => {
 
   // Typing
 
-  /** The field that is typed into and what was in it. That stays here, because it can be a secret. */
+  /** The field that is typed into, what was in it and the mark of a text that the page took before. The text stays here, because it can be a secret. */
   let typed = null
   const outermostEditable = (node) => {
     let found = node
@@ -888,9 +896,13 @@ ${PAGE_PRESSES}
         hold(form, submitter)
         return
       }
+      const listed = countedFor(allowed)
       allowed = null
       question.went = true
-      soon(() => question.resolve(!question.changed))
+      soon(() => {
+        if (!question.changed) endCount(listed)
+        question.resolve(!question.changed)
+      })
     }
     reached(form)
     // The browser sends what is in the form after the handlers of the page have run, so it is checked
@@ -1085,31 +1097,32 @@ ${PAGE_PRESSES}
       if (!active || active === node) return active === node
       return isHtml(node) && isEditable(node) && isHtml(active) && isEditable(active) && contains(active, node)
     },
-    beforeTyping(node, clear) {
+    beforeTyping(node, clear, press) {
       const field = isA(node, 'input', 'textarea') ? node : outermostEditable(node)
-      typed = { field, clear, before: clear ? '' : typedIn(field) }
-      markField(field)
+      settleMark(field, press)
+      const taken = marks.get(field)?.taken ?? null
+      typed = { field, before: clear ? '' : typedIn(field), taken }
+      markField(field, { taken: taken ?? newTaken() })
     },
-    holdsTyped(text) {
-      const words = wordsOf(text)
-      if (!typed || words === '') return true
-      return [typed.field, focusedField()].some((one) => one !== null && isHere(one) && wordsOf(heldIn(one)).includes(words))
+    lookAtTyped(text, seen) {
+      if (!typed) return 'other'
+      const fields = [typed.field, focusedField()].filter((one) => one !== null && isHere(one))
+      const isHeld = (one) => lettersOf(one) === '' || fields.some((field) => holds(field, one))
+      return isHeld(text) ? 'held' : isHeld(seen) ? 'other' : 'taken'
     },
     afterTyping(text, isTaken = false) {
       if (!typed) return null
-      const { field, clear, before } = typed
+      const { field, before, taken } = typed
       typed = null
       const now = typedIn(field)
       const focus = focusedField()
-      if (focus) markField(focus)
-      const letters = lettersOf(text)
-      const [held, whole] = [heldIn(field), lettersOf(before + text)]
-      const { taken } = marks.get(field) ?? {}
-      if (isTaken || lettersOf(held).length < whole.length) markField(field, { isPart: held.trim() !== '', press: null })
-      // Without a new text in place of the old one, the page still has what it took before.
-      else markField(field, whole === '' || (!clear && taken?.isPart) ? taken : null)
+      if (focus && focus !== field) markField(focus)
+      const whole = before + text
+      // One that takes only so many characters has not lost the others.
+      const isFull = isA(field, 'input', 'textarea') && field.value.length === field.maxLength && whole.startsWith(field.value)
+      markField(field, { taken: taken ?? (isTaken || (isShorter(heldIn(field), whole) && !isFull) ? newTaken() : null) })
       // The page has put the one with the focus in its place, which has the text now.
-      if (!isHere(field) && focus && !isEmptyField(focus) && lettersOf(heldIn(focus)).includes(letters) && (letters !== '' || !taken)) marks.delete(field)
+      if (!isHere(field) && !taken && focus && focus !== field && !isEmptyField(focus) && holds(focus, whole)) marks.delete(field)
       if (isA(field, 'input', 'textarea')) return now === before + text ? null : 'text'
       const wanted = before + plainText(text)
       if (now === wanted) return null
@@ -1158,17 +1171,20 @@ ${PAGE_PRESSES}
       // The form only closes its dialog. What the page does with the text then is not known.
       return found ? submit : pressOn(node, true)
     },
-    markFocus(isWriting) {
+    beforeKey(press) {
+      keyed = null
       const node = focusedNode()
       if (node && isFrame(node)) {
         frame = node
         return 'frame'
       }
       const field = focusedField()
-      if (field && !isEmptyField(field)) markField(field)
-      else if (field && isWriting) markField(field, { isPart: false, press: null })
-      return null
+      if (!field) return 'none'
+      settleMark(field, press)
+      keyed = { field, before: heldIn(field), selected: String(getSelection()) }
+      return 'field'
     },
+    afterKey: settleKey,
     counted(count, isPressed) {
       remember()
       const entries = countedFields(count, isPressed && found ? pressedIn(found) : null)
@@ -1180,10 +1196,10 @@ ${PAGE_PRESSES}
       const { part, bar, pressed } = found
       const counted = countedFields(count, pressed)
       const places = placesOfFields({ frames }, counted)
-      if (part && !places.some((place) => isInside(part, place))) return true
       // Nobody knows where a field was that is gone.
-      const areKnown = !hasMore && places.length > 0 && !counted.some(({ isGone }) => isGone)
-      return bar !== null && areKnown && places.every((place) => isBefore(bar, place))
+      if (hasMore || places.length === 0 || counted.some(({ isGone }) => isGone)) return false
+      if (part && !places.some((place) => isInside(part, place))) return true
+      return bar !== null && places.every((place) => isBefore(bar, place))
     },
     inner: () => frame,
     wheelField() {

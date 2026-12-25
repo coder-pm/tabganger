@@ -138,3 +138,31 @@ test('a form that is held shows a text of another frame beside it', async (t) =>
   assert.deepEqual(question?.fields.map(brief), [{ value: '' }, { value: 'hello', byAgent: true }])
   assert.deepEqual(bodies(acting), ['message=hello'])
 })
+
+/** Runs the script once the frame has its field, which is `key` in there. */
+const withKey = (script: string): string =>
+  page(`${INPUT}<button id="post">Post</button><button id="next">Next</button>`, `
+    const watch = setInterval(() => { const key = by('frame').contentDocument.getElementById('key'); if (!key) return; clearInterval(watch); ${script} }, 10)`)
+
+test('a text in a frame counts when the page takes it at a key', async (t) => {
+  const acting = await startActing(t)
+  for (const [key, name] of [['Space', ' '], ['Tab', 'Tab'], ['Escape', 'Escape'], ['ArrowUp', 'ArrowUp']] as const) {
+    await t.test(key, async () => {
+      await acting.openNext(withKey(`key.onkeydown = (event) => { if (event.key === '${name}') key.value = '' }`))
+      const [question] = await run(acting, [{ type: 'type', ref: await boxOf(acting), text: 'hello' }, press(key), click('#post')], [false], 403)
+      assert.deepEqual(question?.fields.map(({ value, byAgent, taken }) => [value?.trim() || undefined, byAgent, taken]), [[undefined, true, true]])
+    })
+  }
+  await t.test('and when the frame goes at its first key', async () => {
+    await acting.openNext(withKey(`key.oninput = () => by('frame').remove()`))
+    const [question] = await run(acting, [{ type: 'click', ref: await boxOf(acting) }, press('y'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: undefined, byAgent: true, gone: true }])
+  })
+})
+
+test('a frame that goes after an allowed Enter does not ask again', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(withKey(`key.onkeydown = async (event) => { if (event.key !== 'Enter') return; await post(key.value); setTimeout(() => by('frame').remove(), 200) }`))
+  const [question] = await run(acting, [{ type: 'type', ref: await boxOf(acting), text: 'hello' }, press('Enter'), { type: 'wait', ms: 400 }, click('#next')], [true])
+  assert.deepEqual(question?.fields.map(brief), [{ value: 'hello', byAgent: true }])
+})

@@ -139,7 +139,7 @@ final class ApprovalViewTests: XCTestCase {
             [
                 "Reply (editable, written by the agent): Hello",
                 "Draft (textarea, written by the agent, no longer on the page, this is what it held): First part",
-                "keys (textarea, written by the agent, the page took this text while it was typed): [Could not be shown]",
+                "keys (textarea, written by the agent, the page took this text): [Could not be shown]",
                 "Signature (editable, was already there, in a frame of example.com): Bye",
             ])
         XCTAssertEqual(view.hiddenFields, [])
@@ -180,6 +180,31 @@ final class ApprovalViewTests: XCTestCase {
         let view = try press(
             #"[{"name":"n","label":"","type":"text","value":"rest","length":4,"masked":false,"hidden":false,"byAgent":true,"taken":true}]"#)
         XCTAssertEqual(lines(view.fields), ["n (text, written by the agent, holds less than the agent typed): rest"])
+    }
+
+    func testAFieldThatWentAwayWithItsFrameHasNoValue() throws {
+        let view = try press(
+            #"[{"name":"n","label":"","type":"text","length":4,"masked":false,"hidden":false,"byAgent":true,"gone":true}]"#)
+        XCTAssertEqual(
+            lines(view.fields), ["n (text, written by the agent, no longer on the page): [Could not be shown]"])
+    }
+
+    func testAPressWithAFormSaysWhereTheFormGoes() throws {
+        let press = { (target: String) in
+            try self.view(
+                "submit",
+                #"{"target":"\#(target)","method":"POST","submitter":null,"post":true,"pressed":{"role":"button","label":"Post"},"fields":[]}"#)
+        }
+        let view = try press("https://example.com/post")
+        XCTAssertEqual(
+            view.intro, "An agent wants to press something in the profile “work”. The page can then send the texts below.")
+        XCTAssertEqual(
+            lines(view.facts),
+            ["Site: example.com", "Goes to: example.com", "Address: https://example.com/post", "Presses (button): Post"])
+        XCTAssertEqual(view.warnings, [])
+        XCTAssertEqual(
+            try press("https://evil.example/x").warnings,
+            ["The data goes to evil.example, which is another site than the page (example.com)."])
     }
 
     func testAFieldIsHiddenOnlyWithoutAMark() throws {

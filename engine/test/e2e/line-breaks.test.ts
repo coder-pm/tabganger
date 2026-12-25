@@ -99,3 +99,36 @@ test('a line break is added at the end of a text area that has a text', async (t
   await acting.act([{ ...type('#text', '\none\n'), clear: false }])
   assert.equal(await tab.inputValue('#text'), 'zero\none\n')
 })
+
+test('typing stops at the next line break when the page takes the text a moment after one', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const editor = (ms: number): string =>
+    page(EDITOR, `by('text').onkeydown = async (event) => { if (event.key !== 'Enter') return; event.preventDefault(); await post(by('text').innerText); setTimeout(() => { by('text').textContent = '' }, ${ms}) }`)
+  for (const ms of [50, 250]) {
+    await t.test(`${ms} ms`, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(editor(ms))
+      const { message } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line\nthird line')])
+      assert.equal(message, TOOK)
+      assert.deepEqual(bodies(acting).slice(posts), ['first line'])
+    })
+  }
+  await t.test('also after the last character', async () => {
+    await acting.openNext(editor(50))
+    await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
+    const [question] = await run(acting, [click('#post')], [false], 403)
+    assert.deepEqual([question?.fields[0]?.byAgent, question?.fields[0]?.taken], [true, true])
+  })
+  await t.test('and not when the page corrects a word after one', async () => {
+    const tab = await acting.openNext(page(AREA, `by('text').oninput = () => { by('text').value = by('text').value.replace('teh ', 'the ') }`))
+    await run(acting, [type('#text', 'first line\nteh second\nthird')])
+    assert.equal(await tab.inputValue('#text'), 'first line\nthe second\nthird')
+  })
+})
+
+test('typing stops when the page takes a line without a letter', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(EDITOR, `by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); post(by('text').innerText); by('text').textContent = '' }`))
+  await acting.fails(409, 'page_changed', [type('#text', '\u{1F44D}\n!!\ntwo')])
+  assert.deepEqual(bodies(acting), ['\u{1F44D}'])
+})

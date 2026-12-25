@@ -75,10 +75,17 @@ public struct ApprovalView: Equatable, Sendable {
 
         case .submit where Self.isPress(summary):
             title = shownHost(request.url).map { "Send a text on \($0)?" } ?? "Send a text?"
-            intro = "An agent wants to press something in the profile “\(profile)”. The page can then send the texts below. There is no form, so nobody can tell in advance where they go."
+            // The pressed control or one of the texts can belong to a form.
+            let hasForm = summary["method"]?.string != nil
+            intro = "An agent wants to press something in the profile “\(profile)”. The page can then send the texts below."
+                + (hasForm ? "" : " There is no form, so nobody can tell in advance where they go.")
             fieldsTitle = "What the page can send"
             addFact("Site", webHost(request.url).map { Self.shortened($0) } ?? Self.missing)
-            addFact("Address", Self.pageText(request.url.map { .string($0) }))
+            if hasForm {
+                addDestination(summary["target"], page: request.url, "The data")
+            } else {
+                addFact("Address", Self.pageText(request.url.map { .string($0) }))
+            }
             if let frame = summary["frame"] { addFact("In the frame", Self.pageText(frame)) }
             addPressed(summary["pressed"])
             if let near = summary["near"] { addFact("Near", Self.pageText(near)) }
@@ -193,12 +200,15 @@ public struct ApprovalView: Equatable, Sendable {
     private static func marks(_ field: [String: JSONValue]) -> [String] {
         var marks: [String] = []
         if field["byAgent"] == .bool(true) { marks.append("written by the agent") }
-        if field["gone"] == .bool(true) { marks.append("no longer on the page, this is what it held") }
+        if field["gone"] == .bool(true) {
+            // The value of a field that went away with its frame is not known.
+            marks.append("no longer on the page" + (field["value"] == nil ? "" : ", this is what it held"))
+        }
         if field["taken"] == .bool(true) {
-            // With a value the page took a part of the text, or the field takes only a few characters.
+            // With a value the field holds only a part of what the agent typed.
             marks.append(
                 field["value"] == nil
-                    ? "the page took this text while it was typed" : "holds less than the agent typed")
+                    ? "the page took this text" : "holds less than the agent typed")
         }
         if let frame = field["frame"] {
             marks.append("in a frame of \(shownHost(frame.string) ?? pageText(frame).text)")

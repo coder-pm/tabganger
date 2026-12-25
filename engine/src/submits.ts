@@ -52,6 +52,14 @@ interface Beside {
   gone: Map<Frame, CountedFields>
 }
 
+/** The frame with the focus right before a key. */
+interface Focused {
+  frame: Frame
+  hasField: boolean
+  /** Of the main document, for a frame inside of the page. */
+  documentId: number | null
+}
+
 /** The question that is open now. */
 interface Asking {
   page: Page
@@ -364,17 +372,36 @@ export class Submits {
     this.#presses.looked(frame, counted.fields)
   }
 
-  /** Marks the field with the focus as written by the engine, after this key. */
-  async markFocus(key: string): Promise<void> {
-    let frame: Frame | null = this.#page.mainFrame()
+  /** Remembers the field with the focus and what it holds, right before a key. Null when the page does not answer. */
+  async beforeKey(): Promise<Focused | null> {
+    const main = this.#page.mainFrame()
+    let frame: Frame | null = main
     while (frame && !isServiceFrame(frame)) {
-      const found = await this.#read(frame, 'markFocus', [...key].length === 1)
-      if (found === null) return this.noteTyped(frame)
+      const found: Awaited<ReturnType<PageTools['beforeKey']>> | null = await this.#read(frame, 'beforeKey', this.lastPress)
+      if (found === null) return null
+      if (found !== 'frame') return { frame, hasField: found === 'field', documentId: frame === main ? null : await this.#read(main, 'documentId') }
       frame = await innerFrame(frame, this.#step).catch((error: unknown) => {
         if (error instanceof ApiError) throw error
         return null
       })
     }
+    return null
+  }
+
+  /** Marks that field when the key wrote into it or when the page took its text. */
+  async afterKey(key: string, focused: Focused | null): Promise<void> {
+    // The user has allowed this key, so what it did to the field needs no other question.
+    if (!focused || this.#allowed || this.#hadPassed) return
+    const { frame, hasField, documentId } = focused
+    const hasChanged = await this.#read(frame, 'afterKey', key)
+    // A frame that went away at the key has the character with it.
+    if (hasField && frame.isDetached() && ([...key].length === 1 || key === 'Space')) this.#presses.writes(frame, documentId)
+    else if (hasChanged) await this.noteTyped(frame)
+  }
+
+  /** The number of the last press that the user allowed in this tab. */
+  get lastPress(): number | null {
+    return this.#countOptions(this.#page).press
   }
 
   /** Where the field with the focus is, when turning the wheel over it would change its value. */

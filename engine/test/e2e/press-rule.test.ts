@@ -77,6 +77,7 @@ const RULE: Array<[what: string, html: string, asks: boolean]> = [
   ['a plain part of the label of a text area', `<label>Comment ${AREA}<span id="x">Part</span></label>`, true],
   ['a label of a text input beside a field', `${AREA}<label id="x" for="t">Title</label><input id="t">`, true],
   ['a plain part of the label of a check box', `${AREA}<label><input type="checkbox"><span id="x">Part</span></label>`, false],
+  ['a plain part of the label of a check box with a field in it', `<label><input type="checkbox">Other ${AREA}<span id="x">Part</span></label>`, true],
   // Fields that do not count.
   ['a button beside an empty text area', `<textarea> </textarea><button id="x">Part</button>`, false],
   ['a button beside a hidden text area', `<textarea style="display:none">a</textarea><button id="x">Part</button>`, false],
@@ -198,6 +199,26 @@ test('only a request to the site of the page ends the count of a field that is g
       if (!isAsked) return
       const fields = acting.questions.at(-1)?.summary.fields as Array<{ value: string; gone?: true }>
       assert.deepEqual(fields.map(({ value, gone }) => [value, gone]), [['hello', true]])
+    })
+  }
+})
+
+test('a plain part of a tree item asks when a text that is gone may have been in it', async (t) => {
+  const acting = await startActing(t)
+  const item = (field: string, kept: string): string =>
+    given(`<div role="treeitem">Comment <div id="box">${field}</div><button id="show" aria-expanded="false">Preview</button><div id="x">Post</div></div>
+      <script>document.getElementById('show').onclick = () => { const kept = ${kept}; document.getElementById('box').textContent = kept }</script>`)
+  for (const [what, html, value] of [
+    ['a text area', item('<textarea></textarea>', `document.querySelector('textarea').value`), 'hello'],
+    ['a frame', item('<iframe srcdoc="<body contenteditable></body>"></iframe>', `document.querySelector('iframe').contentDocument.body.innerText`), undefined],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(html)
+      const ref = await waitFor('the text box', async () => (await acting.content()).elements.find(({ role }) => role === 'textbox')?.ref)
+      await acting.act([{ type: 'type', ref, text: 'hello' }, click('#show')])
+      assert.equal(await asks(acting, click('#x')), true)
+      const fields = acting.questions.at(-1)?.summary.fields as Array<{ value?: string; gone?: true }>
+      assert.deepEqual(fields.map(({ value, gone }) => [value, gone]), [[value, true]])
     })
   }
 })

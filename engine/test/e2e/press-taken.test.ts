@@ -31,11 +31,17 @@ test('a text that the page took still counts after the engine typed nothing into
   }
 })
 
-test('a field that holds a text again is shown with that text alone', async (t) => {
+test('a field that holds a text again is still shown as one whose text the page took', async (t) => {
   const acting = await startActing(t)
   await acting.open(page(`<input id="keys">${POST}`, `by('keys').oninput = () => { if (by('keys').value.startsWith('/')) by('keys').value = '' }`))
   const [question] = await run(acting, [type('#keys', '/'), type('#keys', 'hello'), click('#post')], [false], 403)
-  assert.deepEqual(question?.fields.map(brief), [{ value: 'hello', byAgent: true }])
+  assert.deepEqual(question?.fields.map(brief), [{ value: 'hello', byAgent: true, taken: true }])
+  await t.test('also when another text was typed before', async () => {
+    await acting.openNext(EACH_WORD)
+    const [question] = await run(acting, [type('#keys', 'some words '), type('#keys', 'ok'), click('#post'), click('#next')], [true])
+    assert.deepEqual(question?.fields.map(brief), [{ value: 'ok', byAgent: true, taken: true }])
+    assert.deepEqual(bodies(acting), ['some words ok'])
+  })
 })
 
 test('a text that is written key by key counts when the page takes each key', async (t) => {
@@ -103,4 +109,172 @@ test('a bar asks when a text that is gone may have been before it', async (t) =>
     by('post').onclick = () => post(kept)`))
   const [question] = await run(acting, [type('#keys', 'hello'), click('#show'), click('#post')], [false], 403)
   assert.deepEqual(question?.fields.map(brief), [{ value: 'draft' }, { value: 'hello', byAgent: true, gone: true }])
+})
+
+const TAKEN = { value: undefined, byAgent: true, taken: true }
+const wait = (ms: number): object => ({ type: 'wait', ms })
+/** Its script moves the text out at one key. */
+const atKey = (key: string): string =>
+  page(`<textarea id="keys"></textarea>${POST}`, `
+    let kept = ''
+    by('keys').onkeydown = (event) => { if (event.key === '${key}') { kept = by('keys').value; by('keys').value = '' } }
+    by('post').onclick = () => post(kept)`)
+
+test('a text counts when the page takes it at a key that is pressed', async (t) => {
+  const acting = await startActing(t)
+  for (const [key, name] of [['Space', ' '], ['Tab', 'Tab'], ['Escape', 'Escape'], ['ArrowUp', 'ArrowUp']] as const) {
+    await t.test(key, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(atKey(name))
+      const [question] = await run(acting, [type('#keys', 'hello'), press(key), click('#post')], [true])
+      assert.deepEqual(question?.fields.map(({ value, ...field }) => brief({ ...field, value: value?.trim() || undefined })), [TAKEN])
+      assert.deepEqual(bodies(acting).slice(posts), ['hello'])
+    })
+  }
+  await t.test('a space between two keys', async () => {
+    await acting.openNext(EACH_WORD)
+    const [question] = await run(acting, [click('#keys'), press('a'), press('b'), press('Space'), press('c'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ ...TAKEN, value: 'c' }])
+  })
+  await t.test('Tab over a text that is selected', async () => {
+    await acting.openNext(atKey('Tab'))
+    const [question] = await run(acting, [type('#keys', 'hello'), press('Control+A'), press('Tab'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN])
+  })
+  await t.test('a draft that the agent did not write', async () => {
+    await acting.openNext(page(`<textarea id="keys">draft</textarea>${POST}`, `by('keys').onblur = () => { by('keys').value = '' }`))
+    const [question] = await run(acting, [click('#keys'), press('Tab'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: undefined, taken: true }])
+  })
+})
+
+test('a text that the engine takes out of a field with a key is not missing', async (t) => {
+  const acting = await startActing(t)
+  const field = page(`<textarea id="keys"></textarea>${POST}`)
+  await t.test('all of it', async () => {
+    await acting.openNext(field)
+    await run(acting, [type('#keys', 'ok'), press('Backspace'), press('Backspace'), click('#post')])
+    await run(acting, [type('#keys', 'hello'), press('Control+A'), press('Delete'), click('#post')])
+  })
+  await t.test('a selected text that a character replaces', async () => {
+    const [question] = await run(acting, [type('#keys', 'hello'), press('Control+A'), press('k'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: 'k', byAgent: true }])
+  })
+  await t.test('a date and a number that are not complete', async () => {
+    await acting.openNext(page(`<input id="date" type="date"><input id="number" type="number">${POST}`))
+    const keys = [...'12252026'].map(press)
+    const [question] = await run(acting, [click('#number'), press('1'), press('0'), press('ArrowDown'), press('e'), press('1'), { type: 'click', selector: '#date' }, press('ArrowLeft'), press('ArrowLeft'), ...keys, click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: '2026-12-25', byAgent: true }, { value: '9e1', byAgent: true }])
+  })
+})
+
+test('a key counts for the field that had the focus before it', async (t) => {
+  const acting = await startActing(t)
+  await t.test('the page takes the focus away', async () => {
+    await acting.openNext(page(`<input id="key">${POST}`, `by('key').oninput = () => by('key').blur()`))
+    const [question] = await run(acting, [click('#key'), press('y'), click('#key'), press('e'), click('#key'), press('s'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: 'yes', byAgent: true }])
+  })
+  for (const event of ['input', 'keydown']) {
+    await t.test(`the page removes the field at ${event}`, async () => {
+      await acting.openNext(page(`<input id="key">${POST}`, `by('key').on${event} = () => by('key').remove()`))
+      const [question] = await run(acting, [click('#key'), press('y'), click('#post')], [false], 403)
+      assert.deepEqual(question?.fields.map(brief), [{ value: 'y', byAgent: true, gone: true }])
+    })
+  }
+  await t.test('the page puts another field in its place', async () => {
+    await acting.openNext(page(`<div id="box"><input id="key"></div>${POST}`, `by('key').oninput = () => { const { value } = by('key'); by('box').innerHTML = '<input id="other">'; by('other').value = value; by('other').focus() }`))
+    const [question] = await run(acting, [click('#key'), press('y'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [{ value: 'y', byAgent: true }])
+  })
+})
+
+test('a field that the page empties later counts', async (t) => {
+  const acting = await startActing(t)
+  const later = (ms: number): string => page(`<textarea id="keys"></textarea>${POST}`, `
+    let [kept, timer] = ['']
+    by('keys').oninput = () => { clearTimeout(timer); timer = setTimeout(() => { kept += by('keys').value; by('keys').value = '' }, ${ms}) }
+    by('post').onclick = () => post(kept)`)
+  for (const ms of [20, 100, 300]) {
+    await t.test(`after ${ms} ms`, async () => {
+      const posts = acting.site.posts.length
+      await acting.openNext(later(ms))
+      const [question] = await run(acting, [type('#keys', 'hello'), wait(ms + 100), click('#post')], [true])
+      assert.deepEqual(question?.fields.map(brief), [TAKEN])
+      assert.deepEqual(bodies(acting).slice(posts), ['hello'])
+    })
+  }
+  await t.test('before another text is typed', async () => {
+    for (const second of [[type('#keys', 'ok')], [click('#keys'), press('o'), press('k')]]) {
+      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `setTimeout(() => { by('keys').value = '' }, 1500)`))
+      const [question] = await run(acting, [type('#keys', 'some words'), wait(1_600), ...second, click('#post')], [false], 403)
+      assert.deepEqual(question?.fields.map(brief), [{ ...TAKEN, value: 'ok' }])
+    }
+  })
+  await t.test('at a click that does not ask', async () => {
+    await acting.openNext(page(`<div role="tablist"><button id="show" role="tab">Preview</button></div><textarea id="keys"></textarea><p id="shown"></p>${POST}`, `by('show').onclick = () => { by('shown').textContent = by('keys').value; by('keys').value = '' }`))
+    const [question] = await run(acting, [type('#keys', 'hello'), click('#show'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN])
+  })
+  await t.test('when it loses the focus', async () => {
+    await acting.openNext(page(`<input id="to"><span id="chip"></span><textarea id="body"></textarea>${POST}`, `by('to').onblur = () => { if (by('to').value) by('chip').textContent = by('to').value; by('to').value = '' }`))
+    const [question] = await run(acting, [type('#to', 'a@example.com'), type('#body', 'hi'), click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN, { value: 'hi', byAgent: true }])
+  })
+})
+
+test('a field that the page puts in the place of another one takes over only what it holds', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<div id="box"><textarea id="keys"></textarea></div>${POST}`, `
+    let kept = ''
+    by('keys').oninput = () => { if (by('keys').value.endsWith('more')) { kept = 'first '; by('box').innerHTML = '<textarea id="new">more</textarea>'; by('new').focus() } }
+    by('post').onclick = () => post(kept + by('new').value)`))
+  const [question] = await run(acting, [type('#keys', 'first '), { ...type('#keys', 'more'), clear: false }, click('#post')], [true])
+  assert.deepEqual(question?.fields.map(brief), [{ value: 'more', byAgent: true }, { value: 'first more', byAgent: true, gone: true }])
+  assert.deepEqual(bodies(acting), ['first more'])
+})
+
+test('a field that takes only a few characters has lost none', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<input id="keys" maxlength="5">${POST}`))
+  const [question] = await run(acting, [type('#keys', 'abcdefgh'), press('i'), click('#post')], [false], 403)
+  assert.deepEqual(question?.fields.map(brief), [{ value: 'abcde', byAgent: true }])
+})
+
+test('a typing that does not come to its end leaves its field counting', async (t) => {
+  await t.test('a call that is closed', async (t) => {
+    const acting = await startActing(t, { pace: 1 })
+    await acting.open(EACH_KEY)
+    const closing = new AbortController()
+    const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [type('#keys', 'hello there '.repeat(20))] }, signal: closing.signal })
+    setTimeout(() => closing.abort(), 2_000)
+    await assert.rejects(call)
+    const [question] = await run(acting, [click('#post')], [false], 403)
+    assert.deepEqual(question?.fields.map(brief), [TAKEN])
+  })
+  const acting = await startActing(t)
+  for (const [what, address] of [['an answer without a page', '/no-content'], ['a download', '/files/report.txt']] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `
+        let kept = ''
+        by('keys').oninput = () => { kept += by('keys').value; by('keys').value = ''; if (kept === 'hello') location.href = '${address}' }`))
+      const [question] = await run(acting, [type('#keys', 'hello'), click('#post')], [false], 403)
+      assert.deepEqual(question?.fields.map(brief), [TAKEN])
+    })
+  }
+})
+
+test('a chat box that is emptied or goes after an allowed Enter does not ask again', async (t) => {
+  const acting = await startActing(t)
+  for (const [what, script] of [
+    ['emptied at once', `post(by('keys').value); by('keys').value = ''`],
+    ['emptied a moment later', `post(by('keys').value); setTimeout(() => { by('keys').value = '' }, 200)`],
+    ['removed a moment later', `post(by('keys').value); setTimeout(() => by('keys').remove(), 200)`],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `by('keys').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); ${script} }`))
+      const [question] = await run(acting, [type('#keys', 'hello'), press('Enter'), wait(400), click('#next')], [true])
+      assert.deepEqual(question?.fields.map(brief), [{ value: 'hello', byAgent: true }])
+    })
+  }
 })

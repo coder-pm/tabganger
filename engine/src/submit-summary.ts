@@ -32,7 +32,7 @@ export interface SummaryField {
   byAgent?: true
   /** It is not on the page any more. `value` is what it held. */
   gone?: true
-  /** The page took the text while the engine typed it. With a `value` it took only a part and the value is what was left. */
+  /** The page took the text or a part of it. With a `value` the field holds that now. */
   taken?: true
   /** The address of its frame, when that is another one than the frame of the question. */
   frame?: string

@@ -171,7 +171,7 @@ test('a form may not take the text of a secret field', async (t) => {
       const tab = await acting.openNext(page(html(secret), `document.forms[0].onsubmit = () => { document.forms[0].elements.message.value = ${read} }; by('post').onclick = () => document.forms[0].requestSubmit()`))
       // The engine writes into it, so it is one of the fields that count.
       await (what === 'of a frame' ? tab.frameLocator('iframe').locator('input') : tab.locator('#secret')).focus()
-      const [question] = await run(acting, [press('End'), type('#text', 'hi'), click('#post')], [true], 409)
+      const [question] = await run(acting, [press('x'), type('#text', 'hi'), click('#post')], [true], 409)
       assert.deepEqual(question?.fields.map(brief), [{ value: '' }, { value: 'hi', byAgent: true }, { value: undefined, byAgent: true, masked: true }])
     })
   }
@@ -394,6 +394,8 @@ test('after the text is sent the next press does not ask', async (t) => {
     ['the field is gone', page(`<div id="box"><textarea id="text"></textarea>${POST}</div>${next}`, `by('post').onclick = () => { post(by('text').value); by('box').remove() }`)],
     ['the field goes a moment later', page(`<div id="box"><textarea id="text"></textarea>${POST}</div>${next}`, `by('post').onclick = async () => { await post(by('text').value); by('box').remove() }`)],
     ['the field is empty', page(`<textarea id="text"></textarea>${POST}${next}`, `by('post').onclick = () => { post(by('text').value); by('text').value = '' }`)],
+    ['the field is empty a moment later', page(`<textarea id="text"></textarea>${POST}${next}`, `by('post').onclick = async () => { await post(by('text').value); by('text').value = '' }`)],
+    ['a search is empty', page(`<div role="search"><input id="text">${POST}</div>${next}`, `by('post').onclick = () => { post(by('text').value); by('text').value = ''; by('next').onclick = () => {} }`)],
     ['the address is another one', page(`<input id="text">${POST}${next}`, `by('post').onclick = () => { post(by('text').value); history.pushState(null, '', '/sent-page') }`)],
   ]
   for (const [what, path] of cases) {
@@ -404,12 +406,21 @@ test('after the text is sent the next press does not ask', async (t) => {
     })
   }
   await t.test('a key sent it', async () => {
-    const tab = await acting.open(cases[3]?.[1] ?? '')
+    const tab = await acting.open(cases.at(-1)?.[1] ?? '')
     await run(acting, [type('#text', 'hello')])
     await tab.focus('#post')
     await run(acting, [press('Enter')], [true])
     await run(acting, [click('#next')])
   })
+})
+
+test('a form that was held and allowed ends the count of a field that it empties', async (t) => {
+  const acting = await startActing(t)
+  await acting.open(page(`<form method="post" action="/posted">${EDITOR}<button id="post" type="button" aria-haspopup="menu">Post</button></form><button id="next">Next</button>`, `
+    document.forms[0].onsubmit = (event) => { event.preventDefault(); post(by('text').innerText); by('text').textContent = '' }
+    by('post').onclick = () => document.forms[0].requestSubmit()`))
+  const [question] = await run(acting, [type('#text', 'hello'), click('#post'), click('#next')], [true])
+  assert.deepEqual([question?.post, bodies(acting)], [undefined, ['hello']])
 })
 
 test('a request alone does not end the count of a field that keeps its text', async (t) => {

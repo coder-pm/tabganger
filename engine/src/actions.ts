@@ -279,9 +279,12 @@ export class Runner<T> {
         await this.hand.ready(element, 'visible')
         return this.hand.bring(element)
       }
-      case 'press':
-        await this.hand.pressKey(parseKey(action.key) ?? '')
-        return this.#tools.submits.markFocus(parseKey(action.key) ?? '')
+      case 'press': {
+        const key = parseKey(action.key) ?? ''
+        const focused = await this.#tools.submits.beforeKey()
+        await this.hand.pressKey(key)
+        return this.#tools.submits.afterKey(key, focused)
+      }
       case 'wait':
         return this.#wait(action)
     }
@@ -323,13 +326,20 @@ export class Runner<T> {
     if (!frame) throw elementGone()
     const { submits } = this.#tools
     await submits.noteTyping(frame)
-    await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear))
+    await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear, submits.lastPress))
     if (!clear) await this.hand.pressKeyIn(element, textEndKey(process.platform, isNumber))
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
       await this.hand.pressKeyIn(element, 'Backspace')
     }
-    await this.hand.typeText(element, lines, pauses, kind === 'lines', (typed, press) => this.#breakLine(frame, typed, press))
+    const look = this.#watchTyped(frame)
+    await this.hand.typeText(element, lines, pauses, kind === 'lines', async (typed, press) => {
+      await look(typed)
+      await press()
+      await look(typed)
+    })
+    // The page can have taken the text a moment after the last line break.
+    if (lines.includes('\n')) await look(lines)
     // The last character may have led to another page.
     if (this.#tools.happenings.leaving) return
     const differs = await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))
@@ -338,23 +348,27 @@ export class Runner<T> {
   }
 
   /**
-   * Many pages send at Enter, some of them also with Shift. Fails when the text leaves the field at this
-   * break, so that the rest is not sent as another one. A field that did not hold the text before is that
-   * of an editor that takes each key or of a page that corrects words.
+   * Many pages send at Enter, some of them also with Shift and some of them empty the field a moment later.
+   * Returns what looks at the field and gets the text typed so far. It fails when a text that the field held at
+   * an earlier look has left it, so that the rest is not sent as another one. A field that never held the text
+   * is that of an editor that takes each key. One that lacks only the last words is that of a page that
+   * corrects them.
    */
-  async #breakLine(frame: Frame, typed: string, press: () => Promise<void>): Promise<void> {
-    // A page that is gone is noticed at the next key.
-    const holds = async (): Promise<boolean> =>
-      this.#tools.happenings.leaving || this.#step(() => callPage(frame, 'holdsTyped', typed).catch(() => true))
-    const didHold = await holds()
-    await press()
-    if (!didHold || (await holds())) return
-    await this.#step(() => callPage(frame, 'afterTyping', typed, true).catch(() => null))
-    await this.#tools.submits.noteTyped(frame)
-    throw new ApiError(
-      'page_changed',
-      'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
-    )
+  #watchTyped(frame: Frame): (typed: string) => Promise<void> {
+    let seen = ''
+    return async (typed) => {
+      // A page that is gone is noticed at the next key.
+      if (this.#tools.happenings.leaving) return
+      const found = await this.#step(() => callPage(frame, 'lookAtTyped', typed, seen).catch(() => 'other'))
+      if (found === 'held') seen = typed
+      if (found !== 'taken') return
+      await this.#step(() => callPage(frame, 'afterTyping', typed, true).catch(() => null))
+      await this.#tools.submits.noteTyped(frame)
+      throw new ApiError(
+        'page_changed',
+        'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
+      )
+    }
   }
 
   /**

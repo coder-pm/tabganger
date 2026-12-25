@@ -32,6 +32,9 @@ const CONTROL_ROLES = [
 /** Those that choose or write something and send nothing. */
 const HARMLESS_ROLES = CONTROL_ROLES.slice(3)
 
+/** The inputs whose value the wheel changes when they have the focus. */
+export const WHEEL_TYPES = ['number', 'range', 'date', 'datetime-local', 'month', 'time', 'week']
+
 /** The inputs that hold no text. */
 const NO_TEXT_INPUTS = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']
 
@@ -60,15 +63,33 @@ export const PAGE_PRESSES = String.raw`
     return children.indexOf(one[at]) < children.indexOf(other[at])
   }
 
-  // Fields with a text. A mark says that the engine wrote into the field. No text is kept.
+  // Fields with a text. A mark says that the engine wrote into the field or that the page took its text.
 
   /**
-   * By field: { taken, press, isEmptied }. The press is the last one whose question listed the field. Taken is
-   * null or { isPart, press }: the page took the text that the engine typed or a part of it. It has a press of
-   * its own, because the next text in the field does not bring back the one that was taken.
+   * By field: { byAgent, taken, press, mayBeEmpty, isEmptied, text }. The press is the last one whose question
+   * listed the field. Taken is null or { press }: the page took the text of the field or a part of it. It has a
+   * press of its own, because the next text in the field does not bring back the one that was taken. An empty
+   * field with mayBeEmpty does not count: the engine emptied it or the user has allowed a press that listed it.
+   * No text is kept, except for a field that went away before its last text was in it.
    */
   const marks = new Map()
-  const markField = (node, taken = marks.get(node)?.taken ?? null) => void marks.set(node, { taken, press: null, isEmptied: false })
+  const markField = (node, { byAgent = true, taken = marks.get(node)?.taken ?? null, press = null, text = null } = {}) => {
+    marks.set(node, { byAgent, taken, press, mayBeEmpty: false, isEmptied: false, text })
+    marks.get(node).mayBeEmpty = isEmptyField(node)
+  }
+  const newTaken = () => ({ press: null })
+  /** Brings the mark up to date with what the page has done since the last look. The press is the last one that the user allowed. */
+  const settleMark = (node, press) => {
+    const mark = marks.get(node)
+    if (!mark) return
+    if (press !== null && mark.press === press) mark.mayBeEmpty = true
+    if (press !== null && mark.taken?.press === press) mark.taken = null
+    if (!mark.mayBeEmpty && !mark.taken && isEmptyField(node)) mark.taken = newTaken()
+  }
+  /** The user has allowed what these fields held and the page has sent it. */
+  const endCount = (counted) => {
+    for (const { node } of counted) if (marks.has(node)) Object.assign(marks.get(node), { taken: null, mayBeEmpty: true })
+  }
   /** The field with the focus in this document. Null when that is something else. */
   const focusedField = () => {
     const node = focusedNode()
@@ -93,6 +114,8 @@ export const PAGE_PRESSES = String.raw`
     return plainText(texts.join('')).trim()
   }
   const heldIn = (field) => {
+    const text = marks.get(field)?.text ?? null
+    if (text !== null && !isHere(field)) return text
     if (isA(field, 'input', 'textarea')) return field.value
     return isHere(field) && isShown(field) ? readEditor(field).text : undrawnText(field)
   }
@@ -105,6 +128,8 @@ export const PAGE_PRESSES = String.raw`
       (part) => (!isDrawn || isShown(part)) && !placeholders.some((one) => contains(one, part)),
     )
   }
+  /** These count whoever wrote the text. An input only counts when the engine wrote into it. */
+  const isForLongTexts = (node) => isA(node, 'textarea') || (!isA(node, 'input') && isEditableRoot(node))
   const searchAround = (node) => chainOf(node).find((one) => isA(one, 'search') || roleOf(one) === 'search') ?? null
   const isSearch = (field) => (isA(field, 'input') && field.type === 'search') || roleOf(field) === 'searchbox' || searchAround(field) !== null
   /** A search is only sent from its field and by the buttons of its form or its part. */
@@ -123,17 +148,16 @@ export const PAGE_PRESSES = String.raw`
     const counted = []
     for (const node of nodes) {
       const mark = marks.get(node)
-      if (!mark && !(isA(node, 'textarea') || (!isA(node, 'input') && isEditableRoot(node)))) continue
-      if (!mark && !isShown(node)) continue
+      if (!mark && !(isForLongTexts(node) && isShown(node))) continue
+      settleMark(node, press)
       const isEmpty = isEmptyField(node)
       const isGone = !isHere(node)
-      if (mark?.taken && (isListed(mark.taken) || (!mark.taken.isPart && !isEmpty))) mark.taken = null
       const isTaken = Boolean(mark?.taken)
       if (mark && !isGone) mark.isEmptied = isEmpty && !isTaken
       // One that was empty on the page before it went away held nothing.
       if (isGone ? mark.isEmptied : isEmpty && !isTaken) continue
       if (isSearch(node) && !searchesWith(node, pressed)) continue
-      counted.push({ node, byAgent: Boolean(mark), isGone, isTaken })
+      counted.push({ node, byAgent: Boolean(mark?.byAgent), isGone, isTaken })
     }
     return [...counted.filter(({ isGone }) => !isGone), ...counted.filter(({ isGone }) => isGone)]
   }
@@ -145,17 +169,63 @@ export const PAGE_PRESSES = String.raw`
   }
   const describeCounted = ({ node, byAgent, isGone, isTaken }) => {
     const facts = isA(node, 'input', 'textarea')
-      ? describe(node)
+      ? describe(node, { ...dataOf(node), value: heldIn(node) })
       : describe(node, { name: attribute(node, 'name'), type: 'editable', value: heldIn(node), disabled: matches(node, ':disabled') })
     return { ...facts, ...(byAgent ? { byAgent } : {}), ...(isGone ? { gone: true } : {}), ...(isTaken ? { taken: true } : {}) }
   }
 
+  // Keys
+
+  /** What the field with the focus held before a key: { field, before, selected }. The text stays here, because it can be a secret. */
+  let keyed = null
+  /** The browser itself shows a number or a date that is not complete and gives no value for it. */
+  const isIncomplete = (field) => isA(field, 'input') && field.validity.badInput
+  /** With the text that the key should have left. Such a number or date changes as a whole at each key, so only an empty one was taken. */
+  const isTakenAtKey = (field, now, whole) =>
+    isA(field, 'input') && ${JSON.stringify(WHEEL_TYPES)}.includes(field.type) ? now === '' && whole !== '' && !isIncomplete(field) : isShorter(now, whole)
+  /**
+   * Compares the field that had the focus before the key with what it held then. Returns whether the key or the
+   * page has changed what counts.
+   */
+  const settleKey = (key) => {
+    const { field, before, selected } = keyed ?? { field: null, before: '', selected: '' }
+    keyed = null
+    const character = key === 'Space' ? ' ' : [...key].length === 1 ? key : ''
+    const removes = key === 'Backspace' || key === 'Delete'
+    const writes = character !== '' || removes || key === 'Enter' || key === 'ArrowUp' || key === 'ArrowDown'
+    const focus = character === '' ? null : focusedField()
+    // The page can have put the key into another field.
+    const other = focus !== field && focus && !isEmptyField(focus) ? focus : null
+    if (other) markField(other)
+    if (!field) return other !== null
+    // What the engine takes away itself is not missing. A selected text of a password field is only as long as the text.
+    const isReplaced = selected !== '' && (character !== '' || key === 'Enter')
+    const rest = !isReplaced ? before : before.includes(selected) ? before.replace(selected, '') : before.slice(selected.length)
+    const whole = removes ? '' : rest + character
+    const [now, isGone, mark] = [heldIn(field), !isHere(field), marks.get(field)]
+    const isLess = isTakenAtKey(field, now, whole)
+    // A field can refuse a character and keep the others. What an allowed press listed may go at any key that writes nothing.
+    const isTaken = isLess && !isGone && (now !== before || now.trim() === '') && (character !== '' || !mark?.mayBeEmpty)
+    const hasChanged = character !== '' || isTaken || (writes && now !== before) || (isGone && (!mark || isLess))
+    const hasText = !isEmptyField(field) || isTaken || (isGone && lettersOf(whole) !== '')
+    // Without a key that writes, a text counts where it did before.
+    const isCounted = mark || (writes ? hasText : isForLongTexts(field) && lettersOf(before) !== '')
+    if (!hasChanged || !isCounted) return other !== null
+    const taken = mark?.taken ?? (isTaken ? newTaken() : null)
+    const press = writes ? null : (mark?.press ?? null)
+    markField(field, { byAgent: writes || Boolean(mark?.byAgent), taken, press, text: isGone && isLess ? whole : null })
+    // The page has put the other one in its place, which has the text now.
+    if (isGone && !taken && other && holds(other, whole)) marks.delete(field)
+    return true
+  }
+
   // Presses
 
+  const isLabel = (node) => isA(node, 'label') && Boolean(node.control)
   /** The nearest control around the node. A label counts as the one that it is for. */
   const controlAround = (node) => {
     for (let one = node; one; one = above(one)) {
-      if (isA(one, 'label') && one.control) return one.control
+      if (isLabel(one)) return one.control
       if (isButton(one) || ${JSON.stringify(CONTROL_ROLES)}.includes(roleOf(one))) return one
       // Also a link in an editable element: a click only puts the cursor there.
       if (isTyped(one)) return isEditableHtml(one) ? outermostEditable(one) : one
@@ -187,8 +257,10 @@ export const PAGE_PRESSES = String.raw`
     // A label can have the text field in it and also what sends it.
     const isLabelOfText = control !== null && !isInControl && isWritten(control)
     const harmless = control !== null && !isLabelOfText && isHarmless(control)
-    // The same goes for the entry of a tree or a list around something that is no control.
-    const part = harmless && isInControl && control !== node && !isTyped(control) ? control : null
+    // The same goes for the label of a check box and for the entry of a tree or a list around something that is
+    // no control.
+    const around = isInControl ? control : (chainOf(node).find(isLabel) ?? null)
+    const part = harmless && around !== node && !(isInControl && isTyped(control)) ? around : null
     const bar = barAround(node)
     found = { form: null, button: null, submitter: null, field: null, sends: false, post: true, pressed: part || isLabelOfText ? node : (control ?? node), part, bar }
     const isAllowed = Boolean(allowed && same(found, allowed))
@@ -287,7 +359,12 @@ export const PAGE_PRESSES = String.raw`
     return /[\p{L}\p{N}]/u.test(words) ? words : ''
   }
   /** What two texts are compared by. One without letters and digits, such as an emoji, counts whole except for its spaces. */
-  const lettersOf = (text) => wordsOf(text) || text.normalize('NFC').replace(/[\s\u200b\u2060]+/g, '')
+  const signsOf = (text) => text.normalize('NFC').replace(/[\s\u200b\u2060]+/g, '')
+  const lettersOf = (text) => wordsOf(text) || signsOf(text)
+  /** The same of a text that is compared with the model. Its other signs count only when the model has no letters. */
+  const lettersLike = (text, model) => (wordsOf(model) === '' ? signsOf : wordsOf)(text)
+  const holds = (field, text) => lettersLike(heldIn(field), text).includes(lettersOf(text))
+  const isShorter = (text, whole) => lettersLike(text, whole).length < lettersOf(whole).length
   const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
   /** The character of a number or of a name that editors write. Another one gives nothing. */
   const entityOf = (name) => {
