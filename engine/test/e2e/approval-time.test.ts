@@ -70,6 +70,22 @@ test('nobody is asked when the questions before have used up the time', async (t
   assert.deepEqual([bodies(acting), acting.questions.length, closed(acting)], [['t=1'], 1, []])
 })
 
+test('the time in which the computer sleeps during a question counts for the questions after it', async (t) => {
+  let slept = 0
+  const acting = await startActing(t, {}, { now: () => Date.now() + slept })
+  await acting.open(TWO)
+  const began = Date.now()
+  const call = acting.act([click('#go')], { approvalTimeoutMs: 1_500_000 })
+  const one = await acting.question()
+  slept = 1_440_000
+  await acting.answer(one, true)
+  const two = await acting.question(1)
+  assertBetween(Date.parse(two.expiresAt) - began, 1_440_000, 1_502_000)
+  await acting.answer(two, true)
+  await call
+  assert.deepEqual(bodies(acting), ['t=1', 'u=2'])
+})
+
 test('an upload takes its time from the same budget as a press', async (t) => {
   const acting = await startActing(t)
   const path = join(tempDir(t), 'file.txt')

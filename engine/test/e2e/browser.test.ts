@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { PRIVATE_TEXT, startSite } from '../site/server.ts'
+import { given, PRIVATE_TEXT, SLOW_FILE, startSite } from '../site/server.ts'
 import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { EngineProcess } from '../helpers/engine-process.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
@@ -19,6 +20,15 @@ function filesWith(folder: string, text: string): string[] {
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name))
     .filter((file) => readFileSync(file).includes(text))
+}
+
+/** On macOS a browser always goes on without a window. Here it needs a switch that the engine never gives it. */
+async function keepWithoutWindow(t: TestContext): Promise<void> {
+  const { chromium } = await import('patchright')
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
+    launch(folder, { ...options, args: [...(options.args ?? []), '--keep-alive-for-test'] }),
+  )
 }
 
 test('two opens at once give one browser, and the state has its process id', async (t) => {
@@ -73,12 +83,7 @@ test('after the last tab is closed the profile opens again', async (t) => {
 
 test('a browser that goes on without a window is closed after its last tab', async (t) => {
   const engine = await startLiveEngine(t, tempDir(t))
-  // On macOS a browser always goes on. Here it needs a switch that the engine never gives it.
-  const { chromium } = await import('patchright')
-  const launch = chromium.launchPersistentContext.bind(chromium)
-  t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
-    launch(folder, { ...options, args: [...(options.args ?? []), '--keep-alive-for-test'] }),
-  )
+  await keepWithoutWindow(t)
   const profileId = await engine.create('work')
   await engine.ok({ type: 'profile.open', profileId })
   const { pid } = engine.profile(profileId) ?? {}
@@ -104,6 +109,95 @@ test('a browser that goes on without a window is closed after its last tab', asy
     assert.equal(engine.profile(profileId)?.status, 'running', `${ms} ms`)
     await firstTab(engine.context(profileId)).goto('about:blank')
   }
+})
+
+for (const keeps of [false, true]) {
+  const how = keeps ? 'in a browser that goes on without a window' : 'in a browser that ends with its last tab'
+  const slow = '/slow?ms=3000'
+
+  for (const [what, body] of [
+    ['a link with an opener', `<a id="open" href="${slow}" target="_blank" rel="opener">Open</a>`],
+    ['a link without an opener', `<a id="open" href="${slow}" target="_blank" rel="noopener">Open</a>`],
+    ['a page that closes itself', `<button id="open" onclick="window.open('${slow}'); window.close()">Open</button>`],
+  ] as const) {
+    test(`a tab that waits for its first answer keeps the browser: ${what}, ${how}`, async (t) => {
+      const site = await startSite()
+      onCleanup(t, () => site.close())
+      const engine = await startLiveEngine(t, tempDir(t))
+      if (keeps) await keepWithoutWindow(t)
+      const profileId = await engine.create('work')
+      await engine.ok({ type: 'profile.open', profileId })
+      const { pid } = engine.profile(profileId) ?? {}
+      assert.ok(pid)
+      const context = engine.context(profileId)
+      const page = firstTab(context)
+      // With one entry in its history a page may close itself.
+      await page.evaluate(`location.replace(${JSON.stringify(site.url + given(body))})`)
+      await page.waitForSelector('#open')
+      // The page can be gone before the click has its answer.
+      await page.click('#open').catch(() => {})
+      if (what === 'a page that closes itself') await waitFor('the page to close', () => page.isClosed())
+      else {
+        await sleep(400)
+        await page.close()
+      }
+      assert.equal(context.pages().length, 0)
+      await sleep(1_500)
+      assert.equal(isAlive(pid), true)
+      assert.equal(engine.profile(profileId)?.status, 'running')
+      const late = await waitFor('the slow page', () => context.pages()[0])
+      await waitFor('its title', async () => (await late.title()) === 'Slow')
+
+      await late.close()
+      await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+      assert.equal(isAlive(pid), false)
+    })
+  }
+
+  test(`a download that still runs when the last tab closes is saved, ${how}`, async (t) => {
+    const site = await startSite()
+    onCleanup(t, () => site.close())
+    const dataDir = tempDir(t)
+    const downloadsDir = join(dataDir, 'my-downloads')
+    const engine = await startLiveEngine(t, dataDir, { downloadsDir })
+    if (keeps) await keepWithoutWindow(t)
+    const profileId = await engine.create('work')
+    await engine.ok({ type: 'profile.open', profileId })
+    const { pid } = engine.profile(profileId) ?? {}
+    assert.ok(pid)
+    const page = firstTab(engine.context(profileId))
+    await page.goto(site.url + given('<a href="/files/slow.bin">Get</a>'))
+    await page.click('a')
+    await sleep(400)
+    await page.close()
+    const file = join(downloadsDir, 'slow.bin')
+    await waitFor('the file', () => existsSync(file) && readFileSync(file).length === SLOW_FILE.length, 8_000)
+    assert.deepEqual(readFileSync(file), SLOW_FILE)
+    await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+    assert.equal(isAlive(pid), false)
+  })
+}
+
+test('a private window of the user keeps the browser while its page loads', async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const engine = await startLiveEngine(t, tempDir(t))
+  await keepWithoutWindow(t)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  const { browserContextId } = await browser.send('Target.createBrowserContext')
+  const { targetId } = await browser.send('Target.createTarget', { url: `${site.url}/slow?ms=3000`, browserContextId })
+  await firstTab(context).close()
+  assert.equal(context.pages().length, 0)
+  await sleep(1_500)
+  assert.equal(engine.profile(profileId)?.status, 'running')
+  // It never got its first answer. The browser is closed all the same.
+  await browser.send('Target.closeTarget', { targetId })
+  assert.equal(context.pages().length, 0)
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
 })
 
 test('a browser that is killed from outside leaves the profile stopped', async (t) => {

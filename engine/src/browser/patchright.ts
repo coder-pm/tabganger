@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { basename, join, parse, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import type { BrowserContext, BrowserType, Dialog, Download, Page } from 'patchright'
+import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Page } from 'patchright'
 import { errorFields } from '../errors.ts'
 import { unlessAborted } from '../jobs.ts'
 import { log } from '../log.ts'
@@ -185,6 +185,10 @@ export class PatchrightSession implements BrowserSession {
   #closing: Promise<void> | null = null
   /** How many new tabs were asked for and have not come yet. */
   #opening = 0
+  /** How many downloads run or are being saved. */
+  #downloading = 0
+  /** Speaks with the browser itself. Null when it does not answer that way. */
+  #browser: CDPSession | null = null
 
   private constructor(
     context: BrowserContext,
@@ -323,12 +327,14 @@ export class PatchrightSession implements BrowserSession {
       return await this.context.newPage()
     } finally {
       this.#opening--
-      if (this.#hasNoTab) void this.#endWithoutTab()
+      void this.#endWithoutTab()
     }
   }
 
-  get #hasNoTab(): boolean {
-    return this.context.pages().length === 0 && this.#opening === 0 && !this.#closing && !this.#gone.signal.aborted
+  /** Whether the session knows of nothing that needs the browser. It does not know of a tab that still loads. */
+  get #isIdle(): boolean {
+    const hasWork = this.context.pages().length > 0 || this.#opening > 0 || this.#downloading > 0
+    return !hasWork && !this.#closing && !this.#gone.signal.aborted
   }
 
   #watchEnd(page: Page): void {
@@ -337,8 +343,24 @@ export class PatchrightSession implements BrowserSession {
 
   /** Closes a browser that goes on without a tab. Nobody could see it and its profile would count as open. */
   async #endWithoutTab(): Promise<void> {
-    if (!this.#hasNoTab || (await within(this.#ended, LAST_TAB_GRACE_MS))) return
-    if (this.#hasNoTab) await this.close()
+    if (!this.#isIdle || (await within(this.#ended, LAST_TAB_GRACE_MS))) return
+    if (this.#isIdle && !(await this.#hasTarget()) && this.#isIdle) await this.close()
+  }
+
+  /**
+   * Whether the browser itself has a tab, in any of its windows. The browser library reports a tab
+   * only when its first answer is there.
+   */
+  async #hasTarget(): Promise<boolean> {
+    try {
+      if (!this.#browser) throw new Error('no connection to the browser')
+      const { targetInfos } = await this.#browser.send('Target.getTargets')
+      return targetInfos.some(({ type }) => type === 'page')
+    } catch (error) {
+      if (!this.#closing && !this.#gone.signal.aborted) log.warn('the tabs of the browser were not read', errorFields(error))
+      // A browser that stays open can be closed by the user. A tab that is lost does not come back.
+      return true
+    }
   }
 
   /** Settles like the work, or rejects when the browser ends first. */
@@ -378,8 +400,11 @@ export class PatchrightSession implements BrowserSession {
       })
       protocol.on('Target.targetDestroyed', ({ targetId }) => {
         for (const known of [this.#agentTargets, this.#pages, this.#openers, this.#arriving]) known.delete(targetId)
+        // It can be a tab that never got its first answer.
+        void this.#endWithoutTab()
       })
       await protocol.send('Target.setDiscoverTargets', { discover: true })
+      this.#browser = protocol
     } catch (error) {
       log.warn('the browser does not report its new tabs', errorFields(error))
     }
@@ -442,18 +467,26 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async #take(download: Download): Promise<void> {
-    if (await this.#isAgents(download.page())) this.#cancel(download)
-    else this.#save(download)
+    // The browser can lose its last tab while a download runs.
+    this.#downloading++
+    try {
+      if (await this.#isAgents(download.page())) await this.#cancel(download)
+      else await this.#save(download)
+    } finally {
+      this.#downloading--
+      void this.#endWithoutTab()
+    }
   }
 
-  #cancel(download: Download): void {
-    void (async () => {
+  /** Never rejects. */
+  async #cancel(download: Download): Promise<void> {
+    try {
       await download.cancel()
       // A small file can be complete before it is cancelled. The browser removes the others itself.
       if ((await download.failure()) === null) await download.delete()
-    })().catch((error: unknown) => {
+    } catch (error) {
       if (!this.#closing) log.warn('a download was not removed', errorFields(error))
-    })
+    }
   }
 
   async #close(): Promise<void> {
@@ -470,15 +503,18 @@ export class PatchrightSession implements BrowserSession {
     await this.#ended
   }
 
-  #save(download: Download): void {
-    void (async () => {
+  /** Never rejects. */
+  async #save(download: Download): Promise<void> {
+    try {
       // Null means the download finished. Anything else was cancelled or failed in the browser,
       // where the user sees it.
       if ((await download.failure()) !== null) return
       const saving = saveDownload(download, this.#downloadsDir)
       this.#saving.add(saving)
       await saving.finally(() => this.#saving.delete(saving))
-    })().catch((error: unknown) => log.warn('a download was not saved', errorFields(error)))
+    } catch (error) {
+      log.warn('a download was not saved', errorFields(error))
+    }
   }
 }
 

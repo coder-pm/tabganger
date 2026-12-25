@@ -20,10 +20,16 @@ test('a long name is not repeated when its text is in the element', () => {
   )
 })
 
-test('an address that is full or can not be resolved stays as it is', () => {
+test('an address that is full or can not be resolved stays as it is', async () => {
   const nodes = (urls: string[]): SnapshotNode[] => urls.map((url) => ({ role: 'link', url }))
   const kept = ['https://example.com/a b', 'mailto:a@example.com', 'data:text/html,\u2026', 'http://[']
-  assert.deepEqual(withFullLinks(nodes(kept), 'https://example.com/'), nodes(kept))
-  assert.deepEqual(withFullLinks(nodes(['/a']), 'about:blank'), nodes(['/a']))
-  assert.deepEqual(withFullLinks(nodes(['', '#b', '../c']), 'https://example.com/x/y'), nodes(['https://example.com/x/y', 'https://example.com/x/y#b', 'https://example.com/c']))
+  assert.deepEqual(await withFullLinks(nodes(kept), 'https://example.com/'), nodes(kept))
+  assert.deepEqual(await withFullLinks(nodes(['/a']), 'about:blank'), nodes(['/a']))
+  assert.deepEqual(await withFullLinks(nodes(['', '#b', '../c']), 'https://example.com/x/y'), nodes(['https://example.com/x/y', 'https://example.com/x/y#b', 'https://example.com/c']))
+})
+
+test('an address that would get longer than 2,048 characters stays as it is', async () => {
+  const base = `https://example.com/${'x'.repeat(2_026)}/`
+  const nodes: SnapshotNode[] = [{ role: 'link', url: 'a' }, { role: 'link', url: 'ab' }, { role: 'link', url: '/ab' }]
+  assert.deepEqual(await withFullLinks(nodes, base), [{ role: 'link', url: `${base}a` }, { role: 'link', url: 'ab' }, { role: 'link', url: 'https://example.com/ab' }])
 })

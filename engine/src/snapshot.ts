@@ -1,4 +1,5 @@
 import type { DateText } from './dates.ts'
+import { Slices } from './slices.ts'
 
 /** What a control without a name can be known by. */
 export interface Hint {
@@ -102,6 +103,11 @@ const INTERACTIVE = new Set(INTERACTIVE_ROLES)
 const WITH_VALUE = new Set(['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider'])
 const MAX_NAME = 900
 const LEFT_OUT = 'A frame did not answer in time and was left out.'
+/** The longest address that a link gets. The base of a page has no limit. */
+const MAX_FULL_LINK = 2_048
+/** How many characters full addresses may add to a content. */
+const MAX_ADDED = 1_000_000
+const TOO_LONG = 'The full addresses of the links have more than 1,000,000 characters. The rest of the links have the address that the page has.'
 
 /** The interactive elements in the order of the page. */
 export function elementsOf(nodes: Array<SnapshotNode | string>): PageElement[] {
@@ -133,18 +139,33 @@ export function leaveOutFrames(nodes: SnapshotNode[], seen: Set<string>, closed 
 
 /**
  * The snapshot with full addresses of the links. The library writes them relative to the base of their document
- * where it can. An address that is full already or that can't be resolved stays as it is.
+ * where it can. An address that is full already, that can't be resolved or that would get too long stays as it
+ * is. So does every address once too much was added. A note says so then.
  */
-export function withFullLinks(nodes: SnapshotNode[], base: string): SnapshotNode[] {
-  const visit = (node: SnapshotNode, base: string): SnapshotNode => {
-    const { url, children, baseURI: inner = base } = node
-    return {
-      ...node,
-      ...(url === undefined || URL.canParse(url) ? {} : { url: URL.parse(url, base)?.href ?? url }),
-      ...(children ? { children: children.map((child) => (typeof child === 'string' ? child : visit(child, inner))) } : {}),
-    }
+export async function withFullLinks(nodes: SnapshotNode[], base: string, slices = new Slices()): Promise<SnapshotNode[]> {
+  let left = MAX_ADDED
+  const fullOf = (url: string, base: string): string => {
+    if (left < 0 || URL.canParse(url)) return url
+    const full = URL.parse(url, base)?.href
+    if (full === undefined || full.length > MAX_FULL_LINK) return url
+    // An address is in the snapshot and in the elements.
+    left -= 2 * (full.length - url.length)
+    return left < 0 ? url : full
   }
-  return nodes.map((node) => visit(node, base))
+  const visit = async (node: SnapshotNode, base: string): Promise<SnapshotNode> => {
+    if (slices.isOver) await slices.next()
+    const { url, children, baseURI: inner = base } = node
+    const shown = { ...node }
+    if (url !== undefined) shown.url = fullOf(url, base)
+    if (children) {
+      shown.children = []
+      for (const child of children) shown.children.push(typeof child === 'string' ? child : await visit(child, inner))
+    }
+    return shown
+  }
+  const shown: SnapshotNode[] = []
+  for (const node of nodes) shown.push(await visit(node, base))
+  return left < 0 ? [{ role: 'note', text: TOO_LONG }, ...shown] : shown
 }
 
 /**

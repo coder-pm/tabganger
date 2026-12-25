@@ -5,6 +5,7 @@ import { MAX_MOUSE_STEP } from '../../src/human.ts'
 import { eventsOf, startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 const value = (id: string): string => `document.getElementById('${id}').value`
 
@@ -58,6 +59,14 @@ test('typing replaces what a field has or adds to its end', async (t) => {
     const { message } = await acting.fails(400, 'bad_request', [{ type: 'type', selector: `#${id}`, text: '1' }])
     assert.match(message, id === 'fixed' ? /read only/ : /does not take text/, id)
   }
+})
+
+test('a text is added at the end of a field with one line whose text runs from right to left', async (t) => {
+  const acting = await startActing(t)
+  const word = '\u05e9\u05dc\u05d5\u05dd'
+  const page = await acting.open(given(`<input id="field" dir="rtl" value="${word}">`))
+  await acting.act([{ type: 'type', selector: '#field', text: ' \u05d0\u05d1', clear: false }])
+  assert.equal(await page.evaluate(value('field')), `${word} \u05d0\u05d1`)
 })
 
 test('elements in a frame and in a shadow root are reached by their refs', async (t) => {
@@ -220,7 +229,8 @@ test('a click on a link whose server does not answer is done after a short wait'
 test('the mouse goes a way to its target and its events are real', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/form')
-  const check = async (id: string): Promise<{ first: { x: number; y: number }; last: { x: number; y: number } }> => {
+  type Point = { x: number; y: number }
+  const check = async (id: string): Promise<{ first: Point; last: Point; moves: Point[] }> => {
     const before = (await eventsOf(page, 'mousemove')).length
     await acting.act([{ type: 'click', selector: `#${id}` }])
     const moves = (await eventsOf(page, 'mousemove')).slice(before)
@@ -232,19 +242,20 @@ test('the mouse goes a way to its target and its events are real', async (t) => 
     const end = moves.findLastIndex(({ x, y }) => Math.hypot(down.x - x, down.y - y) < 2)
     const last = moves[end]
     assert.ok(last, 'no move to the point of the click')
-    // The same at the start: such a move is further away from the next one than any step of the way.
+    // The same at the start and on the way: such a move is further away from the next one than any step of the
+    // way, so it is left out. A way that began somewhere else still shows, because its own steps are close.
     let first = last
     for (const move of moves.slice(0, end).reverse()) {
-      if (Math.hypot(first.x - move.x, first.y - move.y) > MAX_MOUSE_STEP + 1) break
-      first = move
+      if (Math.hypot(first.x - move.x, first.y - move.y) <= MAX_MOUSE_STEP + 1) first = move
     }
     const [across, along] = [(down.x - box.x) / box.width, (down.y - box.y) / box.height]
     assert.ok(across > 0.2 && across < 0.8 && along > 0.1 && along < 0.9, `${across} ${along}`)
-    return { first, last }
+    return { first, last, moves }
   }
   const { last } = await check('start')
-  const { first } = await check('link')
-  assert.ok(Math.hypot(first.x - last.x, first.y - last.y) <= MAX_MOUSE_STEP + 1, 'the next way starts where the last one ended')
+  const { first, moves } = await check('link')
+  const way = moves.map(({ x, y }) => `${Math.round(x)},${Math.round(y)}`).join(' ')
+  assert.ok(Math.hypot(first.x - last.x, first.y - last.y) <= MAX_MOUSE_STEP + 1, `the next way starts where the last one ended: ${JSON.stringify({ last, first })} ${way}`)
 
   // A capture takes the mouse out of the window, so the next way comes in over an edge.
   await acting.agent.capture(`/tabs/${acting.tabId}/capture`, { format: 'png' })

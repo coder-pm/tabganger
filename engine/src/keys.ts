@@ -41,9 +41,10 @@ export function parseKey(name: string): string | null {
   return COMBINATIONS.has(combination) ? combination : null
 }
 
-/** The keys that put the caret at the end of the text in a field with one line (`text`) or with several. */
-export function textEndKey(platform: NodeJS.Platform, kind: 'text' | 'lines' | 'editable'): string {
+/** The keys that put the caret at the end of the text in a field. */
+export function textEndKey(platform: NodeJS.Platform, isNumber: boolean): string {
   if (platform !== 'darwin') return 'Control+End'
-  // The arrow down would step the value of a number field down.
-  return kind === 'text' ? 'Meta+ArrowRight' : 'Meta+ArrowDown'
+  // The arrow down would step the value of a number field down. The arrow right goes to the right end of the
+  // line, which is the start of a text in Hebrew or Arabic letters. A number has none of them.
+  return isNumber ? 'Meta+ArrowRight' : 'Meta+ArrowDown'
 }

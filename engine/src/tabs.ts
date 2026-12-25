@@ -174,6 +174,8 @@ interface Options {
   changed: () => void
   /** For the activity log. */
   note: (entry: Omit<ActivityEntry, 'profile'>) => void
+  /** The time of day. */
+  now?: (() => number) | undefined
 }
 
 /** The tabs of agents. Tabs the user opened are not in here. */
@@ -185,6 +187,7 @@ export class Tabs {
   readonly #asksBeforeSubmit: Options['asksBeforeSubmit']
   readonly #askUser: Options['askUser']
   readonly #note: Options['note']
+  readonly #now: () => number
   readonly #handoffs: Handoffs<Tab>
   readonly #captures: Line
   readonly #copies: UploadCopies
@@ -194,7 +197,7 @@ export class Tabs {
   /** Profile ids, one entry for each tab that is on its way. */
   #opening: string[] = []
 
-  constructor({ limits, dataDir, tmpDir, uploadsDir, openPage, asksBeforeSubmit, askUser, changed, note }: Options) {
+  constructor({ limits, dataDir, tmpDir, uploadsDir, openPage, asksBeforeSubmit, askUser, changed, note, now = Date.now }: Options) {
     this.#limits = limits
     this.#dataDir = dataDir
     this.#tmpDir = tmpDir
@@ -202,6 +205,7 @@ export class Tabs {
     this.#asksBeforeSubmit = asksBeforeSubmit
     this.#askUser = askUser
     this.#note = note
+    this.#now = now
     this.#handoffs = new Handoffs({
       limits,
       changed,
@@ -435,6 +439,7 @@ export class Tabs {
             job,
             patience,
             shown: (challenge) => submits.handOver(challenge !== null && takesWholePage(challenge), settle),
+            handed: () => submits.handed(),
           }
           record.mayHaveSent = () => submits.mayHaveSent
           const settle = (): Promise<void> => happenings.settle(step, this.#limits)
@@ -521,7 +526,7 @@ export class Tabs {
   async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal, time: { leftMs: number } | null): Promise<void> {
     if (time && time.leftMs <= 0) throw notAnswered()
     const { id: tabId, profileId } = tab
-    const asked = performance.now()
+    const [asked, askedAt] = [performance.now(), this.#now()]
     const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal, time?.leftMs)
     const tabs = this.#of(profileId).filter((one) => one === tab || one.page === about)
     const asking = answer.catch(() => {})
@@ -529,7 +534,9 @@ export class Tabs {
     try {
       await step(() => answer)
     } finally {
-      if (time) time.leftMs = Math.max(0, time.leftMs - (performance.now() - asked))
+      // The end of a question goes by the time of day, which goes on while the computer sleeps. The other
+      // clock can stand still then, but nobody can set it back.
+      if (time) time.leftMs = Math.max(0, time.leftMs - Math.max(performance.now() - asked, this.#now() - askedAt))
       for (const one of tabs) if (one.asking === asking) one.asking = null
     }
   }

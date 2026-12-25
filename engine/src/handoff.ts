@@ -30,6 +30,8 @@ export interface Visitor {
    * after that.
    */
   shown?: (challenge: ChallengeKind | null) => Promise<boolean>
+  /** Called when the page is with the user, after `shown`. */
+  handed?: () => Promise<void>
 }
 
 /**
@@ -125,7 +127,7 @@ export class Handoffs<T extends ChallengedTab> {
 
   async #wait(tab: T, first: ChallengeKind, visitor: Visitor): Promise<void> {
     const { limits, note } = this.#options
-    const { patience, shown } = visitor
+    const { patience, shown, handed } = visitor
     let challenge = first
     let mark = this.#marks.get(tab.id)
     if (mark) this.#hold(mark)
@@ -135,13 +137,16 @@ export class Handoffs<T extends ChallengedTab> {
     }
     try {
       await shown?.(first)
+      if (mark) await handed?.()
       // Many of them pass without the user.
       if ((await this.#waitUntilGone(tab.page, visitor, limits.challengeGraceMs, seen)).isGone) {
         if (mark) this.#clear(mark)
         else note(tab, 'challenge.cleared', challenge)
         return
       }
+      const isNew = mark === undefined
       mark = this.#mark(tab, challenge)
+      if (isNew) await handed?.()
       const { isGone, tookMs } = await this.#waitUntilGone(tab.page, visitor, patience.leftMs, seen)
       patience.leftMs = Math.max(0, patience.leftMs - tookMs)
       if (isGone) return this.#clear(mark)

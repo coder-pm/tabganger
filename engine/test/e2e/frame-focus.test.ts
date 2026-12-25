@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, ElementHandle, Frame, Page } from 'patchright'
 import { isOfService, isServiceFrame } from '../../src/challenge.ts'
 import type { Limits } from '../../src/limits.ts'
+import { TOOLS_KEY } from '../../src/page-tools.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
@@ -225,6 +226,28 @@ test('a frame inside of the frame of a service belongs to it', async (t) => {
   await acting.answer(question, true)
   await posting
   assert.deepEqual(emulated(sessions), [])
+})
+
+test('nothing of the engine is put into a frame inside of the frame of a service', async (t) => {
+  const { acting } = await startServices(t, `<form><input></form>${framed('inner', INNER)}`)
+  const page = await acting.open(given(`<input id="text"><button id="go" type="button">Go</button><iframe id="other" srcdoc="<p>Other</p>"></iframe>${framed('check', SERVICES.hCaptcha)}`))
+  const [service, inner] = [await at(page, SERVICES.hCaptcha), await at(page, INNER)]
+  const hasTools = (frame: Frame): Promise<boolean> => frame.evaluate<boolean>(`Symbol.for(${JSON.stringify(TOOLS_KEY)}) in globalThis`)
+  for (const [what, work] of [
+    ['a click', () => acting.act([{ type: 'click', selector: '#go' }])],
+    ['a press', () => acting.act([{ type: 'press', key: 'Enter' }])],
+    ['a read', () => acting.content()],
+    ['a question', async () => {
+      const posting = acting.act([type('#text', 'Hello'), { type: 'click', selector: '#go' }])
+      await acting.answer(await acting.question(), true)
+      await posting
+    }],
+  ] as const) {
+    await work()
+    assert.deepEqual([await hasTools(inner), await hasTools(service)], [false, false], what)
+  }
+  // In the other frames it is.
+  assert.deepEqual(await Promise.all([page.mainFrame(), await at(page, 'about:srcdoc')].map(hasTools)), [true, true])
 })
 
 test('the look for a challenge gives a frame of a service no focus emulation', async (t) => {

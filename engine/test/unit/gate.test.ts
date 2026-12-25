@@ -319,3 +319,30 @@ test('a refused request whose body never ends or is very large gets its answer a
     assert.ok(fast.ms < 900, `${fast.ms} ms`)
   }
 })
+
+test('a request behind one that closes the connection is not carried out', async (t) => {
+  const { agent, host, engine } = await start(t)
+  const post = (body: string): string =>
+    `POST /v1/profiles HTTP/1.1\r\n${host}\r\n${AUTHORIZATION}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+  const socket = connect({ port: agent.port, host: '127.0.0.1' })
+  let text = ''
+  socket.setEncoding('utf8').on('data', (chunk: string) => (text += chunk))
+  socket.on('error', () => {})
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  socket.write(post('x'.repeat(2 * 1024 * 1024)) + post('{"name":"made"}'))
+  await closed
+  assert.deepEqual(text.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 413'])
+  await sleep(100)
+  assert.deepEqual(engine.state.profiles, [])
+})
+
+test('a refused request whose body is on its way gets its answer when the engine stops', async (t) => {
+  const { agent, host, engine } = await start(t)
+  const head = `POST /v1/profiles HTTP/1.1\r\n${host}\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\n`
+  const answer = sendRaw(agent.port, `${head}{"`)
+  await sleep(100)
+  const started = performance.now()
+  assert.equal(await engine.engine.stop(), true)
+  assert.ok(performance.now() - started < 1_000, 'the stop waits for no body')
+  assertError(await answer, 401, 'unauthorized')
+})

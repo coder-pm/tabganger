@@ -314,7 +314,7 @@ export class Runner<T> {
     }
     const lines = text.replace(/\r\n?/g, '\n')
     if (kind === 'text' && lines.includes('\n')) throw hasLineBreak()
-    await this.checkNumber(element, lines, clear)
+    const isNumber = await this.checkNumber(element, lines, clear)
     const pauses = this.hand.planText(lines)
     await this.hand.ready(element, 'editable')
     await this.hand.click(element)
@@ -324,7 +324,7 @@ export class Runner<T> {
     const { submits } = this.#tools
     await submits.noteTyping(frame)
     await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear))
-    if (!clear) await this.hand.pressKeyIn(element, textEndKey(process.platform, kind))
+    if (!clear) await this.hand.pressKeyIn(element, textEndKey(process.platform, isNumber))
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
       await this.hand.pressKeyIn(element, 'Backspace')
@@ -357,19 +357,23 @@ export class Runner<T> {
     )
   }
 
-  /** Fails when an input for a number can't hold the text. It would show it and send nothing. */
-  async checkNumber(element: ElementHandle, text: string, clear: boolean): Promise<void> {
-    const fits = await this.hand.with(element, () =>
+  /**
+   * Returns whether the element is an input for a number. Fails when that can't hold the text. It would show
+   * it and send nothing.
+   */
+  async checkNumber(element: ElementHandle, text: string, clear: boolean): Promise<boolean> {
+    const { isNumber, fits } = await this.hand.with(element, () =>
       element.evaluate(
         (node: PageNode, [text, clear, number]) => {
-          if (Reflect.get(Element.prototype, 'localName', node) !== 'input' || node.type !== 'number') return true
+          if (Reflect.get(Element.prototype, 'localName', node) !== 'input' || node.type !== 'number') return { isNumber: false, fits: true }
           const whole = (clear ? '' : (node.value ?? '')) + text
-          return whole === '' || new RegExp(number).test(whole)
+          return { isNumber: true, fits: whole === '' || new RegExp(number).test(whole) }
         },
         [text, clear, NUMBER] as const,
       ),
     )
     if (!fits) throw new ApiError('bad_request', 'The field takes only a number, for example -12.5. Nothing was typed.')
+    return isNumber
   }
 
   #hasText(element: ElementHandle): Promise<boolean> {

@@ -124,6 +124,7 @@ export class Engine implements ApiHost {
       },
       changed: () => this.sendState(),
       note: (entry) => this.#note(entry),
+      now: options.config.now,
     })
     this.#approvals = new Approvals({
       mode: options.config.approve,

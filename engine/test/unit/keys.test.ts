@@ -71,7 +71,7 @@ test('capital letters and the upper signs of a key need Shift', () => {
 })
 
 test('the key for the end of a text goes by the system and the kind of the field', () => {
-  // On macOS the arrow down steps a number down, and the arrow right stays in its line.
-  assert.deepEqual((['text', 'lines', 'editable'] as const).map((kind) => textEndKey('darwin', kind)), ['Meta+ArrowRight', 'Meta+ArrowDown', 'Meta+ArrowDown'])
-  assert.deepEqual((['text', 'lines', 'editable'] as const).map((kind) => textEndKey('linux', kind)), ['Control+End', 'Control+End', 'Control+End'])
+  // On macOS the arrow down steps a number down and the arrow right goes to the start of a text from right to left.
+  assert.deepEqual([true, false].map((isNumber) => textEndKey('darwin', isNumber)), ['Meta+ArrowRight', 'Meta+ArrowDown'])
+  assert.deepEqual([true, false].map((isNumber) => textEndKey('linux', isNumber)), ['Control+End', 'Control+End'])
 })

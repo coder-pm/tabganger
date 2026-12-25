@@ -28,6 +28,9 @@ type Handler = (request: Request, response: ServerResponse) => void
 /** On the page /private and in its script. */
 export const PRIVATE_TEXT = 'private-page-text'
 
+/** What /files/slow.bin sends. */
+export const SLOW_FILE = Buffer.alloc(4_000, 'slow file ')
+
 /** The height of a section of /long in CSS pixels. */
 export const SECTION = 700
 
@@ -343,6 +346,14 @@ const ROUTES: Record<string, Handler> = {
     response.setHeader('Content-Type', 'text/plain')
     response.setHeader('Content-Disposition', 'attachment; filename="report.txt"')
     response.end('report\n')
+  },
+  // A file that takes about 3 seconds.
+  'GET /files/slow.bin': (_request, response) => {
+    response.setHeader('Content-Type', 'application/octet-stream')
+    response.setHeader('Content-Length', SLOW_FILE.length)
+    response.setHeader('Content-Disposition', 'attachment; filename="slow.bin"')
+    const part = SLOW_FILE.length / 4
+    for (let n = 0; n < 4; n++) setTimeout(() => response.write(SLOW_FILE.subarray(n * part, (n + 1) * part)), n * 1_000)
   },
 }
 

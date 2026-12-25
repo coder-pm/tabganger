@@ -202,6 +202,15 @@ export interface PageTools {
   arm(call: number, until: number, forms?: unknown[]): number
   /** Ends what this question allowed. Returns whether it was stopped, because the page had changed it. */
   settle(id: number): boolean
+  /**
+   * The same for a form that was held, when the guard comes out for a while. If the form has not gone out, the
+   * page watches from now on whether it does.
+   */
+  park(id: number): void
+  /** Resolves to true when that form goes out and to false when the watch is over before. */
+  parkedPassed(): Promise<boolean>
+  /** Ends that watch. With `holds` a form that has not gone out is held again. */
+  unpark(holds: boolean): 'sent' | 'held' | 'gone'
   /** Whether a submit is held that nobody has taken. */
   holds(): boolean
   /** Takes the next submit that was held. `lost`: its form is not in the page any more. */
@@ -819,6 +828,8 @@ ${PAGE_PRESSES}
   let allowed = null
   let expecting = null
   let held = []
+  /** The held form that the page can send while the guard is out: { one, went, promise, resolve }. */
+  let parked = null
   const roots = new Set()
   const seen = new WeakSet()
   /** Takes the listeners on the way of the last submit away. */
@@ -931,7 +942,26 @@ ${PAGE_PRESSES}
         if (root) trees.add(root)
       }
     }
+    // Behind the guard, so that it does not see what the guard stops.
+    if (parked) watchParked()
     return known
+  }
+  const onParked = (event) => {
+    if (event.composedPath()[0] !== parked.one.form) return
+    parked.went = true
+    parked.resolve(true)
+  }
+  const watchParked = () => {
+    for (const target of [window, rootOf(parked.one.form)]) {
+      ignore(target, 'submit', onParked)
+      listen(target, 'submit', onParked)
+    }
+  }
+  const unwatchParked = () => {
+    if (!parked) return
+    for (const target of [window, rootOf(parked.one.form)]) ignore(target, 'submit', onParked)
+    parked.resolve(false)
+    parked = null
   }
   /** The watch over the form of a call stays when the guard comes back later. */
   const takeOut = (comesBack) => {
@@ -942,7 +972,9 @@ ${PAGE_PRESSES}
     held = []
     found = null
     closeQuestion()
-    if (comesBack !== true) unexpect()
+    if (comesBack === true) return
+    unexpect()
+    unwatchParked()
   }
   const unexpect = () => {
     if (!expecting) return
@@ -1258,6 +1290,26 @@ ${PAGE_PRESSES}
       if (!question) return false
       closeQuestion()
       return question.changed
+    },
+    park(id) {
+      const question = questionOf(id)
+      if (!question) return
+      const { one, went, changed } = question
+      closeQuestion()
+      unwatchParked()
+      if (went && !changed) return
+      parked = { one, went: false, ...Promise.withResolvers() }
+      watchParked()
+    },
+    parkedPassed: () => parked?.promise ?? false,
+    unpark(holds) {
+      if (!parked) return 'gone'
+      const { one, went } = parked
+      unwatchParked()
+      if (went) return 'sent'
+      if (!holds || !isHere(one.form)) return 'gone'
+      if (!held.some((other) => same(one, other))) held.unshift(one)
+      return 'held'
     },
     holds: () => held.length > 0,
     letGo() {

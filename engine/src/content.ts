@@ -15,6 +15,8 @@ import { Slices } from './slices.ts'
 import { addDetails, elementsOf, leaveOutFrames, snapshotText, withFullLinks } from './snapshot.ts'
 
 const TRIES = 3
+/** The base address of the page. Read through the prototype, so that no element with such a name can take its place. */
+const BASE = `Reflect.get(Node.prototype, 'baseURI', document)`
 
 export interface PageContent {
   url: string
@@ -46,19 +48,16 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     const before = await step(() => fieldsOf(page, waits))
     // Before the snapshot: if another page comes in between, the refs belong to none.
     const documentId = await step(() => documentOf(page))
-    // The browser library asks every frame by itself for the snapshot.
-    await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame, isOfService)))))
-    const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
+    const { nodes, base } = await snapshotOf(page, step, waits, links === 'full')
     // Longer than what is shown, so that a secret at the end is there as a whole.
     const spare = secretTexts([...before.values()].flat()).reduce((most, { length }) => Math.max(most, length), 0)
     const read = textLength + spare
     // Read through the prototype, so that no element with such a name can take the place of one.
     const facts = `(() => {
       const [title, body] = ['title', 'body'].map((name) => Reflect.get(Document.prototype, name, document))
-      const base = Reflect.get(Node.prototype, 'baseURI', document)
-      return { title, base, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
+      return { title, text: (body?.innerText ?? '').slice(0, ${read + 1}) }
     })()`
-    const { title, base, text } = await step(() => askPage<{ title: string; base: string; text: string }>(page, facts))
+    const { title, text } = await step(() => askPage<{ title: string; text: string }>(page, facts))
     // The value of an element and the secrets that are taken out of it are from the same moment.
     const { fields: after, details } = await step(() => readFrames(page, waits, refsIn(nodes)))
 
@@ -74,7 +73,7 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
     const slices = new Slices(step)
     const detailedNodes = addDetails(leaveOutFrames(nodes, new Set(refs.values()), new Set(closed.values())), detailed)
     // Before the secrets are taken out, because the base can have one in it.
-    const shown = await hideSecrets(links === 'full' ? withFullLinks(detailedNodes, base) : detailedNodes, last, first, slices)
+    const shown = await hideSecrets(base === null ? detailedNodes : await withFullLinks(detailedNodes, base, slices), last, first, slices)
     const clean = await new Hiding(secretTexts([...first, ...last]), slices).hideInDrawn(text)
     const isCut = text.length > read
     const whole = isCut ? clean.slice(0, Math.max(0, clean.length - spare)) : clean
@@ -87,6 +86,32 @@ export async function readContent(page: Page, step: Step, { textLength }: Limits
       elements: elementsOf(shown),
     }
     return { content, given: { refs: refsIn(shown), documentId } }
+  } finally {
+    page.off('framenavigated', note)
+  }
+}
+
+/**
+ * The snapshot. With `hasBase` also the base address that its links are relative to, or null when the page
+ * changes that all the time.
+ */
+async function snapshotOf(page: Page, step: Step, waits: FrameWaits, hasBase: boolean): Promise<{ nodes: SnapshotNode[]; base: string | null }> {
+  // An address that was there only for a moment is the same before and after it.
+  let moves = 0
+  const note = (frame: Frame): void => {
+    if (frame === page.mainFrame()) moves++
+  }
+  const baseOf = (): Promise<string> => step(() => askPage<string>(page, BASE))
+  page.on('framenavigated', note)
+  try {
+    for (let n = 1; ; n++) {
+      const [base, before] = [hasBase ? await baseOf() : null, moves]
+      // The browser library asks every frame by itself for the snapshot.
+      await step(() => Promise.all(page.frames().map((frame) => waits.answers(frame, settled(frame, isOfService)))))
+      const nodes = (await step(() => page.ariaSnapshotJSON({ mode: 'ai', timeout: 0 }))) as SnapshotNode[]
+      if (base === null || (base === (await baseOf()) && moves === before)) return { nodes, base }
+      if (n === TRIES) return { nodes, base: null }
+    }
   } finally {
     page.off('framenavigated', note)
   }
@@ -158,12 +183,12 @@ async function readFrames(page: Page, waits: FrameWaits, refs: Set<string>): Pro
 
 /**
  * The answers of the frames. One that goes away or takes too long has none. The main frame is waited for
- * and asked again when it changes at that moment.
+ * and asked again when it changes at that moment. A frame of a challenge service is not asked.
  */
 async function askFrames<T>(page: Page, waits: FrameWaits, ask: (frame: Frame) => Promise<T>): Promise<Map<Frame, T>> {
   const answers = new Map<Frame, T>()
   await Promise.all(
-    page.frames().map(async (frame) => {
+    page.frames().filter((frame) => !isOfService(frame)).map(async (frame) => {
       const isMain = frame === page.mainFrame()
       let isLate = false
       for (let n = 0; n < TRIES && !isLate && !answers.has(frame); n++) {

@@ -44,6 +44,8 @@ export class ApiServer {
   #moving: Promise<void> = Promise.resolve()
   /** Set when the engine stops. */
   #closed: EndedError | null = null
+  /** Fires then too. */
+  readonly #stopping = new AbortController()
 
   constructor(options: { host: ApiHost; token: () => string; port: number; limits: Limits }) {
     this.#host = options.host
@@ -70,6 +72,7 @@ export class ApiServer {
   /** Answers every open call and every new one with the reason. */
   refuseAll(reason: EndedError): void {
     this.#closed = reason
+    this.#stopping.abort()
     this.endCalls(reason)
   }
 
@@ -126,9 +129,16 @@ export class ApiServer {
 
     // Node would tell the client to send its body before the gate has seen the request.
     const waiting = new WeakSet<ServerResponse>()
+    // Their connection closes after the answer that is on its way, so nothing that comes next on them gets one.
+    const closing = new WeakSet<Duplex>()
+    const noteClose = (request: FastifyRequest, reply: FastifyReply): void => {
+      if (reply.getHeader('connection') === 'close') closing.add(request.raw.socket)
+    }
     const refuse = async (request: FastifyRequest, reply: FastifyReply, error: ApiError): Promise<FastifyReply> => {
+      // The next request can be there before this one has its answer.
+      noteClose(request, reply)
       // A client that still waits for its sign to go on sends nothing.
-      const isRead = waiting.has(reply.raw) || (await dropBody(request.raw, this.#limits))
+      const isRead = waiting.has(reply.raw) || (await dropBody(request.raw, this.#limits, this.#stopping.signal))
       // What is left of the body would be taken for the next request.
       if (!isRead) reply.header('connection', 'close')
       return sendError(reply, error)
@@ -167,7 +177,7 @@ export class ApiServer {
     server.decorateRequest('caller')
     server.addHook('onRequest', (request, reply, done) => {
       prepare(request, reply)
-      const refusal = gate(request) ?? this.#closed
+      const refusal = closing.has(request.raw.socket) ? connectionCloses() : (gate(request) ?? this.#closed)
       if (refusal) return done(refusal)
       request.caller = this.#openCall(reply.raw)
       if (waiting.delete(reply.raw)) reply.raw.writeContinue()
@@ -178,8 +188,9 @@ export class ApiServer {
       if (request.caller.aborted) done(request.caller.reason as EndedError)
       else done()
     })
-    server.addHook('onSend', (_request, reply, _payload, done) => {
+    server.addHook('onSend', (request, reply, _payload, done) => {
       if (!server.server.listening) reply.header('connection', 'close')
+      noteClose(request, reply)
       done()
     })
     server.setErrorHandler((error: FastifyError, request, reply) => refuse(request, reply, frameworkError(error)))
@@ -237,17 +248,20 @@ function sendError(reply: FastifyReply, error: ApiError): FastifyReply {
 
 /**
  * Reads the rest of the body and throws it away. A client that is still writing when the connection
- * closes can lose the answer. Resolves to false when the body goes on after the limits. Never rejects.
+ * closes can lose the answer. Resolves to false when the body goes on after the limits or when the
+ * engine stops. Never rejects.
  */
-function dropBody(request: IncomingMessage, { refusedBodyMs, refusedBodyBytes }: Limits): Promise<boolean> {
+function dropBody(request: IncomingMessage, { refusedBodyMs, refusedBodyBytes }: Limits, stopping: AbortSignal): Promise<boolean> {
   const { headers } = request
   const hasBody = Number(headers['content-length'] ?? 0) > 0 || headers['transfer-encoding'] !== undefined
   if (!hasBody || request.complete || request.destroyed) return Promise.resolve(true)
+  if (stopping.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
     let size = 0
     const end = (isRead: boolean): void => {
       clearTimeout(timer)
       request.off('data', count).off('end', ended).off('close', ended)
+      stopping.removeEventListener('abort', stop)
       request.pause()
       resolve(isRead)
     }
@@ -256,9 +270,16 @@ function dropBody(request: IncomingMessage, { refusedBodyMs, refusedBodyBytes }:
       if (size > refusedBodyBytes) end(false)
     }
     const ended = (): void => end(true)
-    const timer = setTimeout(() => end(false), refusedBodyMs)
+    const stop = (): void => end(false)
+    const timer = setTimeout(stop, refusedBodyMs)
+    stopping.addEventListener('abort', stop, { once: true })
     request.on('data', count).on('end', ended).on('close', ended)
   })
+}
+
+/** For a request that is not carried out. The connection closes before this could go out. */
+function connectionCloses(): ApiError {
+  return new ApiError('bad_request', 'The connection closes after the answer before this one. Send the request again on a new connection.')
 }
 
 /** Puts the framework's own errors into the words of the API. Its messages can quote the request. */

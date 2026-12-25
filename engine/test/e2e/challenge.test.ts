@@ -458,7 +458,9 @@ for (const [what, action] of [
 ] as const) {
   test(`a challenge that comes while the user is asked holds up ${what}`, async (t) => {
     const acting = await start(t)
-    await acting.open(given(`${counting('mousedown', 'keydown')}<form method="post" action="/posted"><input name="a" value="v" autofocus><button id="send">Send</button></form>`))
+    await acting.open(given(`${counting('mousedown', 'keydown')}<form method="post" action="/posted"><input name="a" value="v"><button id="send">Send</button></form>`))
+    // Not with `autofocus`: a browser can take a moment for it and a key that comes before goes nowhere.
+    await acting.page.focus('[name="a"]')
     const asked = acting.fails(409, 'challenge_required', [wait(1), action], NONE)
     const question = await acting.question()
     await acting.page.evaluate(SIGN)

@@ -1,6 +1,6 @@
 import type { CDPSession, Frame, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
-import { isServiceFrame } from './challenge.ts'
+import { isOfService } from './challenge.ts'
 import { isMoving } from './frame-moves.ts'
 import type { FrameWaits } from './frame-waits.ts'
 import { LOOK_MS } from './frame-waits.ts'
@@ -147,7 +147,7 @@ export class Guard {
     // It can belong to another process now. The main frame keeps its session wherever the tab goes.
     if (frame !== this.#page.mainFrame()) this.#drop(frame)
     this.#finds.delete(frame)
-    if (!isServiceFrame(frame)) return void this.#armFrame(frame)
+    if (!isOfService(frame)) return void this.#armFrame(frame)
     this.#forms.delete(frame)
     // What was on its way to the page before can have reached this one.
     callIfThere(frame, 'disarm', this.#call).catch(() => {})
@@ -155,7 +155,7 @@ export class Guard {
 
   /** The frames that get the guard. */
   #frames(): Frame[] {
-    return this.#page.frames().filter((frame) => !isServiceFrame(frame))
+    return this.#page.frames().filter((frame) => !isOfService(frame))
   }
 
   /**
