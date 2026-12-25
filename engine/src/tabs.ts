@@ -429,6 +429,7 @@ export class Tabs {
             step,
             job,
             submitMs: this.#limits.submitMs,
+            leaseMs: this.#limits.guardLeaseMs,
             presses: tab.presses,
             ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
             waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,

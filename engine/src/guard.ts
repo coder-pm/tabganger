@@ -1,6 +1,7 @@
 import type { CDPSession, Frame, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { isPartOfService } from './challenge.ts'
+import type { EarlyGuard } from './early-guard.ts'
 import { isMoving } from './frame-moves.ts'
 import type { FrameWaits } from './frame-waits.ts'
 import { LOOK_MS } from './frame-waits.ts'
@@ -26,6 +27,8 @@ interface Options {
   /** The moment until which the call can still go on, as known now. */
   until: () => number
   waits: FrameWaits
+  /** Puts the guard into new documents. It can outlive this guard. */
+  early: EarlyGuard
   /** Called when a frame that was too slow for `leave` says that it still held a form. */
   lost: () => void
 }
@@ -52,7 +55,7 @@ export class Guard {
   readonly isLeaving: () => boolean
   readonly #page: Page
   /** So that what is late in one call does not put the guard back in after its end. */
-  readonly #call = ++calls
+  readonly call = ++calls
   /** How many forms the guard knows of in each frame. */
   readonly #forms = new Map<Frame, number>()
   readonly #arming = new Set<Frame>()
@@ -64,15 +67,17 @@ export class Guard {
   readonly #finds = new Map<Frame, Finds>()
   readonly #until: () => number
   readonly #waits: FrameWaits
+  readonly #early: EarlyGuard
   readonly #lost: () => void
   readonly #beat: NodeJS.Timeout
   #over = false
 
-  constructor({ page, isLeaving, until, waits, lost }: Options) {
+  constructor({ page, isLeaving, until, waits, early, lost }: Options) {
     this.#page = page
     this.isLeaving = isLeaving
     this.#until = until
     this.#waits = waits
+    this.#early = early
     this.#lost = lost
     page.on('framenavigated', this.#arrived)
     this.#beat = setInterval(this.#round, BEAT_MS)
@@ -85,6 +90,8 @@ export class Guard {
    */
   async arm(): Promise<void> {
     const { isLeaving } = this
+    // Before the look at the frames, so that a document that comes after it has the guard from its beginning.
+    await this.#waits.answers(this.#page.mainFrame(), this.#early.ready(SEARCH_LIMIT_MS), { isLeaving })
     await Promise.all(
       this.#frames().map(async (frame) => {
         const armed = this.#armFrame(frame)
@@ -106,7 +113,7 @@ export class Guard {
    * its guard stops by itself, because nobody moves its end on any more.
    */
   async end(): Promise<void> {
-    await this.#stop((frame) => callPage(frame, 'disarm', this.#call))
+    await this.#stop((frame) => callPage(frame, 'disarm', this.call))
   }
 
   /**
@@ -117,12 +124,12 @@ export class Guard {
     const holding = new Set<Frame>()
     let isOver = false
     await this.#stop(async (frame) => {
-      if (await callPage(frame, 'disarm', this.#call, true)) return
+      if (await callPage(frame, 'disarm', this.call, true)) return
       holding.add(frame)
       if (!isOver) return
       // Nobody waits for this answer any more, so nobody can be asked about the form.
       this.#lost()
-      await callPage(frame, 'disarm', this.#call)
+      await callPage(frame, 'disarm', this.call)
     })
     isOver = true
     return holding.size === 0
@@ -150,7 +157,7 @@ export class Guard {
     if (!isPartOfService(frame)) return void this.#armFrame(frame)
     this.#forms.delete(frame)
     // What was on its way to the page before can have reached this one.
-    callIfThere(frame, 'disarm', this.#call).catch(() => {})
+    callIfThere(frame, 'disarm', this.call).catch(() => {})
   }
 
   /** The frames that get the guard. */
@@ -176,7 +183,7 @@ export class Guard {
         if (this.#over) return true
         try {
           if (!this.#forms.has(frame)) this.#forms.set(frame, 0)
-          this.#forms.set(frame, await callPage(frame, 'arm', this.#call, this.#until()))
+          this.#forms.set(frame, await callPage(frame, 'arm', this.call, this.#until()))
           return true
         } catch {
           // The frame is changing, so it is asked again, or it is gone.
@@ -233,7 +240,7 @@ export class Guard {
         const known = await frame.$$eval(
           'form',
           (forms, [key, call, until]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, until, forms),
-          [TOOLS_KEY, this.#call, this.#until()] as const,
+          [TOOLS_KEY, this.call, this.#until()] as const,
         )
         this.#forms.set(frame, known ?? 0)
       }),

@@ -637,8 +637,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - an editor takes each key out of its field, or a page changes what is typed, and it sends at every Enter, also with Shift. The engine does not notice it at the line break and types on, so each line can go out by itself.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
-- a page sends its own form while it loads. This is also true for a page or a tab that a click has opened and for a new frame.
-- a page sends a form by itself right after it has loaded. The form can go out before the engine has reached the new page.
+- a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. The same goes for the first page of another site in a frame.
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open

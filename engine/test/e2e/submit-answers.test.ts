@@ -101,6 +101,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
     step: (work) => work(),
     job,
     submitMs: 50,
+    leaseMs: 10_000,
     presses: new Presses(0),
     ask: (_summary, _url, _page, signal) => {
       asked++

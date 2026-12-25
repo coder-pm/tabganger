@@ -116,6 +116,12 @@ const page = (title: string, body: string): { title: string; body: string } => (
 const itself = (target: string, ms: number): string =>
   `<form method="post" action="/posted" target="${target}"><input name="a" value="1"></form><script>addEventListener('load', () => setTimeout(() => document.forms[0].requestSubmit(), ${ms}))</script>`
 
+/** Sends its form in its first script. */
+const FIRST = `<form method="post" action="/posted"><input name="a" value="1"></form><script>document.forms[0].requestSubmit()</script>`
+
+/** The number of the last page of `/submit/first/chain`. */
+export const CHAIN_END = 12
+
 /** The bodies of the pages with forms to send, by their paths. */
 export const SUBMIT_PAGES: Record<string, { title: string; body: string }> = {
   '/submit': page('Submit', WITNESS + SUBMIT),
@@ -130,6 +136,33 @@ export const SUBMIT_PAGES: Record<string, { title: string; body: string }> = {
   '/submit/summary': page('Summary', SUMMARY),
   // Sends its form by itself a moment after the load.
   '/submit/itself': page('Itself', itself('_self', 150)),
+  '/submit/first': page('First', FIRST),
+  // Does the same and goes on to itself a moment later, until the number in the query is the last one. With
+  // `sites` every other page is one of another site. The forms in the closed shadow root make the engine look
+  // longer, so that a page often leaves in the middle of a look.
+  '/submit/first/chain': page(
+    'Chain',
+    `${FIRST}<div id="host"></div><script>
+      document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<form></form>'.repeat(80)
+      const next = new URL(location.href)
+      const n = Number(next.searchParams.get('n'))
+      next.searchParams.set('n', n + 1)
+      if (next.searchParams.has('sites')) next.hostname = next.hostname === 'localhost' ? '127.0.0.1' : 'localhost'
+      if (n < ${CHAIN_END}) setTimeout(() => location.replace(next), (n % 3) * 20)
+      else document.body.insertAdjacentHTML('beforeend', '<p id="end">End</p>')
+    </script>`,
+  ),
+  // Has the browser load the next one ahead.
+  '/submit/ahead': page('Ahead', `<a id="link" href="/submit/later">Later</a><script type="speculationrules">{"prerender":[{"urls":["/submit/later"],"eagerness":"immediate"}]}</script>`),
+  // Sends its form as soon as it is the page of the tab.
+  '/submit/later': page(
+    'Later',
+    `<form method="post" action="/posted"><input name="a" value="1"></form><script>
+      const send = () => document.forms[0].requestSubmit()
+      if (document.prerendering) document.addEventListener('prerenderingchange', send, { once: true })
+      else send()
+    </script>`,
+  ),
   // Late enough for the guard to be there also on a slow computer.
   '/submit/itself/blank': page('Itself', itself('_blank', 1_500)),
 }

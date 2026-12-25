@@ -25,36 +25,44 @@ const PERIMETERX_ID = 'px-captcha'
 /** In lower case. */
 const BLOCKED = ['blocked by network security']
 const GENERIC = ['verify you are human', 'verify that you are human', 'are you a robot']
-const GOOGLE_HOST = /^((www|ipv4|ipv6)\.)?google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$/
 /** The field in which the box of Cloudflare puts its answer. */
 const TURNSTILE_FIELD = 'cf-turnstile-response'
 
-/** The addresses of the services themselves. */
-const SERVICES = {
-  cloudflare: ({ hostname }: URL) => hostname === 'challenges.cloudflare.com',
-  recaptcha: (url: URL) => (GOOGLE_HOST.test(url.hostname) || isIn(url, 'recaptcha.net')) && url.pathname.startsWith('/recaptcha/'),
-  hcaptcha: (url: URL) => isIn(url, 'hcaptcha.com'),
-  datadome: (url: URL) => isIn(url, 'captcha-delivery.com'),
+type Service = 'cloudflare' | 'recaptcha' | 'hcaptcha' | 'datadome'
+
+/**
+ * The service that an address belongs to and whether its host is one of Google. Also runs in the page as a part
+ * of the early guard, so it uses nothing from outside of its body.
+ */
+export function addressFacts(address: string): { service: Service | null; isGoogle: boolean } {
+  const url = URL.parse(address)
+  if (url === null) return { service: null, isGoogle: false }
+  const { hostname, pathname } = url
+  const isIn = (domain: string): boolean => hostname === domain || hostname.endsWith(`.${domain}`)
+  const isGoogle = /^((www|ipv4|ipv6)\.)?google\.(com|cat|[a-z]{2}|com?\.[a-z]{2})$/.test(hostname)
+  const find = (): Service | null => {
+    if (hostname === 'challenges.cloudflare.com') return 'cloudflare'
+    if ((isGoogle || isIn('recaptcha.net')) && pathname.startsWith('/recaptcha/')) return 'recaptcha'
+    if (isIn('hcaptcha.com')) return 'hcaptcha'
+    return isIn('captcha-delivery.com') ? 'datadome' : null
+  }
+  return { service: find(), isGoogle }
 }
 
 /** The addresses of the frames in which the services show something. */
 const FRAMES = {
-  cloudflare: SERVICES.cloudflare,
+  cloudflare: ({ href }: URL) => addressFacts(href).service === 'cloudflare',
   // The badge and the check box are other frames of the same service.
   recaptcha: ({ pathname }: URL) => pathname.includes('/recaptcha/') && pathname.includes('/bframe'),
-  hcaptcha: (url: URL) => SERVICES.hcaptcha(url) && url.href.includes('frame=challenge'),
-  datadome: SERVICES.datadome,
+  hcaptcha: ({ href }: URL) => addressFacts(href).service === 'hcaptcha' && href.includes('frame=challenge'),
+  datadome: ({ href }: URL) => addressFacts(href).service === 'datadome',
 }
-
-type Service = keyof typeof SERVICES
 
 const SERVICE_NAMES: Record<Service, string> = { cloudflare: 'Cloudflare', recaptcha: 'reCAPTCHA', hcaptcha: 'hCaptcha', datadome: 'DataDome' }
 
 /** The service that a frame inside of a page belongs to when it is at this address. */
 function serviceOf(frame: Frame, address = frame.url()): Service | null {
-  const url = URL.parse(address)
-  if (frame.parentFrame() === null || url === null) return null
-  return (Object.keys(SERVICES) as Service[]).find((service) => SERVICES[service](url)) ?? null
+  return frame.parentFrame() === null ? null : addressFacts(address).service
 }
 
 /** Whether a frame inside of a page belongs to one of the services. Its forms are no business of the engine. */
@@ -287,7 +295,7 @@ export function kindOf({ url, title, textLength, phrases, scripts, elements, fra
   if (hasFrame('datadome')) return 'datadome'
   if (hasElement([PERIMETERX_ID])) return 'perimeterx'
   const address = URL.parse(url)
-  if (address && GOOGLE_HOST.test(address.hostname) && address.pathname.startsWith('/sorry/')) return 'google_sorry'
+  if (address && addressFacts(url).isGoogle && address.pathname.startsWith('/sorry/')) return 'google_sorry'
   if (says(BLOCKED)) return 'blocked'
   return says(GENERIC) ? 'generic' : null
 }
@@ -300,8 +308,4 @@ export async function lookForChallenge(page: Page): Promise<ChallengeKind | null
   })
   await within(looking, LOOK_LIMIT_MS).catch(() => {})
   return kind
-}
-
-function isIn({ hostname }: URL, domain: string): boolean {
-  return hostname === domain || hostname.endsWith(`.${domain}`)
 }

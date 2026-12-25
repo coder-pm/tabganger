@@ -2,11 +2,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError, EndedError } from './api/errors.ts'
 import { isOfService, isPartOfService, isServiceFrame, lookForChallenge, mustNotBeService, takesWholePage } from './challenge.ts'
+import { EarlyGuard } from './early-guard.ts'
 import { FrameWaits, LOOK_MS } from './frame-waits.ts'
 import { Guard } from './guard.ts'
 import { Happenings } from './happenings.ts'
 import type { Box, Point } from './human.ts'
 import type { Job, Step } from './jobs.ts'
+import { log } from './log.ts'
 import { callPage, findInPage } from './page-call.ts'
 import type { CountOptions } from './page-presses.ts'
 import type { CountedFields, Found, PageTools, SubmitFacts } from './page-tools.ts'
@@ -78,6 +80,8 @@ interface Options {
   presses: Presses
   /** How long after an input a submit still counts as its effect. */
   submitMs: number
+  /** How long a new document that the engine does not reach holds forms. */
+  leaseMs: number
   /** Resolves when the user allows the submit in this page. The signal withdraws the question. */
   ask: (summary: SubmitSummary, url: string, page: Page, signal: AbortSignal) => Promise<void>
   /** The most that a wait for the user can add to the time of the call: for an answer and for a challenge. */
@@ -101,6 +105,7 @@ export class Submits {
   readonly #step: Step
   readonly #job: Job
   readonly #submitMs: number
+  readonly #leaseMs: number
   readonly #presses: Presses
   readonly #ask: Options['ask']
   readonly #waitMs: () => number
@@ -108,6 +113,8 @@ export class Submits {
   readonly #passChallenge: Options['passChallenge']
   /** For the tab of the call and the tabs that it has opened. */
   readonly #guards = new Map<Page, Guard>()
+  /** What puts the guard into new documents. It stays when another guard takes over. */
+  readonly #early = new Map<Page, EarlyGuard>()
   /** What tells whether an opened tab is leaving. */
   readonly #watched = new Map<Page, Happenings<never>>()
   /** What the user has allowed and the action has not finished yet. */
@@ -137,9 +144,11 @@ export class Submits {
   readonly #askedIn = new Set<number>()
   /** A form was held in a frame that said so too late to ask about it. */
   #hasLost = false
+  /** The log knows that new documents get the guard late in this call. */
+  #hasWarned = false
   #over = false
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, leaseMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -147,6 +156,7 @@ export class Submits {
     this.#step = step
     this.#job = job
     this.#submitMs = submitMs
+    this.#leaseMs = leaseMs
     this.#presses = presses
     this.#ask = ask
     this.#waitMs = waitMs
@@ -162,7 +172,22 @@ export class Submits {
     const lost = (): void => {
       this.#hasLost = true
     }
-    this.#guards.set(page, new Guard({ page, isLeaving: () => this.#leaves(page), until, waits: this.waits, lost }))
+    const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, warn: () => this.#warn() })
+    this.#early.set(page, early)
+    const guard = new Guard({ page, isLeaving: () => this.#leaves(page), until, waits: this.waits, early, lost })
+    this.#guards.set(page, guard)
+    early.use(guard.call)
+  }
+
+  #warn(): void {
+    if (!this.#hasWarned) log.warn('the browser did not take the guard for new pages in time, so they get it a moment after they begin')
+    this.#hasWarned = true
+  }
+
+  async #endEarly(page: Page): Promise<void> {
+    const early = this.#early.get(page)
+    this.#early.delete(page)
+    await early?.end()
   }
 
   /** Whether the guard of this call is in the page. */
@@ -195,6 +220,8 @@ export class Submits {
     const guard = this.#guards.get(page)
     this.#guards.delete(page)
     if (this.#asking?.page === page) this.#asking.end.abort(new EndedError('stale', 'approval_stale', STALE))
+    // First, so that no document gets the guard when nobody takes it out any more.
+    await this.#endEarly(page)
     await guard?.end()
     this.#watched.get(page)?.stop()
     this.#watched.delete(page)
@@ -231,7 +258,10 @@ export class Submits {
       const guards = [...this.#guards.values()]
       this.#guards.clear()
       const areOut = await this.#step(() => Promise.all(guards.map((guard) => guard.leave())))
-      if (areOut.every(Boolean)) return hasAsked
+      if (areOut.every(Boolean)) {
+        await Promise.all([...this.#early.keys()].map((page) => this.#endEarly(page)))
+        return hasAsked
+      }
       // One has held another form since the question whether there is any.
       this.#guardAgain()
     }
@@ -625,7 +655,8 @@ export class Submits {
     const expecting = this.#expecting
     if (expecting && !this.asks) await within(callPage(expecting, 'unexpect').catch(() => {}), END_LIMIT_MS)
     if (this.#parked) await within(callPage(this.#parked.frame, 'unpark', false).catch(() => {}), END_LIMIT_MS)
-    await Promise.all([...this.#guards.keys()].map((page) => this.letGo(page)))
+    // A page that is with the user can still have the early guard without the other one.
+    await Promise.all([...new Set([...this.#guards.keys(), ...this.#early.keys()])].map((page) => this.letGo(page)))
   }
 
   // Forms, for the call that fills one
