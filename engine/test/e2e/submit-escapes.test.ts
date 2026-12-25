@@ -50,10 +50,14 @@ test('a call that ends early still stops what the page sends a moment later', as
     await waitFor('the post of the user', () => acting.site.posts.length === 1, 2_000)
     acting.site.posts.length = 0
   })
-  await t.test('a form that is refused half way', async () => {
-    await acting.open(scripted(`<form id="f" method="post" action="/posted"><input id="t" name="t"><input id="u"></form>`, `by('t').oninput = () => { by('u').remove(); setTimeout(() => by('f').requestSubmit(), 300) }`))
+  await t.test('a form that is refused half way', async (t) => {
+    // The form comes after the error. While the first field is still being typed the engine would ask about it.
+    const acting = await start(t, { submitMs: 5_000 })
+    const page = await acting.open(scripted(`<form id="f" method="post" action="/posted"><input id="t" name="t"><input id="u"></form>`, `by('t').oninput = () => by('u').remove()`))
     await acting.formFails(404, 'element_not_found', { fields: [{ selector: '#t', value: 'a' }, { selector: '#u', value: 'b' }] })
-    await nothingSent()
+    await page.evaluate(`document.getElementById('f').requestSubmit()`)
+    await sleep(700)
+    assert.deepEqual([acting.site.posts, acting.questions], [[], []])
   })
   await t.test('a client that leaves', async () => {
     const page = await acting.open(late)

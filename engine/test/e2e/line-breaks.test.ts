@@ -147,9 +147,16 @@ test('typing stops when the page takes a line without a letter', async (t) => {
 
 test('typing stops when a later line has the letters of the line that the page took', async (t) => {
   const acting = await startActing(t, { pace: 1 })
-  const chat = (after: string): string => page(EDITOR, `by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); const sent = by('text').innerText; post(sent); setTimeout(() => { ${after} }, 100) }`)
-  const empties = chat(`by('text').textContent = ''`)
-  const takesOut = chat(`by('text').textContent = by('text').innerText.slice(sent.length); getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`)
+  // The page takes the text at the first character after the break, so the pauses between the keys decide nothing.
+  const chat = (kind: 'beforeinput' | 'input', after: string): string =>
+    page(
+      EDITOR,
+      `let sent = null
+      by('text').onkeydown = (event) => { if (event.key !== 'Enter') return; event.preventDefault(); sent = by('text').innerText; post(sent) }
+      by('text').addEventListener('${kind}', () => { if (sent === null) return; ${after}; sent = null })`,
+    )
+  const empties = chat('beforeinput', `by('text').textContent = ''`)
+  const takesOut = chat('input', `by('text').textContent = by('text').innerText.slice(sent.length); getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`)
   for (const [what, path] of [['an editor that empties itself', empties], ['an editor that takes out what it sent', takesOut]] as const) {
     for (const lines of [
       ['hi', 'this is a test', 'which thing is this', 'while I wait'],
@@ -168,7 +175,7 @@ test('typing stops when a later line has the letters of the line that the page t
     }
   }  await t.test('an editor that puts a name with the letters into the empty field', async () => {
     const posts = acting.site.posts.length
-    await acting.openNext(chat(`by('text').textContent = '@chip '; getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`))
+    await acting.openNext(chat('beforeinput', `by('text').textContent = '@chip '; getSelection().selectAllChildren(by('text')); getSelection().collapseToEnd()`))
     await acting.fails(409, 'page_changed', [type('#text', 'hi\none more\ntwo more')])
     assert.deepEqual(bodies(acting).slice(posts), ['hi'])
   })

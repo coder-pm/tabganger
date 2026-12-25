@@ -186,7 +186,7 @@ async function userSends(acting: Acting, page: Page): Promise<void> {
 }
 
 test('the guard is gone after every end of a call', async (t) => {
-  const acting = await startActing(t, { approvalMs: 400, readyMs: 500 })
+  const acting = await startActing(t, { approvalMs: 400, readyMs: 500, waitMs: 400 })
   const act = (actions: object[], fields = {}, signal?: AbortSignal): Promise<unknown> =>
     acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions, ...fields }, ...(signal ? { signal } : {}) })
   const abandon = async (actions: object[], isTime: () => Promise<unknown>): Promise<void> => {
@@ -202,7 +202,8 @@ test('the guard is gone after every end of a call', async (t) => {
     ['done', () => acting.act([click('#agree')])],
     ['done with a form', () => acting.form({ fields: [{ selector: '#title', value: 'x' }] })],
     ['an error', () => acting.fails(404, 'element_not_found', [click('#agree'), click('#none')])],
-    ['an action that waited in vain', () => acting.fails(504, 'timeout', [{ type: 'wait', selector: '#none' }], { timeoutMs: 700 })],
+    // The action gives up by itself. At the deadline of the call the engine would close the tab.
+    ['an action that waited in vain', () => acting.fails(504, 'timeout', [{ type: 'wait', selector: '#none' }])],
     ['Deny', async () => {
       const call = acting.fails(403, 'approval_denied', [click('#save')])
       await acting.answer(await acting.question(acting.questions.length), false)

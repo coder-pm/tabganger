@@ -125,7 +125,9 @@ test('a form that the page sends itself after Allow is not sent twice', async (t
   const acting = await start(t)
   const send = `by('f').requestSubmit(by('s'))`
   for (const [what, script] of [
-    ['when the mouse comes over the button', `by('s').onmouseenter = () => ${send}`],
+    // Only once: the browser reports the real mouse too when another window opens or closes over this one. The
+    // mouse of the engine then comes over the button again, and a second form is a second question.
+    ['when the mouse comes over the button', `by('s').addEventListener('mouseenter', () => ${send}, { once: true })`],
     ['and takes the button away', `by('s').onmouseenter = () => { ${send}; by('s').remove() }`],
     ['and covers the button', `by('s').onmouseenter = () => { ${send}; by('s').style.marginLeft = '900px' }`],
     ['when the button goes down', `by('s').onmousedown = () => { ${send}; by('s').type = 'button' }`],
