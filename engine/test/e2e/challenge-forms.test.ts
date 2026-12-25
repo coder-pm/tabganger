@@ -214,7 +214,8 @@ for (const [what, order, graceMs, isHanded] of [
     await page.evaluate(`document.getElementById('order').requestSubmit()`)
     await waitFor('the post', () => acting.site.posts.length === 1)
     if (isHanded) await mark(acting)
-    await page.evaluate(UNSIGN)
+    // The page that leaves with the form gets another one, which has no sign and may not be there yet.
+    if (order === FRAMED_ORDER) await page.evaluate(UNSIGN)
     assert.equal((await calling).results[0]?.submitted, true)
     assert.deepEqual([acting.questions.length, paths(acting), wasHanded(acting)], [1, ['/posted'], isHanded])
   })
