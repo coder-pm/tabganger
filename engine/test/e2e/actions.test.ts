@@ -324,20 +324,30 @@ test('a page is scrolled in uneven steps by a distance and to an element', async
 test('actions are as fast in a tab that is not in front', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/form')
+  const timed = async (text: string): Promise<number> => {
+    const started = Date.now()
+    await acting.act([
+      { type: 'type', selector: '#name', text },
+      { type: 'click', selector: '#agree' },
+      { type: 'scroll', dy: 300 },
+    ])
+    return Date.now() - started
+  }
+  // Measured against the same actions in front, because a slow computer is slow in both.
+  const front = await timed('before')
   await acting.agent.openTab('work', `${acting.site.url}/`)
-  const started = Date.now()
-  await acting.act([
-    { type: 'type', selector: '#name', text: 'behind' },
-    { type: 'click', selector: '#agree' },
-    { type: 'scroll', dy: 300 },
-  ])
-  assert.ok(Date.now() - started < 5_000, `${Date.now() - started} ms`)
+  const behind = await timed('behind')
+  // A tab that the browser draws once a second takes many times as long.
+  assert.ok(behind < 2 * front + 2_000, `${behind} ms behind, ${front} ms in front`)
   assert.equal(await page.evaluate(value('name')), 'behind')
 })
 
 test('a list of actions on a page whose script loops gives 504 and the tab is closed', async (t) => {
   const acting = await startActing(t)
   const page = await acting.open('/form')
+  // One action first. A page that has just opened can take longer to stand still than this call has, and
+  // then the click would end before the page gets it.
+  await acting.act([{ type: 'click', selector: '#agree' }])
   await page.evaluate(`document.getElementById('start').addEventListener('mousedown', () => { for (;;); })`)
   const { tabId, index } = await acting.fails(504, 'timeout', [{ type: 'click', selector: '#start' }], { timeoutMs: 2_000 })
   assert.deepEqual([tabId, index], [undefined, 0])

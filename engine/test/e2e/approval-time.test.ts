@@ -80,7 +80,9 @@ test('the time in which the computer sleeps during a question counts for the que
   slept = 1_440_000
   await acting.answer(one, true)
   const two = await acting.question(1)
-  assertBetween(Date.parse(two.expiresAt) - began, 1_440_000, 1_502_000)
+  // Without the sleep the second question would have 1,440,000 ms more. The rest of the room is for a slow
+  // computer, which needs seconds for the click before the first question.
+  assertBetween(Date.parse(two.expiresAt) - began, 1_440_000, 1_560_000)
   await acting.answer(two, true)
   await call
   assert.deepEqual(bodies(acting), ['t=1', 'u=2'])

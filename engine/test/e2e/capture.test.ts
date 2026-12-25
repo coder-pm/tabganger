@@ -178,7 +178,8 @@ test('a client that disconnects when the capture is ready leaves no file', async
     await waitFor('the tab to close', () => closed)
     await assertNothingLeft(tmpDir)
   }
-  assert.deepEqual(readdirSync(captureDir), [])
+  // The engine removes the file that it was writing after the call has ended. Nothing tells when.
+  await waitFor('the capture folder to be empty', () => readdirSync(captureDir).length === 0)
 })
 
 test('a client that disconnects during the download leaves no file open', async (t) => {

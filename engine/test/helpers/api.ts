@@ -107,8 +107,9 @@ export class Agent {
 
 /** The one shape of every error. */
 export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: number, code: string): void {
-  assert.deepEqual([answer.status, (answer.body as { error: { code: string } }).error.code], [status, code])
-  const { error } = answer.body as { error: Record<string, unknown> }
+  const { error = {} } = (answer.body ?? {}) as { error?: Record<string, unknown> }
+  // With the answer, so that a wrong one says why it came.
+  assert.deepEqual([answer.status, error.code], [status, code], `${answer.status} ${JSON.stringify(answer.body).slice(0, 600)} is not ${status} ${code}`)
   const { message, tabId, index, results, submitted } = error
   assert.deepEqual(Object.keys(answer.body as object), ['error'])
   assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results, submitted }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
