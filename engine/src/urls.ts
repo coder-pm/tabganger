@@ -5,6 +5,8 @@ const MAX_URL_LENGTH = 8_000
 /** An address in a question or in the activity log is cut after this many characters. */
 const MAX_SHOWN_ADDRESS = 2_000
 const MAX_SHOWN_SCHEME = 50
+/** "https://", a host of 253 characters with a dot behind it and a port. No longer host can be reached. */
+const MAX_ORIGIN = 268
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
@@ -63,6 +65,19 @@ export function shownAddress(address: string): string {
   const url = URL.parse(address)
   if (url && isWeb(url)) return cut(url.origin + url.pathname, MAX_SHOWN_ADDRESS)
   return `${cut(url?.protocol ?? '', MAX_SHOWN_SCHEME)} (not a web address)`.trim()
+}
+
+/**
+ * Cuts an address behind its origin and never inside of it: the start of a host can be the name of another
+ * one. What stands before the host, a user name and a password, goes first.
+ */
+export function cutAddress(address: string, limit: number): string {
+  if (address.length <= limit) return address
+  const url = URL.parse(address)
+  if (!url || !isWeb(url)) return cut(address, limit)
+  const { origin, protocol, pathname, search, hash } = url
+  if (origin.length > MAX_ORIGIN) return `${protocol} (the host is too long)`
+  return cut(origin + pathname + search + hash, Math.max(limit, origin.length))
 }
 
 /**

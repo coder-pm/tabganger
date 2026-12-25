@@ -3,7 +3,7 @@ import { Hiding, MAX_SECRETS } from './hide.ts'
 import type { SubmitFacts } from './page-tools.ts'
 import { isSecretInForm } from './secrets.ts'
 import { Slices } from './slices.ts'
-import { shownAddress } from './urls.ts'
+import { cutAddress, shownAddress } from './urls.ts'
 
 const MAX_VALUE = 10_000
 /** Also for names and types. */
@@ -50,6 +50,8 @@ export interface SubmitSummary {
   frame?: string
   /** Values are shorter than usual, because the message would be too long, or not there, because there are too many secrets. */
   cut?: true
+  /** The end of a name, a label, a type, a role, `near`, the value of the button or the target is missing, because the text is over its limit. */
+  cutTexts?: true
   /** It is a press that sends no form by itself. A script of the page can send the fields. */
   post?: true
   /** What is pressed then. The role is empty when the element has none. */
@@ -117,17 +119,23 @@ async function withoutSecrets({ target, button, fields, secrets, pressed, near, 
 
 function shortened({ target, frame, method, button, fields, more, isCut, post, pressed, near }: Omit<CleanFacts, 'url'>, isInFrame: boolean, limit: number): SubmitSummary {
   const value = (text: string): string => cut(text, limit)
-  const label = (text: string): string => cut(text, Math.min(limit, MAX_LABEL))
-  return {
-    target: value(target),
+  // The length of these texts is not in the summary, so it says when one of them is cut.
+  let hasCutText = false
+  const noted = (text: string, shown: string): string => {
+    if (shown !== text) hasCutText = true
+    return shown
+  }
+  const label = (text: string, most = Math.min(limit, MAX_LABEL)): string => noted(text, cut(text, most))
+  const summary: SubmitSummary = {
+    target: noted(target, cutAddress(target, limit)),
     method,
-    submitter: button && { label: label(button.label), name: label(button.name), value: value(button.value) },
+    submitter: button && { label: label(button.label), name: label(button.name), value: noted(button.value, value(button.value)) },
     fields: fields.map((field) => {
       const { type, length, values, masked, hidden, disabled, checked, files, byAgent, gone, taken } = field
       return {
         name: label(field.name),
         label: label(field.label),
-        type: cut(type, MAX_LABEL),
+        type: label(type, MAX_LABEL),
         ...(masked || field.value === null || (taken && field.value.trim() === '') ? {} : { value: value(field.value) }),
         ...(masked || !values ? {} : { values: values.slice(0, limit).map(value) }),
         length,
@@ -139,7 +147,7 @@ function shortened({ target, frame, method, button, fields, more, isCut, post, p
         ...(byAgent ? { byAgent } : {}),
         ...(gone ? { gone } : {}),
         ...(taken ? { taken } : {}),
-        ...(field.frame === undefined ? {} : { frame: value(field.frame) }),
+        ...(field.frame === undefined ? {} : { frame: cutAddress(field.frame, limit) }),
       }
     }),
     ...(more > 0 ? { moreFields: more } : {}),
@@ -149,4 +157,5 @@ function shortened({ target, frame, method, button, fields, more, isCut, post, p
     ...(pressed ? { pressed: { role: label(pressed.role), label: label(pressed.label) } } : {}),
     ...(near ? { near: label(near) } : {}),
   }
+  return hasCutText ? { ...summary, cutTexts: true } : summary
 }

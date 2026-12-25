@@ -43,7 +43,7 @@ test('the user opens a profile, allows a post and denies a form at the prompt', 
   assert.ok(question.replaceAll('\n  | ', '').includes(text))
   assert.deepEqual(site.posts, [])
   await read()
-  await terminal.answers('allow 1', 'Question 1 allowed. Tabganger now checks that the page is still the same.\n')
+  await terminal.answers('allow 1', 'Question 1 allowed. The post is not sent if the page has changed. Then the agent is told and this window shows nothing.\n')
   assert.equal(await posted, 200)
   assert.deepEqual(site.posts.map(({ body }) => body), [text])
 
@@ -60,6 +60,20 @@ test('the user opens a profile, allows a post and denies a form at the prompt', 
   terminal.type('stop')
   assert.deepEqual(await terminal.exited, { code: 0, signal: null })
   assert.equal(terminal.stderr, '')
+})
+
+test('show prints a hidden field in full and an allowed form is sent', async (t) => {
+  const { terminal, site } = await startWithSite(t)
+  const hidden = `${'x'.repeat(600)}THE-END`
+  const form = page(`<form method="post" action="/posted"><input type="hidden" name="h" value="${hidden}"><button id="send">Send it</button></form>`)
+  const { id } = await terminal.agent.openTab('work', site.url + form)
+  const sent = act(terminal, id, [click('#send')])
+  assert.doesNotMatch(await terminal.shows('Type `allow 1`'), /THE-END/)
+  assert.ok((await terminal.answers('show 1', 'Type `allow 1`')).replaceAll('\n  | ', '').includes(hidden))
+  await read()
+  await terminal.answers('allow 1', 'Question 1 allowed. The form is not sent if the page has changed. Then the agent is told and this window shows nothing.\n')
+  assert.equal(await sent, 200)
+  assert.equal(site.posts.length, 1)
 })
 
 test('a question that waits runs out, and one whose tab closes or whose profile is renamed says so', async (t) => {

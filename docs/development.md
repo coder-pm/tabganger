@@ -69,7 +69,7 @@ After `npm run build` the same command is `node bin/tabganger.js start --foregro
 | `--port <n>` | Opens the API on this port and not on 7717. |
 | `--verbose` | Shows every line of the log. Without it only warnings and errors are printed, on stderr. |
 
-It needs a terminal for its input and its output. It has no option that answers questions by itself or turns the sandbox of the browser off. When the port can't be opened, the start ends with exit code 1. The start prints the data folder, the address of the API and the path of the token file. It never prints the token. It warns when the data folder lies inside a folder with a `.git`, as `.tabganger/` does, because an agent that works in that project can read the logins.
+It needs a terminal for its input and its output. It has no option that answers questions by itself or turns the sandbox of the browser off. When another engine uses the data folder, the start says so and waits up to 15 seconds for it to end. `stop` and Ctrl+C work during that time. When the port can't be opened, the start ends with exit code 1. The start prints the data folder, the address of the API and the path of the token file. It never prints the token. It warns when the data folder lies inside a folder with a `.git`, as `.tabganger/` does, because an agent that works in that project can read the logins.
 
 When the browser is missing, its download starts by itself. A line is printed for every ten percent.
 
@@ -93,13 +93,17 @@ The prompt does not wait for a command before it takes the next line. Renaming a
 
 Each question has a number that counts up from 1. One question is on the screen at a time and the others wait. A line names each one that waits, with its profile, its site and the time at which it ends. `allow` is refused in the first second after a question was printed, so that two lines pasted together can't allow a question that nobody has read. `deny` works at once.
 
-Text from a page or an agent stands behind `  | `. The terminal's own words never do. Characters that can't be seen are printed as marks, for example `[ESC]` or `[U+202E]`. `⏎` is a line break. More than eight spaces in a row and more than two empty lines in a row become a mark with their number.
+Text from a page or an agent stands behind `  | `. The terminal's own words never do. The name of a profile stands inside a sentence only when it holds nothing but the letters `a` to `z`, small or capital, digits, `.`, `-` and `_`. Any other name gets a line of its own behind `  | `. The host of an address may also hold `:`, `[` and `]` there. A field that the page has made itself is called `an element of the page` and its name stands below. Characters that can't be seen are printed as marks, for example `[ESC]` or `[U+202E]`. `⏎` is a line break. More than eight spaces in a row and more than two empty lines in a row become a mark with their number.
 
 Fields that the page shows and fields that the agent wrote are printed in full, as far as the engine sent them. A hidden field that the agent did not write is cut after 300 characters. `show <n>` prints all of it. When something is missing, the line above the answer says so.
 
-After `allow` the engine checks that the page is still the same, so the form or the post can still be refused.
+After `allow` the engine checks the page once more. The form or the post is not sent if the page has changed. Then the agent is told and this window shows nothing.
+
+The first answer to a question counts. A second line for it changes nothing and the terminal says so.
 
 The lines are wrapped for the width that the window has when they are printed, up to 100 characters. When you make the window narrower afterwards, the terminal wraps them again. A part of a text from a page can then stand at the start of a line without `  | `.
+
+Ctrl+S holds the output of a terminal. From the next line that Tabganger prints, the whole engine then waits: calls of agents get no answer, questions do not run out and the engine does not stop on a signal. Ctrl+Q lets it go on and nothing is allowed in the meantime.
 
 A program that can type into this terminal can answer a question.
 

@@ -9,4 +9,4 @@ const [json = '{}', ...argv] = process.argv.slice(2)
 const overrides = JSON.parse(json) as StartOverrides
 const downloadHost = process.env.TEST_DOWNLOAD_HOST ?? 'http://127.0.0.1:9'
 overrides.createDriver = (dirs) => new PatchrightDriver({ ...dirs, downloadHost })
-if (!start(argv, overrides)) process.exitCode = 2
+if (start(argv, overrides) !== null) process.exitCode = 2

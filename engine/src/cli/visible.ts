@@ -5,8 +5,9 @@ const BREAK = '⏎'
 const NAMES: Record<string, string> = { '\t': 'TAB', '\x1b': 'ESC' }
 
 // Control and format characters, line and paragraph separators, halves of characters and everything that
-// takes no space. The blank braille pattern looks like a space.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]/u
+// takes no space. The blank braille pattern looks like a space. The four after it draw nothing either: an
+// empty note, two blanks of Egyptian writing and a filler of Khitan.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800\u{1d159}\u{13441}\u{13442}\u{16fe4}]/u
 /** Asks for the coloured form of the emoji before it. */
 const COLOURED = '\ufe0f'
 const EMOJI = /^(?!\p{ASCII})\p{Emoji}$/u
@@ -48,24 +49,31 @@ export function quoted(text: string, width: number): string[] {
   return visibleLines(text).flatMap((line) => wrap(line, width - GUTTER.length)).map((line) => GUTTER + line)
 }
 
+/** A host with its port that the engine took from an address. */
+interface Host {
+  host: string
+}
+
+// Nothing else can stand in a sentence of the terminal: with a space, a colon or a quote a text could go on
+// as the terminal's own words.
+const PLAIN = /^[\w.-]+$/
+const PLAIN_HOST = /^[\w.:[\]-]+$/
+
 /**
- * A sentence of the terminal around texts from somewhere else. When they do not fit into a line, each of
- * them gets lines of its own behind the gutter. A number is the terminal's own.
+ * A sentence of the terminal around texts from somewhere else. When one of them is not plain or they do not
+ * fit into a line, each of them gets lines of its own behind the gutter.
  */
-export function sentence(width: number, words: readonly string[], ...texts: Array<string | number>): string {
-  const whole = words.map((word, n) => word + (n < texts.length ? visible(String(texts[n])) : '')).join('')
+export function sentence(width: number, words: readonly string[], ...given: Array<string | Host>): string {
+  const texts = given.map((one) => (typeof one === 'string' ? one : one.host))
+  const arePlain = given.every((one) => (typeof one === 'string' ? PLAIN.test(one) : PLAIN_HOST.test(one.host)))
+  const whole = words.map((word, n) => word + (texts[n] ?? '')).join('')
   // The terminal may wrap the words after the last text. They are its own.
-  if (columns(whole) - columns(words.at(-1) ?? '') <= width) return whole
+  if (arePlain && columns(whole) - columns(words.at(-1) ?? '') <= width) return whole
   const lines: string[] = []
   let own = words[0] ?? ''
   for (const [n, text] of texts.entries()) {
-    const next = words[n + 1] ?? ''
-    if (typeof text === 'number') {
-      own += text + next
-      continue
-    }
     lines.push(own.trim(), ...quoted(visible(text), width))
-    own = next.replace(/^[.,:]/, '')
+    own = (words[n + 1] ?? '').replace(/^[.,:]/, '')
   }
   return [...lines, own.trim()].filter((line) => line !== '').join('\n')
 }

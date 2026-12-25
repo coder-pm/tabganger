@@ -5,8 +5,8 @@ const MAX_LENGTH = 64
 const FORBIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
 // Characters that take no space or show as a blank, for example a variation selector or the braille
-// blank. An emoji may need one, so they are allowed in a name and left out of the comparison.
-const UNSEEN = /[\p{Default_Ignorable_Code_Point}\u2800]/gu
+// blank, and four more that draw nothing. An emoji may need one, so they are allowed in a name and left out of the comparison.
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\u2800\u{1d159}\u{13441}\u{13442}\u{16fe4}]/gu
 
 const ID = /^p_[a-z2-7]{12}$/
 

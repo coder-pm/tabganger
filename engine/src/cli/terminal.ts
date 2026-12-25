@@ -44,6 +44,8 @@ type Order<C = Command> = C extends Command ? Omit<C, 'id'> : never
 
 interface OpenQuestion extends NumberedQuestion {
   wasShown: boolean
+  /** The user's answer is on its way to the engine. Resolves to whether the engine took it. */
+  answer: Promise<boolean> | null
 }
 
 /** A person in a terminal in front of the engine: lines of text out, commands in. */
@@ -72,6 +74,8 @@ export class Terminal {
         stopping: () => {
           if (this.#early === null) this.#print('Tabganger is stopping. It closes its browsers first.')
         },
+        waiting: (limitMs) =>
+          this.#print(`Another Tabganger uses this data folder. Waiting for it to end, ${Math.ceil(limitMs / 1000)} seconds at most.`),
       },
       overrides,
     )
@@ -81,7 +85,11 @@ export class Terminal {
     process.stdin.on('error', () => this.#runner.shutdown('stdin closed'))
     // The terminal keeps its own line editing and Ctrl+C stays a signal.
     const reader = createInterface({ input: process.stdin, terminal: false })
-    reader.on('line', (line) => (this.#early ? this.#early.push(line) : this.#onLine(line)))
+    reader.on('line', (line) => {
+      // The start can wait for the data folder. `stop` must not wait with it.
+      if (this.#early && wordsOf(line).command !== 'stop') this.#early.push(line)
+      else this.#onLine(line)
+    })
     reader.on('close', () => this.#runner.shutdown('stdin closed'))
   }
 
@@ -113,7 +121,7 @@ export class Terminal {
         this.#replies.delete(message.id)
         return
       case 'approval.request':
-        return this.#onQuestion({ number: ++this.#lastNumber, request: message, wasShown: false })
+        return this.#onQuestion({ number: ++this.#lastNumber, request: message, wasShown: false, answer: null })
       case 'approval.closed': {
         const question = [...this.#questions.values()].find(({ request }) => request.requestId === message.requestId)
         if (question) this.#onEnd(question, message.reason)
@@ -154,7 +162,7 @@ export class Terminal {
     this.#print(`Token file: ${visible(tokenFile)}`)
     const silent = profiles.filter(({ askBeforeSubmit }) => !askBeforeSubmit)
     if (silent.length > 0) {
-      this.#print(this.#text`No question before a form or a post is sent: ${silent.map(({ name }) => name).join(', ')}`)
+      this.#print(sentence(this.#width, ['No question before a form or a post is sent: ', ...silent.slice(1).map(() => ', '), ''], ...silent.map(({ name }) => name)))
     }
     if (isInProject(dataDir)) {
       this.#print(
@@ -223,6 +231,11 @@ export class Terminal {
     const question = this.#numbered(word, rest)
     if (!question) return
     const { number, request } = question
+    if (question.answer) {
+      // The engine did not take the first one, so this line is looked at like any other.
+      if (!(await question.answer)) return this.#answer(rest, allow)
+      return this.#print(`Question ${number} was already answered. This line changed nothing.`)
+    }
     if (this.#onScreen?.question !== question) {
       return this.#print(`Question ${number} is not on the screen. Type \`show ${number}\` first.`)
     }
@@ -232,12 +245,17 @@ export class Terminal {
     if (allow && performance.now() - this.#onScreen.since < READ_MS) {
       return this.#print(`Question ${number} has just appeared. Read it, then type the line again.`)
     }
-    const reply = await this.#ask({ type: 'approval.resolve', requestId: request.requestId, allow })
-    if (!reply.ok) return this.#print(visible(reply.error.message))
-    const isSent = allow && request.kind === 'submit'
-    this.#print(
-      `Question ${number} ${allow ? 'allowed' : 'denied'}.${isSent ? ' Tabganger now checks that the page is still the same.' : ''}`,
-    )
+    const asked = this.#ask({ type: 'approval.resolve', requestId: request.requestId, allow })
+    question.answer = asked.then(({ ok }) => ok)
+    const reply = await asked
+    if (!reply.ok) {
+      question.answer = null
+      return this.#print(visible(reply.error.message))
+    }
+    const what = request.summary.post === true ? 'The post' : 'The form'
+    const after =
+      allow && request.kind === 'submit' ? ` ${what} is not sent if the page has changed. Then the agent is told and this window shows nothing.` : ''
+    this.#print(`Question ${number} ${allow ? 'allowed' : 'denied'}.${after}`)
     this.#remove(question)
   }
 
@@ -257,7 +275,7 @@ export class Terminal {
   /** Never waits, so that an answer is not held up by a command before it. */
   #onLine(line: string): void {
     if (this.#runner.stopping) return
-    const [, command = '', rest = ''] = /^(\S*)\s*(.*)$/su.exec(line.trim()) ?? []
+    const { command, rest } = wordsOf(line)
     switch (command) {
       case '':
         return
@@ -282,7 +300,7 @@ export class Terminal {
   }
 
   #onProfile(line: string): void {
-    const [, command = '', name = ''] = /^(\S*)\s*(.*)$/su.exec(line) ?? []
+    const { command, rest: name } = wordsOf(line)
     if (command === 'list') return this.#printProfiles()
     if (command !== 'create' && command !== 'open' && command !== 'close') {
       return this.#print('Type `profile list` or `profile create`, `profile open` or `profile close` with a name.')
@@ -371,6 +389,12 @@ export class Terminal {
   #text(words: TemplateStringsArray, ...texts: string[]): string {
     return sentence(this.#width, words, ...texts)
   }
+}
+
+/** The first word of a line and what comes after it. */
+function wordsOf(line: string): { command: string; rest: string } {
+  const [, command = '', rest = ''] = /^(\S*)\s*(.*)$/su.exec(line.trim()) ?? []
+  return { command, rest }
 }
 
 function addressOf(port: number): string {

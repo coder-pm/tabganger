@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs'
 import { lstatSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { FatalError } from './errors.ts'
@@ -6,7 +7,7 @@ import type { DataPaths } from './paths.ts'
 /** Standalone mode turns approvals and the sandbox off, so it must not reach the app's logins. */
 export function refuseManagedFolder(paths: DataPaths): void {
   // A link counts too, also one that points nowhere.
-  if (exists(paths.managedMarker)) {
+  if (entryAt(paths.managedMarker, paths)) {
     throw new FatalError(
       'data_dir_managed',
       `The Tabganger app uses the data folder ${paths.dataDir}. Choose another one with --data-dir.`,
@@ -41,7 +42,7 @@ export function checkDataFolder(paths: DataPaths, tokenFile = paths.tokenFile): 
     paths.activityFile,
     paths.oldActivityFile,
   ]) {
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (entryAt(path, paths)?.isSymbolicLink()) {
       throw new FatalError(
         'data_dir_unusable',
         `The data folder ${paths.dataDir} has a symbolic link named ${basename(path)}. The engine does not follow links there. Remove the link or choose another folder.`,
@@ -50,7 +51,7 @@ export function checkDataFolder(paths: DataPaths, tokenFile = paths.tokenFile): 
     }
   }
 
-  if (exists(paths.lockFile) || exists(paths.profilesFile)) return
+  if (entryAt(paths.lockFile, paths) || entryAt(paths.profilesFile, paths)) return
   // These can be there before the first start: a token, a browser that was downloaded ahead and
   // the file the Finder leaves in every folder it shows.
   const harmless = [paths.tokenFile, tokenFile, paths.browsersDir, join(paths.dataDir, '.DS_Store')]
@@ -71,6 +72,11 @@ export function dataDirUnusable(paths: DataPaths): FatalError {
   )
 }
 
-function exists(path: string): boolean {
-  return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+/** Undefined when nothing is there. Fails when the system does not let the engine look, for example below a file. */
+function entryAt(path: string, paths: DataPaths): Stats | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false })
+  } catch {
+    throw dataDirUnusable(paths)
+  }
 }

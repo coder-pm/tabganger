@@ -90,7 +90,7 @@ public struct ApprovalView: Equatable, Sendable {
             addPressed(summary["pressed"])
             if let near = summary["near"] { addFact("Near", Self.pageText(near)) }
             addFields(summary["fields"], isPress: true)
-            addNotes(of: "page", moreFields: summary["moreFields"], cut: summary["cut"])
+            addNotes(of: "page", summary)
 
         case .submit:
             let site = webHost(request.url)
@@ -105,7 +105,7 @@ public struct ApprovalView: Equatable, Sendable {
             }
             addSubmitter(summary["submitter"])
             addFields(summary["fields"], isPress: false)
-            addNotes(of: "form", moreFields: summary["moreFields"], cut: summary["cut"])
+            addNotes(of: "form", summary)
 
         case .unknown(let kind):
             title = "\(AppInfo.name) is too old for this question"
@@ -265,16 +265,20 @@ public struct ApprovalView: Equatable, Sendable {
         return shortened(items.map { $0.string ?? notShown }, length: length)
     }
 
-    private mutating func addNotes(of place: String, moreFields: JSONValue?, cut: JSONValue?) {
-        if let moreFields {
+    private mutating func addNotes(of place: String, _ summary: [String: JSONValue]) {
+        if let moreFields = summary["moreFields"] {
             switch moreFields.count {
             case 1: notes.append("The \(place) has 1 more field that is not shown here.")
             case .some(let count): notes.append("The \(place) has \(count) more fields that are not shown here.")
             case nil: notes.append("The \(place) has more fields that are not shown here. Their number is not known.")
             }
         }
-        if let cut, cut != .bool(false) {
+        if let cut = summary["cut"], cut != .bool(false) {
             notes.append("The \(place) holds a lot of text, so long texts are shortened here.")
+        }
+        if let cutTexts = summary["cutTexts"], cutTexts != .bool(false) {
+            notes.append(
+                "A name, a label, an address or the value of the button is longer than the question can hold. Its end is not shown.")
         }
     }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { FieldFacts, SubmitFacts } from '../../src/page-tools.ts'
+import type { SubmitSummary } from '../../src/submit-summary.ts'
 import { submitSummary } from '../../src/submit-summary.ts'
 
 const PAGE = 'https://example.com/page'
@@ -113,4 +114,55 @@ test('what a press shows is masked and cut like the rest', async () => {
   assert.deepEqual([second?.taken, second && 'value' in second], [true, false])
   assert.deepEqual([part?.taken, part?.value], [true, 'rest of '])
   assert.equal(third?.frame, 'https://example.com//editor')
+})
+
+test('an address keeps its whole origin at every limit', async () => {
+  // As long as the limits that a very large form can bring, where a cut would end at the host of the page.
+  for (const length of [19, 39, 78, 156]) {
+    const origin = `https://${'a.'.repeat(length)}`.slice(0, length - 1) + 'e'
+    const evil = `${origin}.evil.test:8443`
+    const limits = new Set<number>()
+    for (const count of [0, 10, 40, 160]) {
+      const values = Array.from({ length: count }, () => '\x01'.repeat(60))
+      const fields = Array.from({ length: 500 }, () => field({ type: 'select-multiple', value: values.join(', '), values, frame: `${evil}/frame` }))
+      const { summary } = await submitSummary(facts(fields, { target: `${evil}/steal?${'x'.repeat(9_000)}` }), `${origin}/page`, `${evil}/form`)
+      assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 900_000)
+      for (const address of [summary.target, summary.frame ?? '', summary.fields[0]?.frame ?? '']) assert.equal(new URL(address).origin, evil)
+      limits.add(summary.target.length)
+    }
+    assert.ok(limits.has(evil.length), `the limit never fell below the origin: ${[...limits].join()}`)
+  }
+})
+
+test('an address that is cut loses its user name first and never a part of its host', async () => {
+  const target = async (address: string): Promise<string> => (await submitSummary(facts([], { target: address }), PAGE, PAGE)).summary.target
+  assert.equal(await target(`https://example.com${'x'.repeat(10_000)}@evil.test/a`), 'https://evil.test/a')
+  assert.equal(await target(`https://example.com.${'x'.repeat(10_000)}/a`), 'https: (the host is too long)')
+  assert.equal(await target(`mailto:${'x'.repeat(10_000)}`), `mailto:${'x'.repeat(9_993)}`)
+})
+
+test('a text over its limit is noted, one at its limit is not', async () => {
+  const cutTexts = async (fields: FieldFacts[], parts: Partial<SubmitFacts> = {}): Promise<SubmitSummary['cutTexts']> => {
+    const { summary } = await submitSummary(facts(fields, parts), PAGE, PAGE)
+    assert.equal(summary.cut, undefined)
+    return summary.cutTexts
+  }
+  const x = (length: number): string => 'x'.repeat(length)
+  const all = (label: number, value: number): Array<[FieldFacts[], Partial<SubmitFacts>?]> => [
+    [[], { button: { label: x(label), name: '', value: '' } }],
+    [[], { button: { label: '', name: x(label), value: '' } }],
+    [[], { button: { label: '', name: 'b', value: x(value) } }],
+    [[], { target: `https://a.example/${x(value - 18)}` }],
+    [[field({ name: x(label) })]],
+    [[field({ label: x(label) })]],
+    [[field({ type: `x-${x(label - 2)}` })]],
+    [[field({ type: 'file', files: [{ name: x(label), size: 1 }] })]],
+    [[], { post: true, pressed: { role: x(label), label: '' } }],
+    [[], { post: true, pressed: { role: '', label: x(label) } }],
+    [[], { post: true, near: x(label) }],
+  ]
+  for (const [n, [fields, parts]] of all(200, 10_000).entries()) assert.equal(await cutTexts(fields, parts), undefined, `at the limit, ${n}`)
+  for (const [n, [fields, parts]] of all(201, 10_001).entries()) assert.equal(await cutTexts(fields, parts), true, `over the limit, ${n}`)
+  // The length of a value is in the summary.
+  assert.equal(await cutTexts([field({ value: x(10_004), length: 10_004 })]), undefined)
 })

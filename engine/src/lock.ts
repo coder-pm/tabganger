@@ -23,21 +23,23 @@ export class DataLock {
     this.#pidFile = pidFile
   }
 
-  /** Returns null when another process still holds the lock after `waitMs`. */
+  /** Returns null when another process still holds the lock after `waitMs`. `onWait` is called once, when it is not free at first. */
   static async acquire(
     lockFile: string,
     pidFile: string,
     waitMs: number,
     signal?: AbortSignal,
+    onWait?: () => void,
   ): Promise<DataLock | null> {
     const deadline = Date.now() + waitMs
-    for (;;) {
+    for (let isFirst = true; ; isFirst = false) {
       const db = tryLock(lockFile)
       if (db) {
         writeFileSync(pidFile, `${process.pid}\n`, { mode: 0o600 })
         return new DataLock(db, pidFile)
       }
       if (Date.now() >= deadline) return null
+      if (isFirst) onWait?.()
       await sleep(RETRY_MS, undefined, { signal })
     }
   }

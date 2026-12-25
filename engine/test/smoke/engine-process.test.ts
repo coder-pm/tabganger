@@ -199,6 +199,17 @@ test('a standalone engine creates no token in a folder with other files', async 
   assert.deepEqual(readdirSync(dataDir), ['notes.txt'])
 })
 
+test('a standalone engine says that a data folder that is no folder can not be used', async (t) => {
+  const file = join(tempDir(t), 'file')
+  writeFileSync(file, '')
+  for (const dataDir of [file, join(file, 'below')]) {
+    const engine = new EngineProcess(t, { args: ['--standalone', '--data-dir', dataDir] })
+    assert.deepEqual(await engine.exited, { code: 2, signal: null })
+    assert.equal(engine.fatal?.code, 'data_dir_unusable')
+    assert.ok(engine.fatal.message.includes(`can't use the data folder ${dataDir}.`))
+  }
+})
+
 test('a capture folder inside the data folder is refused at the start', async (t) => {
   const dataDir = tempDir(t)
   const captureDir = join(dataDir, 'captures')

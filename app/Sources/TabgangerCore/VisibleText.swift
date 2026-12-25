@@ -32,8 +32,9 @@ public func visibleText(_ text: String) -> String {
 private func isUnseen(_ scalar: Unicode.Scalar, after previous: Unicode.Scalar?) -> Bool {
     // It asks for the coloured form of the emoji before it.
     if scalar == "\u{FE0F}", let previous, previous.properties.isEmoji, !previous.isASCII { return false }
-    // The blank braille pattern looks like a space.
-    if scalar == "\u{2800}" { return true }
+    // The blank braille pattern looks like a space. The others draw nothing either: an empty note, two blanks
+    // of Egyptian writing and a filler of Khitan.
+    if ["\u{2800}", "\u{1D159}", "\u{13441}", "\u{13442}", "\u{16FE4}"].contains(scalar) { return true }
     switch scalar.properties.generalCategory {
     case .control, .format, .lineSeparator, .paragraphSeparator: return true
     default: return scalar.properties.isDefaultIgnorableCodePoint

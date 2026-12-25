@@ -94,7 +94,7 @@ const SUMMARIES: Record<string, Check> = {
       submitter: nullable(object({ label: text, name: text, value: text })),
       fields: list(field),
     },
-    { moreFields: number, frame: text, cut: oneOf(true), post: oneOf(true), pressed: object({ role: text, label: text }), near: text },
+    { moreFields: number, frame: text, cut: oneOf(true), cutTexts: oneOf(true), post: oneOf(true), pressed: object({ role: text, label: text }), near: text },
   ),
 }
 

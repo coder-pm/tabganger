@@ -17,6 +17,10 @@ for (const [what, unseen] of [
   ['a Hangul filler', '\u3164'],
   ['a combining grapheme joiner', '\u034f'],
   ['a braille blank', '\u2800'],
+  ['an empty note', '\u{1d159}'],
+  ['a full Egyptian blank', '\u{13441}'],
+  ['a half Egyptian blank', '\u{13442}'],
+  ['a Khitan filler', '\u{16fe4}'],
 ] as const) {
   test(`${what} does not make another name and is no name by itself`, () => {
     assert.equal(nameKey(`work${unseen}`), nameKey('work'))

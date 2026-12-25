@@ -530,6 +530,29 @@ final class ApprovalViewTests: XCTestCase {
         XCTAssertEqual(try form("[]", more: #","cut":false"#).notes, [])
     }
 
+    func testATextThatTheEngineCutIsNamed() throws {
+        let note = "A name, a label, an address or the value of the button is longer than the question can hold. Its end is not shown."
+        XCTAssertEqual(try form("[]", more: #","cutTexts":true"#).notes, [note])
+        XCTAssertEqual(try form("[]", more: #","post":true,"cutTexts":true"#).notes, [note])
+        XCTAssertEqual(try form("[]", more: #","cutTexts":false"#).notes, [])
+    }
+
+    func testAnAddressCutBehindItsHostStillWarns() throws {
+        // What a very large form leaves of the address: the whole origin and nothing behind it.
+        let view = try view(
+            "submit",
+            #"{"target":"https://example.com.evil.test","method":"POST","submitter":null,"fields":[],"cut":true,"cutTexts":true}"#)
+        XCTAssertEqual(
+            view.warnings,
+            ["The data goes to example.com.evil.test, which is another site than the page (example.com)."])
+        let unknown = try self.view(
+            "submit",
+            #"{"target":"https: (the host is too long)","method":"POST","submitter":null,"fields":[],"cutTexts":true}"#)
+        XCTAssertEqual(
+            unknown.warnings,
+            ["Tabganger could not tell whether the data stays on the site of the page. Check the address."])
+    }
+
     // Small parts
 
     func testSizes() {

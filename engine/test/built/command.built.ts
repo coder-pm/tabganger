@@ -48,6 +48,19 @@ test('without the built files the command says how to make them', (t) => {
   })
 })
 
+test('an error inside of the built files is shown as it is', (t) => {
+  const folder = tempDir(t)
+  mkdirSync(join(folder, 'bin'))
+  mkdirSync(join(folder, 'dist/cli'), { recursive: true })
+  writeFileSync(join(folder, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(folder, 'dist/cli/main.js'), "import './gone.js'\n")
+  copyFileSync(BIN, join(folder, 'bin/tabganger.js'))
+  const { status, stderr } = run(['help'], '', join(folder, 'bin/tabganger.js'))
+  assert.equal(status, 1)
+  assert.match(stderr, /gone\.js/)
+  assert.doesNotMatch(stderr, /npm run build/)
+})
+
 test('the built command answers like the sources', () => {
   assert.match(run(['help']).stdout, /^Usage:\n {2}tabganger start --foreground/)
   assert.deepEqual([run(['nonsense']).status, run([]).status], [2, 2])

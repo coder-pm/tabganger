@@ -7,6 +7,13 @@ import { quoted, sentence } from './visible.ts'
 /** A hidden field that the agent did not write is cut after this many characters. */
 const HIDDEN_CHARACTERS = 300
 
+/** What the engine calls a field of HTML. An element that a page has made itself has a name that the page chose. */
+const FIELD_TYPES = new Set([
+  ...['text', 'search', 'tel', 'url', 'email', 'password', 'number', 'range', 'color', 'checkbox', 'radio', 'file', 'hidden'],
+  ...['date', 'month', 'week', 'time', 'datetime-local', 'submit', 'image', 'reset', 'button'],
+  ...['textarea', 'select-one', 'select-multiple', 'editable'],
+])
+
 export interface NumberedQuestion {
   number: number
   request: ApprovalRequest
@@ -34,7 +41,7 @@ export function waitingLine({ number, request }: NumberedQuestion, width: number
   const { profileName, url, expiresAt } = request
   const start = `Question ${number} waits until ${timeOf(expiresAt)}. It is ${kindOf(request)} of the profile `
   const host = hostOf(url)
-  const line = host === null ? sentence(width, [start, '.'], profileName) : sentence(width, [start, ' on ', '.'], profileName, host)
+  const line = host === null ? sentence(width, [start, '.'], profileName) : sentence(width, [start, ' on ', '.'], profileName, { host })
   return `${line}\nType \`show ${number}\` to read it.`
 }
 
@@ -42,7 +49,7 @@ export function waitingLine({ number, request }: NumberedQuestion, width: number
 export function endedLine({ number, request }: NumberedQuestion, width: number, what: string): string {
   const host = hostOf(request.url)
   if (host === null) return sentence(width, [`Question ${number} for the profile `, ` ${what}`], request.profileName)
-  return sentence(width, [`Question ${number} for the profile `, ' on ', ` ${what}`], request.profileName, host)
+  return sentence(width, [`Question ${number} for the profile `, ' on ', ` ${what}`], request.profileName, { host })
 }
 
 function kindOf({ kind, summary }: ApprovalRequest): string {
@@ -120,7 +127,7 @@ class QuestionText {
     }
   }
 
-  #submit({ target, method, submitter, fields, moreFields = 0, frame, cut, post, pressed, near }: SubmitSummary): void {
+  #submit({ target, method, submitter, fields, moreFields = 0, frame, cut, cutTexts, post, pressed, near }: SubmitSummary): void {
     const { profileName, url } = this.#request
     this.lines.push(
       post ? 'An agent wants to press this. The page can then send the texts below.' : 'An agent wants to send this form.',
@@ -149,7 +156,10 @@ class QuestionText {
     if (moreFields === 1) this.lines.push('', `The ${place} has 1 more field that is not shown here.`)
     if (moreFields > 1) this.lines.push('', `The ${place} has ${counted(moreFields)} more fields that are not shown here.`)
     if (cut) this.lines.push('', `The ${place} holds a lot of text, so long texts are shortened here.`)
-    if (cut || moreFields > 0) this.#isCut = true
+    if (cutTexts) {
+      this.lines.push('', 'A name, a label, an address or the value of the button is longer than the question can hold. Its end is not shown.')
+    }
+    if (cut || cutTexts || moreFields > 0) this.#isCut = true
   }
 
   #submitter(submitter: SubmitSummary['submitter']): void {
@@ -175,8 +185,10 @@ class QuestionText {
       ...(disabled ? ['not sent because it is turned off'] : []),
       ...(name === '' && label === '' ? ['no name'] : []),
     ]
-    this.lines.push('', sentence(this.#width, [`Field ${number}, `, ':'], type))
+    const isKnown = FIELD_TYPES.has(type)
+    this.lines.push('', `Field ${number}, ${isKnown ? type : 'an element of the page'}:`)
     if (marks.length > 0) this.lines.push(`Note: ${marks.join(', ')}`)
+    if (!isKnown) this.#fact('Element', type)
     if (label !== '') this.#fact('Label', label)
     if (name !== '') this.#fact('Name', name)
     if (frame !== undefined) this.#fact('In a frame of', frame)
@@ -252,10 +264,10 @@ class QuestionText {
         `Warning: Tabganger could not tell whether ${what.toLowerCase()} stays on the site of the page. Check the address.`,
       )
     } else if (host === pageHost) {
-      this.lines.push(sentence(this.#width, [`${what} goes to `, ', the site of the page.'], host))
+      this.lines.push(sentence(this.#width, [`${what} goes to `, ', the site of the page.'], { host }))
     } else {
       this.lines.push(
-        sentence(this.#width, [`Warning: ${what.toLowerCase()} goes to `, ', which is another site than the page: ', '.'], host, pageHost),
+        sentence(this.#width, [`Warning: ${what.toLowerCase()} goes to `, ', which is another site than the page: ', '.'], { host }, { host: pageHost }),
       )
     }
   }

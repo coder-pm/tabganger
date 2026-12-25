@@ -39,6 +39,8 @@ export interface FrontEnd {
   fatal: (error: FatalError) => void
   /** Called once, before the engine stops. */
   stopping: () => void
+  /** Another engine uses the data folder. The start waits this long for it to end. */
+  waiting?: (limitMs: number) => void
 }
 
 interface Exit {
@@ -87,7 +89,8 @@ export class Runner {
   async start(config: EngineConfig, browsersDir: string): Promise<Engine | null> {
     const { tmpDir } = dataPaths(config.dataDir)
     const createDriver = this.#overrides.createDriver ?? ((dirs) => new PatchrightDriver(dirs))
-    const starting = createEngine({ config, driver: createDriver({ browsersDir, tmpDir }), send: this.#front.message })
+    const { message: send, waiting: onLockWait } = this.#front
+    const starting = createEngine({ config, driver: createDriver({ browsersDir, tmpDir }), send, onLockWait })
     this.#engine = starting
     try {
       await starting.start()

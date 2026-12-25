@@ -10,6 +10,8 @@ final class VisibleTextTests: XCTestCase {
             "a\u{200B}b": "a⟨U+200B⟩b", "a\u{200D}b": "a⟨U+200D⟩b", "a\u{FEFF}b": "a⟨U+FEFF⟩b",
             "a\u{AD}b": "a⟨U+00AD⟩b", "a\u{FFF9}b": "a⟨U+FFF9⟩b", "a\u{3164}b": "a⟨U+3164⟩b", "a\u{2800}b": "a⟨U+2800⟩b",
             "a\u{FE0F}b": "a⟨U+FE0F⟩b", "1\u{FE0F}": "1⟨U+FE0F⟩", "a\u{E0041}b": "a⟨U+E0041⟩b",
+            "a\u{1D159}b": "a⟨U+1D159⟩b", "a\u{13441}b": "a⟨U+13441⟩b", "a\u{13442}b": "a⟨U+13442⟩b",
+            "a\u{16FE4}b": "a⟨U+16FE4⟩b",
         ]
         for (text, shown) in cases { XCTAssertEqual(visibleText(text), shown) }
         let direction = Array(0x202A...0x202E) + Array(0x2066...0x2069) + [0x200E, 0x200F, 0x061C]

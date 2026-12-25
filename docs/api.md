@@ -524,8 +524,10 @@ The question shows the address of the page, the address the form goes to, the me
 
 Of a file it shows the name and the size. It shows up to 500 fields and says how many more there are. For a `select` with several choices, `value` has them as one text and `values` has them one by one. All texts have a limit:
 
-- A value is cut after 10,000 characters and its real length is shown. The address the form goes to has the same limit.
-- A name, a label or a type is cut after 200 characters.
+- A value is cut after 10,000 characters and its real length is shown. The value of the button and the address the form goes to have the same limit.
+- A name, a label, a type, a role or the text near a pressed element is cut after 200 characters.
+- The question has `cutTexts` when one of these texts was cut that is not the value of a field. The user is told that its end is missing. In the same way `cut` says that values were cut earlier because the form is very large. `moreFields` is the number of fields that are not in the list.
+- The origin of an address (scheme, host and port) is never cut, also not in a very large form. If an address is too long and its host has more characters than a real one can have, only the scheme is shown.
 - If the secret fields of the form have more than 500 different values, all fields are shown as masked and the names and labels are left out. Of the address the form goes to only the start up to the host stays.
 - The address of the page or of a frame is cut after 2,000 characters. If it is not a web address, only its scheme is shown. The value of a secret field is taken out of every address.
 

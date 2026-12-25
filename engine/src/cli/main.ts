@@ -16,7 +16,8 @@ Options for start:
 const [command, ...rest] = process.argv.slice(2)
 if (command === 'start') {
   const { start } = await import('./start.ts')
-  if (!start(rest)) refuse()
+  const problem = start(rest)
+  if (problem !== null) refuse(`${problem}\n\n`)
 } else if (command === 'help') {
   process.stdout.write(USAGE)
 } else if (command === '--version') {
@@ -26,7 +27,7 @@ if (command === 'start') {
   refuse()
 }
 
-function refuse(): void {
-  process.stderr.write(USAGE)
+function refuse(reason = ''): void {
+  process.stderr.write(reason + USAGE)
   process.exitCode = 2
 }

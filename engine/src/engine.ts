@@ -52,6 +52,8 @@ export interface EngineConfig {
   approve: ApproveMode
   /** Standalone only. The file may be inside the data folder. */
   tokenFile?: string
+  /** What the user can do about a capture folder inside the data folder. */
+  captureDirHint?: string
   lockWaitMs?: number
   closeLimitMs?: number
   limits?: Partial<Limits>
@@ -63,6 +65,8 @@ export interface EngineOptions {
   config: EngineConfig
   driver: BrowserDriver
   send: (message: EngineMessage) => void
+  /** Another engine uses the data folder. The start waits this long for it to end. */
+  onLockWait?: ((limitMs: number) => void) | undefined
 }
 
 /** What the engine knows about one profile's browser. */
@@ -90,6 +94,7 @@ export class Engine implements ApiHost {
   readonly #paths: DataPaths
   readonly #driver: BrowserDriver
   readonly #send: (message: EngineMessage) => void
+  readonly #onLockWait: EngineOptions['onLockWait']
   readonly #slots = new Map<string, Slot>()
   readonly #abort = new AbortController()
   /** Deletes that have not settled. A deleted profile leaves the slots before its folder is gone. */
@@ -109,6 +114,7 @@ export class Engine implements ApiHost {
     this.#paths = dataPaths(options.config.dataDir)
     this.#driver = options.driver
     this.#send = options.send
+    this.#onLockWait = options.onLockWait
     this.limits = { ...DEFAULT_LIMITS, ...options.config.limits }
     this.#activity = new ActivityLog(this.#paths, this.limits.activityMaxBytes)
     this.tabs = new Tabs({
@@ -344,12 +350,8 @@ export class Engine implements ApiHost {
       checkDataFolder(paths, this.#config.tokenFile)
       mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 })
       chmodSync(paths.dataDir, 0o700)
-      this.#lock = await DataLock.acquire(
-        paths.lockFile,
-        paths.pidFile,
-        this.#config.lockWaitMs ?? LOCK_WAIT_MS,
-        signal,
-      )
+      const waitMs = this.#config.lockWaitMs ?? LOCK_WAIT_MS
+      this.#lock = await DataLock.acquire(paths.lockFile, paths.pidFile, waitMs, signal, () => this.#onLockWait?.(waitMs))
       if (!this.#lock) throw dataDirInUse(paths)
       // Checked again: the app may have taken the folder while this engine waited for the lock.
       if (this.#config.managed) writeFileSync(paths.managedMarker, '', { mode: 0o600 })
@@ -362,7 +364,7 @@ export class Engine implements ApiHost {
       await this.#checkBrowser()
       signal.throwIfAborted()
       checkDefaultProfile(store, this.#config.defaultProfile)
-      await checkCaptureDir(this.#config.captureDir, paths, !this.#config.managed)
+      await checkCaptureDir(this.#config.captureDir, paths, !this.#config.managed, this.#config.captureDirHint)
       this.#store = store
       await this.#api.listen(this.#config.port)
     } catch (error) {
@@ -764,12 +766,12 @@ function checkDefaultProfile(store: ProfileStore, profileId: string | null): voi
 }
 
 /** The logins are in the data folder and the engine deletes files there. */
-async function checkCaptureDir(folder: string, { dataDir }: DataPaths, fatal = false): Promise<void> {
+async function checkCaptureDir(folder: string, { dataDir }: DataPaths, fatal = false, hint = 'Choose another one with --capture-dir.'): Promise<void> {
   if (!(await isInside(folder, dataDir))) return
   if (!fatal) throw new EngineError('bad_request', 'The capture folder is inside the data folder of the engine. Choose another one.')
   throw new FatalError(
     'data_dir_unusable',
-    `The capture folder is inside the data folder ${dataDir}. Choose another one with --capture-dir.`,
+    `The capture folder is inside the data folder ${dataDir}. ${hint}`,
     2,
   )
 }
