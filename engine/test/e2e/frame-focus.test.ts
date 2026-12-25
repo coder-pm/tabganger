@@ -161,6 +161,8 @@ const LOG = `<script>
 /** The host of reCAPTCHA has other pages too. */
 const NEIGHBOUR = new URL('/other', SERVICES.reCAPTCHA).href
 const INNER = 'https://inner.example/puzzle'
+/** One that reCAPTCHA could have put into its own frame. */
+const OWN_INNER = 'https://puzzle.google.com/inner'
 const framed = (id: string, src: string): string => `<iframe id="${id}" src="${src}" width="304" height="78"></iframe>`
 const at = (page: Page, url: string): Promise<Frame> => waitFor(`the frame at ${url}`, () => page.frames().find((frame) => frame.url() === url))
 const focusLog = async (frame: Frame): Promise<boolean[]> => {
@@ -172,7 +174,9 @@ const focusLog = async (frame: Frame): Promise<boolean[]> => {
 async function startServices(t: TestContext, body = `<input id="box">${LOG}`): Promise<{ acting: Acting; sessions: FrameSession[] }> {
   const acting = await startActing(t, TIMES)
   await playServices(acting, body)
-  await acting.engine.context(acting.profileId).route(`${INNER}**`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><input id="box"><textarea>A text</textarea>${LOG}` }))
+  for (const inner of [INNER, OWN_INNER]) {
+    await acting.engine.context(acting.profileId).route(`${inner}**`, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><input id="box"><textarea>A text</textarea>${LOG}` }))
+  }
   return { acting, sessions: watchSessions(t, acting) }
 }
 
@@ -228,10 +232,10 @@ test('a frame inside of the frame of a service belongs to it', async (t) => {
   assert.deepEqual(emulated(sessions), [])
 })
 
-test('nothing of the engine is put into a frame inside of the frame of a service', async (t) => {
-  const { acting } = await startServices(t, `<form><input></form>${framed('inner', INNER)}`)
-  const page = await acting.open(given(`<input id="text"><button id="go" type="button">Go</button><iframe id="other" srcdoc="<p>Other</p>"></iframe>${framed('check', SERVICES.hCaptcha)}`))
-  const [service, inner] = [await at(page, SERVICES.hCaptcha), await at(page, INNER)]
+test('nothing of the engine is put into a frame that a service has made inside of its own', async (t) => {
+  const { acting } = await startServices(t, `<form><input></form>${framed('inner', OWN_INNER)}${framed('foreign', INNER)}`)
+  const page = await acting.open(given(`<input id="text"><button id="go" type="button">Go</button><iframe id="other" srcdoc="<p>Other</p>"></iframe>${framed('check', SERVICES.reCAPTCHA)}`))
+  const [service, inner, foreign] = [await at(page, SERVICES.reCAPTCHA), await at(page, OWN_INNER), await at(page, INNER)]
   const hasTools = (frame: Frame): Promise<boolean> => frame.evaluate<boolean>(`Symbol.for(${JSON.stringify(TOOLS_KEY)}) in globalThis`)
   for (const [what, work] of [
     ['a click', () => acting.act([{ type: 'click', selector: '#go' }])],
@@ -246,9 +250,66 @@ test('nothing of the engine is put into a frame inside of the frame of a service
     await work()
     assert.deepEqual([await hasTools(inner), await hasTools(service)], [false, false], what)
   }
-  // In the other frames it is.
-  assert.deepEqual(await Promise.all([page.mainFrame(), await at(page, 'about:srcdoc')].map(hasTools)), [true, true])
+  // In the other frames it is. The page around can have sent one of another site there, so the forms in it are guarded.
+  assert.deepEqual(await Promise.all([page.mainFrame(), await at(page, 'about:srcdoc'), foreign].map(hasTools)), [true, true, true])
 })
+
+for (const [what, field, takesText] of [
+  ['an editor that is the whole frame', '<body contenteditable id="field">Old', false],
+  ['an input', '<input id="field">', true],
+  ['a textarea', '<textarea id="field"></textarea>', true],
+] as const) {
+  test(`a text for ${what} beside a service ${takesText ? 'goes in' : 'needs the window'} while the user works in another window`, async (t) => {
+    const { acting } = await startServices(t)
+    const address = 'https://docs.google.com/form'
+    await acting.engine.context(acting.profileId).route(address, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>${field}` }))
+    const page = await acting.open(given(framed('form', address) + framed('check', SERVICES.reCAPTCHA)))
+    const frame = await at(page, address)
+    await at(page, SERVICES.reCAPTCHA)
+    await workElsewhere(t, acting)
+    const ref = (await acting.content()).elements.find((element) => element.ref.startsWith('f'))?.ref
+    const text = { type: 'type', ref, text: 'hello' }
+    if (takesText) await acting.act([text])
+    else {
+      const { message } = await acting.fails(400, 'bad_request', [text])
+      assert.match(message, /check.*only while the browser window is in front.*Nothing was typed.*bring the window.*to the front/)
+    }
+    const read = (): Promise<string> => frame.evaluate<string>(`(({ value }, { innerText }) => value ?? innerText.trim())(document.getElementById('field'), document.body)`)
+    assert.equal(await read(), takesText ? 'hello' : 'Old')
+    // The advice holds: once the user is back in the window of the tab, the same call goes through.
+    t.mock.restoreAll()
+    await page.bringToFront()
+    await acting.act([text])
+    assert.equal(await read(), 'hello')
+  })
+}
+
+for (const [what, script] of [['its hash', `location.hash = 'x'`], ['its query', `history.pushState(null, '', '?x')`]] as const) {
+  test(`a frame on its way to a service is not forgotten when it changes ${what}`, async (t) => {
+    const { acting, sessions } = await startServices(t)
+    const { promise: held, resolve: letGo } = Promise.withResolvers<void>()
+    const slow = new URL('/recaptcha/slow', SERVICES.reCAPTCHA).href
+    await acting.engine.context(acting.profileId).route(slow, async (route) => {
+      await held
+      await route.fulfill({ contentType: 'text/html', body: '<!doctype html><input>' })
+    })
+    const page = await acting.open(given(framed('map', NEIGHBOUR) + framed('moving', '/')))
+    const moving = await waitFor('the other frame', () => page.frames().find((frame) => frame.parentFrame() && frame.url().startsWith(acting.site.url)))
+    const count = (): number => emulated(sessions).filter(([, isBack]) => !isBack).length
+    await acting.content()
+    assert.equal(count(), 1)
+    const asked = page.waitForEvent('request', (request) => request.url() === slow)
+    await page.evaluate(`document.getElementById('moving').src = ${JSON.stringify(slow)}`)
+    await asked
+    const changed = page.waitForEvent('framenavigated', (frame) => frame === moving)
+    await moving.evaluate(script)
+    await changed
+    await acting.content()
+    assert.equal(count(), 0)
+    letGo()
+    await at(page, slow)
+  })
+}
 
 test('the look for a challenge gives a frame of a service no focus emulation', async (t) => {
   // The box of Cloudflare is judged by the frame that it is in, which belongs to a service here.

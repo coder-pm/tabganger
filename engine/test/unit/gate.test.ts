@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+import { once } from 'node:events'
 import { connect } from 'node:net'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -9,8 +11,10 @@ import type { Answer } from '../helpers/api.ts'
 import { Agent, assertError, rawRequest, sendRaw } from '../helpers/api.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
-import { FakeDriver } from '../helpers/fake-driver.ts'
+import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
+import { pickPort } from '../helpers/ports.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 const AUTHORIZATION = `Authorization: Bearer ${TOKEN}`
 
@@ -334,6 +338,40 @@ test('a request behind one that closes the connection is not carried out', async
   assert.deepEqual(text.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 413'])
   await sleep(100)
   assert.deepEqual(engine.state.profiles, [])
+})
+
+test('a request that comes while the last answer of an old port goes out is not carried out', async (t) => {
+  const { promise: loaded, resolve: load } = Promise.withResolvers<null>()
+  const driver = new FakeDriver()
+  // The title makes an answer that does not fit into the buffers of the connection.
+  const page = fakePage({ goto: () => loaded, evaluate: () => Promise.resolve({ title: 'x'.repeat(20_000_000), status: 200 }) as never })
+  driver.onLaunch = (session) => (session.newTab = () => Promise.resolve(page))
+  const engine = await new TestEngine(t, driver, tempDir(t)).start()
+  const { port } = engine.state.api
+  const post = (path: string, body: string): string =>
+    `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${AUTHORIZATION}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+  const arrived: string[] = []
+  const note = (message: unknown): void => void arrived.push((message as { request: { url: string } }).request.url)
+  subscribe('http.server.request.start', note)
+  t.after(() => unsubscribe('http.server.request.start', note))
+  const { profile } = (await new Agent(port).call('POST', '/profiles', { body: { name: 'work' } })).body as { profile: { id: string } }
+
+  const socket = connect({ port, host: '127.0.0.1' })
+  socket.on('error', () => {})
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  socket.write(post(`/v1/profiles/${profile.id}/tabs`, '{"url":"http://127.0.0.1/"}'))
+  await waitFor('the tab', () => driver.sessions[0]?.opened)
+  await engine.ok({ type: 'settings.update', port: pickPort() })
+  load(null)
+  // The rest of the answer waits in the engine until the client reads on.
+  const [start] = (await once(socket, 'data')) as [Buffer]
+  socket.pause()
+  assert.match(start.toString(), /^HTTP\/1\.1 201 [^]*connection: close/i)
+  socket.write(post('/v1/profiles', '{"name":"behind"}'))
+  await waitFor('the second request', () => arrived.length === 3)
+  socket.resume()
+  await closed
+  assert.deepEqual(engine.state.profiles.map(({ name }) => name), ['work'])
 })
 
 test('a refused request whose body is on its way gets its answer when the engine stops', async (t) => {

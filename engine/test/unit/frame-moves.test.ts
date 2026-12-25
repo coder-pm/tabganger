@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import type { Frame, Page } from 'patchright'
-import { settled, watchMoves } from '../../src/frame-moves.ts'
+import { isMoving, settled, watchMoves } from '../../src/frame-moves.ts'
 
 /** A frame inside of a page whose browser answers the question for its session with this error. */
 function frameWith(message: string): { frame: Frame; asked: () => number } {
@@ -173,6 +173,35 @@ test('the frames of the site of a service keep no session from its request until
   frames.pop()
   events.emit('framedetached', service)
   assert.deepEqual(await settle(), ['s5 new', on('s5')])
+})
+
+test('a frame on its way to a service still is when its page changes only its own address', async () => {
+  const { events, log, settle, add } = pageWith(0)
+  const same = add('https://maps.shared.example/')
+  await settle()
+  const moving = add('https://page.example/')
+  const coming = request(moving, 'https://check.shared.example/')
+  events.emit('request', coming)
+  assert.deepEqual(log.splice(0), ['s1 detach'])
+  Object.assign(moving, { url: () => 'https://page.example/#x' })
+  events.emit('framenavigated', moving)
+  assert.equal(isMoving(moving), true)
+  await settled(same, isService)
+  assert.deepEqual(log.splice(0), ['s2 new', 's2 detach'])
+  // The service never comes.
+  events.emit('requestfailed', coming)
+  assert.equal(isMoving(moving), false)
+  await settled(same, isService)
+  assert.deepEqual(log.splice(0), ['s3 new', on('s3')])
+})
+
+test('a frame has arrived also when the address of its request has no hash', () => {
+  const { events, add } = pageWith(0)
+  const frame = add('https://page.example/')
+  events.emit('request', request(frame, 'https://next.example/'))
+  Object.assign(frame, { url: () => 'https://next.example/#part' })
+  events.emit('framenavigated', frame)
+  assert.equal(isMoving(frame), false)
 })
 
 test('a service that comes without a request takes the sessions of its site too', async () => {

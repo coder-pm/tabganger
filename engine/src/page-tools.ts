@@ -213,8 +213,8 @@ export interface PageTools {
   /** Ends what this question allowed. Returns whether it was stopped, because the page had changed it. */
   settle(id: number): boolean
   /**
-   * The same for a form that was held, when the guard comes out for a while. If the form has not gone out, the
-   * page watches from now on whether it does.
+   * The same when the guard comes out for a while. If there is a form and it has not gone out, the page watches
+   * from now on whether it does.
    */
   park(id: number): void
   /** Resolves to true when that form goes out and to false when the watch is over before. */
@@ -836,7 +836,7 @@ ${PAGE_PRESSES}
   let allowed = null
   let expecting = null
   let held = []
-  /** The held form that the page can send while the guard is out: { one, went, promise, resolve }. */
+  /** The form that the page can send while the guard is out: { one, went, promise, resolve }. */
   let parked = null
   const roots = new Set()
   const seen = new WeakSet()
@@ -962,6 +962,7 @@ ${PAGE_PRESSES}
     if (event.composedPath()[0] !== parked.one.form) return
     parked.went = true
     parked.resolve(true)
+    reached(parked.one.form)
   }
   const watchParked = () => {
     for (const target of [window, rootOf(parked.one.form)]) {
@@ -1313,7 +1314,7 @@ ${PAGE_PRESSES}
       const { one, went, changed } = question
       closeQuestion()
       unwatchParked()
-      if (went && !changed) return
+      if (!one.form || (went && !changed)) return
       parked = { one, went: false, ...Promise.withResolvers() }
       watchParked()
     },

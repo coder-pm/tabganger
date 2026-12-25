@@ -244,7 +244,9 @@ export class Runner<T> {
     }
     await this.#remember()
     await submits.arm()
-    const done = await work()
+    const done = await work().catch((error: unknown) => {
+      throw submits.explain(error)
+    })
     await settle()
     return { submitted: await submits.finish(settle), done }
   }

@@ -1,6 +1,6 @@
 import type { Frame, Page } from 'patchright'
 import { askPage } from './ask-page.ts'
-import { isOfService } from './challenge.ts'
+import { isOfService, isPartOfService } from './challenge.ts'
 import { cut } from './cut.ts'
 import { settled } from './frame-moves.ts'
 import { FrameWaits } from './frame-waits.ts'
@@ -188,7 +188,7 @@ async function readFrames(page: Page, waits: FrameWaits, refs: Set<string>): Pro
 async function askFrames<T>(page: Page, waits: FrameWaits, ask: (frame: Frame) => Promise<T>): Promise<Map<Frame, T>> {
   const answers = new Map<Frame, T>()
   await Promise.all(
-    page.frames().filter((frame) => !isOfService(frame)).map(async (frame) => {
+    page.frames().filter((frame) => !isPartOfService(frame)).map(async (frame) => {
       const isMain = frame === page.mainFrame()
       let isLate = false
       for (let n = 0; n < TRIES && !isLate && !answers.has(frame); n++) {

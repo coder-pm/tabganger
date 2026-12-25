@@ -2,8 +2,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
-import { isServiceFrame } from './challenge.ts'
+import { isOfService, isServiceFrame } from './challenge.ts'
 import { errorFields } from './errors.ts'
+import { isBesideService } from './frame-moves.ts'
 import type { PassChallenge } from './handoff.ts'
 import type { Point, Random, Size } from './human.ts'
 import { between, isOver, keyPauses, mousePath, pointBeside, wheelSteps } from './human.ts'
@@ -157,11 +158,14 @@ export class Hand {
   }
 
   async #mustBeThere(element: ElementHandle): Promise<void> {
+    let isThere = false
     try {
-      await this.with(element, () => element.evaluate(() => true))
+      // An element that the page has taken out still answers.
+      isThere = await this.with(element, () => element.evaluate((node: PageNode) => Reflect.get(Node.prototype, 'isConnected', node) as boolean))
     } catch (error) {
-      throw error instanceof ApiError && error.code !== 'element_not_found' ? error : this.#submits.stale()
+      if (error instanceof ApiError && error.code !== 'element_not_found') throw error
     }
+    if (!isThere) throw this.#submits.stale()
   }
 
   /**
@@ -315,6 +319,12 @@ export class Hand {
     if (await focused()) return
     await this.with(element, () => this.#submits.input(() => element.focus()))
     if (!(await focused())) {
+      if (await this.with(element, () => needsWindow(element))) {
+        throw new ApiError(
+          'bad_request',
+          'The page has a check of the same site as this frame, such as reCAPTCHA. The engine can type into the frame only while the browser window is in front. Nothing was typed. Ask the user to bring the window of the tab to the front, then repeat the call.',
+        )
+      }
       throw new ApiError('bad_request', 'The element does not take the focus, so nothing was typed. Choose another one.')
     }
   }
@@ -506,6 +516,12 @@ export class Hand {
   async #pause(ms: number): Promise<void> {
     if (ms >= 1) await this.#step(() => sleep(ms))
   }
+}
+
+/** Whether only the window in front can give the frame of the element the focus, because the engine must not emulate it there. */
+async function needsWindow(element: ElementHandle): Promise<boolean> {
+  const frame = await element.ownerFrame()
+  return frame !== null && isBesideService(frame, isOfService) && !(await frame.evaluate<boolean>('Document.prototype.hasFocus.call(document)'))
 }
 
 export function elementGone(): ApiError {

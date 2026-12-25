@@ -3,6 +3,7 @@ import { ApiError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import { settled } from './frame-moves.ts'
 import { within } from './time.ts'
+import { siteOf } from './urls.ts'
 
 /** A page that has not answered by then counts as one that does not answer. */
 const LOOK_LIMIT_MS = 1_000
@@ -72,6 +73,27 @@ export function serviceAround(frame: Frame, address = frame.url()): Service | nu
 /** Whether the frame is a part of a service when it is at this address. A frame inside of one of a service is. */
 export function isOfService(frame: Frame, address = frame.url()): boolean {
   return serviceAround(frame, address) !== null
+}
+
+/**
+ * Whether the engine puts nothing into the frame and asks nothing about its forms, because the service made it.
+ * The page around can send a frame inside of one of a service to a page of its own. Such a frame counts as any
+ * other here, so only one of these belongs to the service: one at an address of a service, one of the same site as
+ * the frame of the service around it and one without an address of its own in either of them.
+ */
+export function isPartOfService(frame: Frame): boolean {
+  if (isServiceFrame(frame)) return true
+  const around = frame.parentFrame()
+  if (!around) return false
+  const site = siteOf(frame.url())
+  return site === null ? isPartOfService(around) : site === siteOfServiceAround(around)
+}
+
+/** Null when no frame around is one of a service. */
+function siteOfServiceAround(frame: Frame): string | null {
+  if (isServiceFrame(frame)) return siteOf(frame.url())
+  const around = frame.parentFrame()
+  return around && siteOfServiceAround(around)
 }
 
 /** Fails when the frame is a part of a service. No click and no key may go there. */

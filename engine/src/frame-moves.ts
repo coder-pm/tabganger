@@ -58,7 +58,10 @@ export function watchMoves(page: Page, isService: IsService): void {
     if (frame === page.mainFrame()) return
     // Not every page comes with a request.
     release(page, isService(frame) ? [frame, ...framesOfSite(page, siteOfFrame(frame))] : [frame])
-    moves.set(frame, { next: null, settled: null, session: null })
+    // A page that changes only its own address, for example its hash, tells the same. The next one is still coming then.
+    const next = moves.get(frame)?.next ?? null
+    const isHere = next === null || withoutHash(next.url()) === withoutHash(frame.url())
+    moves.set(frame, { next: isHere ? null : next, settled: null, session: null })
   })
   page.on('framedetached', (frame) => release(page, [frame]))
   page.on('close', () => release(page, page.frames()))
@@ -97,7 +100,7 @@ async function untilSettled(frame: Frame, move: Move, isService: IsService): Pro
     try {
       const session = await page.context().newCDPSession(frame)
       const isHere = moves.get(frame) === move && !frame.isDetached() && !page.isClosed()
-      if (isHere && !move.next && !isService(frame) && !isBesideService(page, frame, isService)) {
+      if (isHere && !move.next && !isService(frame) && !isBesideService(frame, isService)) {
         move.session = session
         return await emulateFocus(page, session)
       }
@@ -125,10 +128,13 @@ async function emulateFocus(page: Page, session: CDPSession): Promise<void> {
   await within(turnedOn, SETTLE_LIMIT_MS).catch(() => {})
 }
 
-/** Whether a frame of a service is or is about to be on the page and shares the focus emulation with this one. */
-function isBesideService(page: Page, frame: Frame, isService: IsService): boolean {
+/**
+ * Whether a frame of a service is or is about to be on the page and would share the focus emulation with this one.
+ * Then this one has none.
+ */
+export function isBesideService(frame: Frame, isService: IsService): boolean {
   const site = siteOfFrame(frame)
-  return page.frames().some((one) =>
+  return frame.page().frames().some((one) =>
     [one.url(), moves.get(one)?.next?.url()].some((address) => address !== undefined && isService(one, address) && siteOfFrame(one, address) === site),
   )
 }
@@ -141,6 +147,11 @@ function framesOfSite(page: Page, site: string | null): Frame[] {
 function siteOfFrame(frame: Frame, address = frame.url()): string | null {
   const around = frame.parentFrame()
   return siteOf(address) ?? (around && siteOfFrame(around))
+}
+
+/** The address of a request has no hash. That of a frame can have one. */
+function withoutHash(address: string): string {
+  return address.split('#', 1)[0] ?? ''
 }
 
 /** Gives the sessions of frames back that go to another page, are gone or must not have the focus emulation. */

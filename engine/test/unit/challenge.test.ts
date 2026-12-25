@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ChallengeFacts, ChallengeKind } from '../../src/challenge.ts'
-import { CHALLENGE_KINDS, isServiceFrame, kindOf, takesWholePage } from '../../src/challenge.ts'
+import { CHALLENGE_KINDS, isOfService, isPartOfService, isServiceFrame, kindOf, takesWholePage } from '../../src/challenge.ts'
 
 /** An ordinary long page. */
 const PAGE: ChallengeFacts = { url: 'https://example.com/', title: 'Home', textLength: 5_000, phrases: [], scripts: [], elements: [], frames: [], fields: 0, isTurnstileSolved: false }
@@ -97,6 +97,25 @@ test('only a frame inside of a page belongs to a service', () => {
   for (const url of ['about:blank', '', 'https://example.com/recaptcha/api2/bframe', 'https://www.google.com/search', 'https://nothcaptcha.com/', 'https://challenges.cloudflare.com.example.com/']) {
     assert.equal(isServiceFrame(frameAt(url)), false, url)
   }
+})
+
+test('a frame inside of one of a service is a part of it unless it is at a page of another site', () => {
+  type Frame = Parameters<typeof isPartOfService>[0]
+  /** The innermost of frames at these addresses, the first of which is the page. */
+  const innermost = (...urls: string[]): Frame => urls.reduce<Frame | null>((around, url) => ({ url: () => url, parentFrame: () => around }) as unknown as Frame, null) as Frame
+  const page = 'https://example.com/'
+  for (const own of ['', 'about:blank', 'about:srcdoc', 'data:text/html,x', 'blob:https://www.google.com/1', TURNSTILE, 'https://www.google.com/other', 'https://puzzle.google.com/']) {
+    assert.equal(isPartOfService(innermost(page, GRID, own)), true, own)
+    assert.equal(isPartOfService(innermost(page, GRID, 'about:blank', own)), true, own)
+  }
+  for (const other of ['http://localhost/', page, 'https://google.com.example.com/']) {
+    assert.equal(isPartOfService(innermost(page, GRID, other)), false, other)
+    // What such a page puts into itself is not of the service either.
+    assert.equal(isPartOfService(innermost(page, GRID, other, 'about:blank')), false, other)
+    assert.equal(isPartOfService(innermost(page, GRID, other, TURNSTILE)), true, other)
+    assert.equal(isOfService(innermost(page, GRID, other)), true, other)
+  }
+  for (const urls of [[page], [GRID], [page, 'about:blank'], [page, 'https://www.google.com/other']]) assert.equal(isPartOfService(innermost(...urls)), false, urls.join())
 })
 
 test('the picture tasks lie over an ordinary page', () => {

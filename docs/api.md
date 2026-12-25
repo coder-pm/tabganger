@@ -32,6 +32,8 @@ A body is JSON with the header `Content-Type: application/json` and 1 MB (1,048,
 
 Every answer has `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. No answer has a CORS header.
 
+Wait for the answer before you send the next request on the same connection. Requests that wait behind an answer with `Connection: close` get no answer, although one of them can have been carried out.
+
 ## Calls
 
 | Method and path | Body | Answer |
@@ -169,7 +171,9 @@ The fields of the two calls that open a page:
 - `allowLogin` turns the check for a sign-in page off when it is `true`.
 - `challengeTimeoutMs` is the time in milliseconds that the call waits for the user to solve a CAPTCHA or another check. See [Challenges](#challenges).
 
-In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. The engine can't answer the print window. A button that calls `print()` blocks the call until its deadline. The call then gets 504 `timeout` and the tab is closed. Downloads are cancelled. The answer to a list of [actions](#actions) has the dialogs and downloads that the actions caused.
+In these tabs the engine answers dialogs by itself. `alert`, `confirm` and `prompt` are dismissed. The question whether to leave a page is answered with yes. The engine can't answer the print window. A button that calls `print()` blocks the call until its deadline. The call then gets 504 `timeout` and the tab is closed. Downloads are cancelled, with one exception below. The answer to a list of [actions](#actions) has the dialogs and downloads that the actions caused.
+
+The engine does not see a download that starts in a new tab when the tab that opened it is closed before the server answers. Such a download is neither cancelled nor reported. If the user opened the tab, the file is not saved in the downloads folder. It stays in a temporary folder of the engine until the profile is stopped.
 
 ## Reading a page
 
@@ -203,6 +207,8 @@ The addresses of links in `snapshot` and `elements` are relative where they can 
 - one whose full address has more than 2,048 characters
 - those that come after full addresses have added 1,000,000 characters to the answer. A `note` at the start of `snapshot` says so.
 - all of them when the page changes its own address or its base address so fast that the engine can't tell which one the links belong to. The engine tries three times.
+
+The engine notices a change of the address of the page. If a page switches its `base` element to another address and back while it is read, a link can still get a wrong address.
 
 Of a `data:` address the content gives only the part up to the comma, followed by `…`, also with `links=full`.
 
@@ -622,7 +628,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - a page that waits for its next page sends a form very late. The engine can't reach such a page. It holds forms there for the time that the call had left when the page was last reached, plus 120 seconds or what was left of `approvalTimeoutMs` for an answer of the user, plus 8 seconds and what was left of `challengeTimeoutMs` for a challenge, plus half a second. Without `approvalTimeoutMs` a call can last longer than that when the user answers several questions about its other tabs one after another.
 - the page shows a [challenge](#challenges) that takes the whole page. The user has the page then, so the engine holds no form in any tab of the call until the challenge is gone.
 - a challenge that takes the whole page sends its own form. The page has to be one that came after the last click or key.
-- a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome and a script sends it
+- a form is in a frame of Cloudflare, reCAPTCHA, hCaptcha or DataDome or in a frame that the service has put into its own and a script sends it
 
 The question can also show less or more than it should:
 
@@ -733,12 +739,12 @@ A challenge that appears between two looks can still get what the engine does un
 
 1. The engine waits up to 8 seconds for it to pass. Many checks pass without the user.
 2. If the challenge is still there, the tab gets an entry in `attention`, the browser window comes to the front with this tab in it and the call stays open. The engine looks at the page every second.
-3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone. An action, a form or a capture that was under way then gets its usual error, such as 409 `page_changed`.
+3. When the user has solved it, the entry goes away and the call carries on. Its answer is the same as without a challenge. If the page is a new one after that, refs from before are gone. An action, a form or a capture that was under way then gets its usual error, such as 409 `page_changed`. If the user had allowed a form right before the challenge, that error can be [409 `approval_stale`](#forms-that-are-sent).
 4. If the user does not solve it in the time of the call, the call gets 409 `challenge_required` with the `tabId`. The tab and its entry stay, also after `POST /capture`. If the challenge is in a tab that the page has opened, the message says so and `attention` has the id of that tab.
 
 After a `challenge_required` ask the user to solve the challenge in the browser window. Then repeat the call on this tab. After `POST /capture` that is `POST /tabs/{tabId}/capture`. In a list of actions `error.index` names the action that did not run or was not finished because of the challenge. In a form it names the field. It is not there when the challenge came before the first field or after the last one.
 
-The [question about forms](#forms-that-are-sent) depends on the kind. The picture tasks of reCAPTCHA and hCaptcha lie over an ordinary page. A form that this page sends is still stopped and the user is asked about it, also during the wait. If the user has just allowed a form that a script had sent, that form goes out after the task. The user is asked about the next one after that. All other kinds take the whole page. While such a challenge is there, the engine stops no forms in any tab of the call, because it would stop those that the user sends. Before that it asks about each form that it has already stopped. It does not ask about the form that the challenge sends by itself, which goes out. If the user had just allowed a form when such a challenge came, the user is asked about it again after the challenge. There is one exception: a form that a script had sent, when the challenge did not pass by itself and the user got the page. Then the call gets 409 `approval_stale`, because nobody knows what became of the form. If the page has sent that form before the user got the page, nobody is asked again, the engine does not press the button and `submitted` is `true`. The engine never presses the button a second time after a challenge without a new answer.
+The [question about forms](#forms-that-are-sent) depends on the kind. The picture tasks of reCAPTCHA and hCaptcha lie over an ordinary page. A form that this page sends is still stopped and the user is asked about it, also during the wait. If the user has just allowed a form that a script had sent, that form goes out after the task. If the page sends it by itself during the task, it counts as sent. The user is asked about the next one after that. All other kinds take the whole page. While such a challenge is there, the engine stops no forms in any tab of the call, because it would stop those that the user sends. Before that it asks about each form that it has already stopped. It does not ask about the form that the challenge sends by itself, which goes out. A form in a page in which the user was already asked about another one is not taken for that. If the user had just allowed a form when such a challenge came, the user is asked about it again after the challenge. There is one exception: a form that a script had sent, when the challenge did not pass by itself and the user got the page. Then the call gets 409 `approval_stale`, because nobody knows what became of the form. If the page has sent that form before the user got the page, nobody is asked again, the engine does not press the button and `submitted` is `true`. This goes only for a form. The engine does not notice a text that the page sends without one during the challenge. The engine never presses the button a second time after a challenge without a new answer.
 
 `challengeTimeoutMs` is a whole number from 0 to 600000. The default is 120000. With 0 the call does not wait for the user and answers after the 8 seconds. For `GET /tabs/{id}/content` it is a value in the query, as in `/content?challengeTimeoutMs=0`. For all other calls it is a field of the body. The time is for the whole call, also when a list of actions meets several challenges. The time between two looks and the time for an answer do not count towards `timeoutMs`. The looks themselves do, so a page that hangs ends the call with 504 `timeout`. Give your HTTP client a time limit that is longer than both together.
 
@@ -781,6 +787,8 @@ The list of signs is a rule of thumb. It can miss a challenge, for example one i
 ### Check boxes and picture tasks in a page
 
 Many ordinary pages have the check box of reCAPTCHA, hCaptcha or Cloudflare or a frame of DataDome in them. Such a page can be used, but what is in the frame of the service is for the user alone. The engine sends no click and no key into it, whether an action names a ref, a selector or a point that the frame covers, or a key is pressed while the focus is in the frame. The same goes for a form and an upload. The call gets 409 `challenge_required` at once and does not wait. Its message names the service. The tab gets no entry in `attention`. Ask the user to do the check in the browser window, then read the content again.
+
+The page can also have a frame with another page from the site of the service. If all of that frame is one editable element, the engine can type into it only while the browser window is in front. Otherwise the call gets 400 `bad_request` and nothing is typed. Ask the user to bring the window of the tab to the front, then repeat the call. A text field in such a frame takes the text also when the window is not in front.
 
 `snapshot` has the line of the frame and nothing of what is in it. `elements` has nothing of it either.
 

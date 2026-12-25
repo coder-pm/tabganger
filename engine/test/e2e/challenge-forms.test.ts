@@ -6,6 +6,7 @@ import type { Page } from 'patchright'
 import type { Limits } from '../../src/limits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { playServices, SERVICES } from '../helpers/services.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
@@ -221,6 +222,121 @@ for (const [what, order, graceMs, isHanded] of [
   })
 }
 
+for (const [what, target] of [['stays', 'target="frame"'], ['leaves', '']] as const) {
+  test(`a form call counts a held form as sent when the page sends it before a challenge has passed and ${what}`, async (t) => {
+    const acting = await start(t, { challengeGraceMs: 4_000 })
+    const page = await acting.open(
+      scripted(
+        `<form id="order" method="post" action="/posted" ${target}><input name="a"><button id="save">Save</button></form><iframe name="frame"></iframe>`,
+        `by('save').onclick = (event) => { event.preventDefault(); setTimeout(() => by('order').requestSubmit(), 50) }`,
+      ),
+    )
+    const calling = acting.form({ fields: [{ selector: '[name=a]', value: 'w' }], submit: true })
+    await acting.answer(await acting.question(), true)
+    const question = await acting.question(1)
+    await page.evaluate(SIGN)
+    await acting.answer(question, true)
+    await sleep(1_000)
+    assert.deepEqual(acting.site.posts, [])
+    await page.evaluate(`document.getElementById('order').requestSubmit()`)
+    await waitFor('the post', () => acting.site.posts.length === 1)
+    if (what === 'stays') await page.evaluate(UNSIGN)
+    assert.equal((await calling).submitted, true)
+    assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [2, ['a=w']])
+  })
+}
+
+const FRAMED_SAVE = SAVE.replace('action=', 'target="frame" action=') + '<iframe name="frame"></iframe>'
+/** Sends the form of `SAVE` as its button does. */
+const SEND_SAVE = `document.getElementById('form').requestSubmit(document.getElementById('save'))`
+for (const [what, html, call] of [
+  ['a click', FRAMED_SAVE, async (acting: Acting) => (await acting.act([click('#save')])).results[0]?.submitted],
+  ['a click and leaves', SAVE, async (acting: Acting) => (await acting.act([click('#save')])).results[0]?.submitted],
+  ['a key', FRAMED_SAVE, async (acting: Acting) => (await acting.act([{ type: 'press', key: 'Enter' }])).results[0]?.submitted],
+  ['the button of a form call', FRAMED_SAVE, async (acting: Acting) => (await acting.form({ fields: [{ selector: '[name=a]', value: 'v' }], submit: true })).submitted],
+] as const) {
+  test(`nobody is asked again when the page sends the form of ${what} before a challenge has passed`, async (t) => {
+    const acting = await start(t, { challengeGraceMs: 4_000 })
+    const page = await acting.open(given(html))
+    await page.focus('[name="a"]')
+    const calling = call(acting)
+    const question = await acting.question()
+    await page.evaluate(SIGN)
+    await acting.answer(question, true)
+    // By then the guard is out.
+    await sleep(1_500)
+    await page.evaluate(SEND_SAVE)
+    await waitFor('the post', () => acting.site.posts.length === 1)
+    if (html === FRAMED_SAVE) await page.evaluate(UNSIGN)
+    // The call would wait for the answer to a second question.
+    const submitted = await Promise.race([calling, waitFor('a second question', () => acting.questions[1]).then(() => 'asked again', () => 'no question')])
+    assert.equal(submitted, true)
+    assert.deepEqual([acting.questions.length, paths(acting), wasHanded(acting)], [1, ['/posted'], false])
+  })
+}
+
+test('the form of a click is watched again after the user has had the page once', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 1_500 })
+  const page = await acting.open(given(FRAMED_SAVE))
+  const calling = acting.act([click('#save')])
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await mark(acting)
+  await page.evaluate(UNSIGN)
+  const again = await acting.question(1)
+  await page.evaluate(SIGN)
+  await acting.answer(again, true)
+  await sleep(1_000)
+  await page.evaluate(`${SEND_SAVE}; ${UNSIGN}`)
+  const submitted = await Promise.race([calling.then(({ results }) => results[0]?.submitted), waitFor('a third question', () => acting.questions[2]).then(() => 'asked again', () => 'no question')])
+  assert.equal(submitted, true)
+  assert.deepEqual([acting.questions.length, paths(acting)], [2, ['/posted']])
+})
+
+test('a click fails as one that nobody knows the end of when the user sends its form and the page removes it', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(scripted(FRAMED_SAVE, `by('form').onsubmit = () => setTimeout(() => by('form').remove(), 50)`))
+  const failed = acting.fails(409, 'approval_stale', [click('#save')])
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await mark(acting)
+  await page.click('#save')
+  await waitFor('the end of the form', () => page.evaluate(`!document.getElementById('form')`))
+  await page.evaluate(UNSIGN)
+  assert.match((await failed).message, /was with the user.*does not know.*Read the content/)
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+})
+
+test('a form call fails as one that nobody knows the end of when the page leaves while the user has it', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(given('<form id="order" method="post" action="/posted"><input name="a"><button type="button" id="send">Send</button></form>'))
+  const failed = acting.formFails(409, 'approval_stale', { fields: [{ selector: '[name=a]', value: 'w' }], submit: { selector: '#send' } })
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await mark(acting)
+  await page.evaluate(`document.getElementById('order').requestSubmit()`)
+  assert.match((await failed).message, /was with the user.*does not know.*Read the content/)
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['a=w']])
+})
+
+test('a click fails with approval_stale when its button goes away while a challenge passes by itself', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 4_000 })
+  const page = await acting.open(given(SAVE))
+  const failed = acting.fails(409, 'approval_stale', [click('#save')])
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await sleep(1_000)
+  await page.evaluate(`document.getElementById('save').remove(); ${UNSIGN}`)
+  const { message } = await failed
+  assert.match(message, /does not know.*Read the content/)
+  assert.doesNotMatch(message, /with the user/)
+  assert.deepEqual([acting.questions.length, acting.site.posts], [1, []])
+})
+
 test('nobody is told that the user had the page when a challenge has passed by itself and the held form is gone', async (t) => {
   const acting = await start(t, { challengeGraceMs: 3_000 })
   const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
@@ -306,4 +422,62 @@ test('a form call tells that its form went out after a challenge', async (t) => 
   await acting.answer(await acting.question(1), true)
   assert.equal((await calling).submitted, true)
   assert.deepEqual(acting.site.posts.map(({ body }) => body), ['a=w'])
+})
+
+const hidden = (id: string): string => `<form id="${id}" method="post" action="/posted" target="${id}-frame"><input type="hidden" name="${id}" value="buy"></form><iframe name="${id}-frame"></iframe>`
+
+test('the user is asked about a second held form of a new page also when a challenge comes with the first question', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 8_000 })
+  const next = scripted(hidden('order') + hidden('other'), `setTimeout(() => { by('order').requestSubmit(); by('other').requestSubmit() }, 700)`)
+  await acting.open(given(`<a id="go" href="${next.replaceAll('"', '&quot;')}">Go</a>`))
+  const calling = acting.act([click('#go'), wait(1_500)])
+  const first = await acting.question()
+  await acting.page.evaluate(SIGN)
+  await acting.answer(first, true)
+  const second = await acting.question(1)
+  const targets = [first, second].map(({ summary }) => (summary as { fields: Array<{ name: string }> }).fields.map(({ name }) => name))
+  assert.deepEqual([targets, acting.site.posts], [[['order'], ['other']], []])
+  await acting.answer(second, true)
+  await waitFor('the second form', () => acting.site.posts.length === 1)
+  await acting.page.evaluate(UNSIGN)
+  // The first one has not gone out, so its answer is over with the challenge as always.
+  await acting.answer(await acting.question(2), true)
+  await calling
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [3, ['other=buy', 'order=buy']])
+})
+
+for (const [what, order] of [['stays', FRAMED_ORDER], ['leaves', ORDER]] as const) {
+  test(`a held form counts as sent when the page sends it during a picture task and ${what}`, async (t) => {
+    const acting = await start(t)
+    const page = await acting.open(scripted(order + GO, onGo(`by('order').requestSubmit()`)))
+    const calling = acting.act([click('#go'), wait(1)])
+    const question = await acting.question()
+    await page.evaluate(GRID)
+    await acting.answer(question, true)
+    await mark(acting)
+    await page.evaluate(`document.getElementById('order').requestSubmit()`)
+    await waitFor('the post', () => acting.site.posts.length === 1)
+    if (what === 'stays') await page.evaluate(`document.getElementById('grid').remove()`)
+    const { results } = await calling
+    assert.deepEqual([results.length, results[0]?.submitted], [2, true])
+    assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+  })
+}
+
+test('the user is asked about a form of the page in a frame that it has sent into the frame of a service', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '<iframe src="about:blank"></iframe>')
+  const inner = scripted(ORDER, `onmessage = () => by('order').requestSubmit()`)
+  const page = await acting.open(scripted(`<iframe src="${SERVICES.reCAPTCHA}" width="90" height="60"></iframe>${GO}`, onGo(`frames[0][0].postMessage('', '*')`)))
+  await waitFor('the inner frame', () => page.frames().length === 3)
+  const address = acting.site.url.replace('127.0.0.1', 'localhost') + inner
+  await page.evaluate(`void (frames[0][0].location = ${JSON.stringify(address)})`)
+  const frame = await waitFor('the page in it', () => page.frames().find((one) => one.url().startsWith('http://localhost')))
+  await frame.waitForLoadState()
+  const calling = acting.act([click('#go')])
+  const question = await acting.question()
+  assert.deepEqual(acting.site.posts, [])
+  await acting.answer(question, true)
+  assert.equal((await calling).results[0]?.submitted, true)
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
 })
