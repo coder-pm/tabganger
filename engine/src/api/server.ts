@@ -1,9 +1,10 @@
-import type { ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import Fastify from 'fastify'
 import { errorFields } from '../errors.ts'
+import type { Limits } from '../limits.ts'
 import { log } from '../log.ts'
 import type { StateMessage } from '../protocol.ts'
 import { within } from '../time.ts'
@@ -33,6 +34,7 @@ declare module 'fastify' {
 export class ApiServer {
   readonly #host: ApiHost
   readonly #token: () => string
+  readonly #limits: Limits
   /** One for each call that passed the gate and has no answer yet. */
   readonly #calls = new Set<AbortController>()
   /** Servers that still answer. All but the current one take no new connections. */
@@ -43,9 +45,10 @@ export class ApiServer {
   /** Set when the engine stops. */
   #closed: EndedError | null = null
 
-  constructor(options: { host: ApiHost; token: () => string; port: number }) {
+  constructor(options: { host: ApiHost; token: () => string; port: number; limits: Limits }) {
     this.#host = options.host
     this.#token = options.token
+    this.#limits = options.limits
     this.#view = { listening: false, port: options.port, error: null }
   }
 
@@ -121,6 +124,16 @@ export class ApiServer {
         this.#token(),
       )
 
+    // Node would tell the client to send its body before the gate has seen the request.
+    const waiting = new WeakSet<ServerResponse>()
+    const refuse = async (request: FastifyRequest, reply: FastifyReply, error: ApiError): Promise<FastifyReply> => {
+      // A client that still waits for its sign to go on sends nothing.
+      const isRead = waiting.has(reply.raw) || (await dropBody(request.raw, this.#limits))
+      // What is left of the body would be taken for the next request.
+      if (!isRead) reply.header('connection', 'close')
+      return sendError(reply, error)
+    }
+
     const server = Fastify({
       // It would write URLs and headers.
       logger: false,
@@ -136,15 +149,13 @@ export class ApiServer {
       // A URL that can't be decoded never reaches a hook.
       frameworkErrors: (error, request, reply) => {
         prepare(request, reply)
-        void sendError(reply, gate(request) ?? frameworkError(error))
+        void refuse(request, reply, gate(request) ?? frameworkError(error))
       },
       clientErrorHandler: answerBrokenRequest,
     })
     server.removeContentTypeParser('text/plain')
     // Node would refuse an Expect header it does not know by itself.
     server.server.on('checkExpectation', (request, response) => server.routing(request, response))
-    // Node would tell the client to send its body before the gate has seen the request.
-    const waiting = new WeakSet<ServerResponse>()
     server.server.on('checkContinue', (request, response) => {
       waiting.add(response)
       server.routing(request, response)
@@ -159,7 +170,7 @@ export class ApiServer {
       const refusal = gate(request) ?? this.#closed
       if (refusal) return done(refusal)
       request.caller = this.#openCall(reply.raw)
-      if (waiting.has(reply.raw)) reply.raw.writeContinue()
+      if (waiting.delete(reply.raw)) reply.raw.writeContinue()
       done()
     })
     server.addHook('preHandler', (request, _reply, done) => {
@@ -171,9 +182,9 @@ export class ApiServer {
       if (!server.server.listening) reply.header('connection', 'close')
       done()
     })
-    server.setErrorHandler((error: FastifyError, _request, reply) => sendError(reply, frameworkError(error)))
-    server.setNotFoundHandler((_request, reply) =>
-      sendError(reply, new ApiError('not_found', 'The API has no such call. Check the method and the path.')),
+    server.setErrorHandler((error: FastifyError, request, reply) => refuse(request, reply, frameworkError(error)))
+    server.setNotFoundHandler((request, reply) =>
+      refuse(request, reply, new ApiError('not_found', 'The API has no such call. Check the method and the path.')),
     )
     void server.register(
       (routes, _options, done) => {
@@ -222,6 +233,32 @@ function prepare(request: FastifyRequest, reply: FastifyReply): void {
 
 function sendError(reply: FastifyReply, error: ApiError): FastifyReply {
   return reply.code(error.status).send(errorBody(error))
+}
+
+/**
+ * Reads the rest of the body and throws it away. A client that is still writing when the connection
+ * closes can lose the answer. Resolves to false when the body goes on after the limits. Never rejects.
+ */
+function dropBody(request: IncomingMessage, { refusedBodyMs, refusedBodyBytes }: Limits): Promise<boolean> {
+  const { headers } = request
+  const hasBody = Number(headers['content-length'] ?? 0) > 0 || headers['transfer-encoding'] !== undefined
+  if (!hasBody || request.complete || request.destroyed) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let size = 0
+    const end = (isRead: boolean): void => {
+      clearTimeout(timer)
+      request.off('data', count).off('end', ended).off('close', ended)
+      request.pause()
+      resolve(isRead)
+    }
+    const count = (chunk: Buffer): void => {
+      size += chunk.length
+      if (size > refusedBodyBytes) end(false)
+    }
+    const ended = (): void => end(true)
+    const timer = setTimeout(() => end(false), refusedBodyMs)
+    request.on('data', count).on('end', ended).on('close', ended)
+  })
 }
 
 /** Puts the framework's own errors into the words of the API. Its messages can quote the request. */

@@ -18,7 +18,8 @@ const SHOW_ONE_TAB_LIMIT_MS = 1_000
 const OPEN_TAB_LIMIT_MS = 10_000
 const CLOSE_TAB_LIMIT_MS = 5_000
 const CLOSE_LIMIT_MS = 10_000
-// How long the browser may take to end by itself after its last tab was closed.
+// How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
+// without a window, so the session closes it then.
 const LAST_TAB_GRACE_MS = 500
 // The longest file name that macOS and Linux take, in bytes.
 const MAX_FILE_NAME = 255
@@ -167,6 +168,8 @@ export class PatchrightSession implements BrowserSession {
   /** The last look for the last tab. Never rejects. */
   #replacing: Promise<void> = Promise.resolve()
   #closing: Promise<void> | null = null
+  /** How many new tabs were asked for and have not come yet. */
+  #opening = 0
 
   private constructor(
     context: BrowserContext,
@@ -210,7 +213,11 @@ export class PatchrightSession implements BrowserSession {
     for (const download of downloads) void session.#take(download)
     context.on('dialog', (dialog) => void session.#answer(dialog))
     context.off('dialog', quiet)
+    for (const page of context.pages()) session.#watchEnd(page)
+    // The only tab can be gone already.
+    void session.#endWithoutTab()
     context.on('page', (page) => {
+      session.#watchEnd(page)
       session.#adopting.set(
         page,
         session.#adopt(page).catch((error: unknown) => log.warn('a new tab was not looked at', errorFields(error))),
@@ -292,9 +299,31 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async #newPage(): Promise<Page> {
-    // Closing the last tab normally ends the browser. Asking a dying browser for a tab is a race.
-    if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
-    return this.context.newPage()
+    // From here on the session does not close a browser without a tab.
+    this.#opening++
+    try {
+      // On Linux the browser ends with its last tab. Asking a dying browser for a tab is a race.
+      if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
+      if (this.#closing) throw new Error('the browser is closing')
+      return await this.context.newPage()
+    } finally {
+      this.#opening--
+      if (this.#hasNoTab) void this.#endWithoutTab()
+    }
+  }
+
+  get #hasNoTab(): boolean {
+    return this.context.pages().length === 0 && this.#opening === 0 && !this.#closing && !this.#gone.signal.aborted
+  }
+
+  #watchEnd(page: Page): void {
+    page.once('close', () => void this.#endWithoutTab())
+  }
+
+  /** Closes a browser that goes on without a tab. Nobody could see it and its profile would count as open. */
+  async #endWithoutTab(): Promise<void> {
+    if (!this.#hasNoTab || (await within(this.#ended, LAST_TAB_GRACE_MS))) return
+    if (this.#hasNoTab) await this.close()
   }
 
   /** Settles like the work, or rejects when the browser ends first. */

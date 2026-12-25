@@ -40,3 +40,10 @@ export function parseKey(name: string): string | null {
   const combination = `${MODIFIERS.get(modifier)}+${key === 'a' ? 'A' : NAMES.get(key)}`
   return COMBINATIONS.has(combination) ? combination : null
 }
+
+/** The keys that put the caret at the end of the text in a field with one line (`text`) or with several. */
+export function textEndKey(platform: NodeJS.Platform, kind: 'text' | 'lines' | 'editable'): string {
+  if (platform !== 'darwin') return 'Control+End'
+  // The arrow down would step the value of a number field down.
+  return kind === 'text' ? 'Meta+ArrowRight' : 'Meta+ArrowDown'
+}

@@ -75,6 +75,24 @@ test('a page that only writes a line break in its own way does not stop the typi
   }
 })
 
+test('a line break does not stop the typing in a field that did not hold the text before it', async (t) => {
+  const acting = await startActing(t)
+  const text = 'teh one\ntwo\nthree'
+  await t.test('an editor that takes each key out of a hidden field', async () => {
+    const tab = await acting.openNext(page('<textarea id="text" style="opacity:0"></textarea><pre id="shown"></pre>', `by('text').oninput = () => { by('shown').textContent += by('text').value; by('text').value = '' }`))
+    const { results } = await acting.act([type('#text', text)])
+    assert.deepEqual(results, [{ type: 'type', differs: 'text' }])
+    assert.equal(await tab.textContent('#shown'), text)
+  })
+  await t.test('a page that corrects a word', async () => {
+    const tab = await acting.openNext(page(AREA, `by('text').oninput = () => { by('text').value = by('text').value.replace('teh ', 'the ') }`))
+    const { results } = await acting.act([type('#text', text)])
+    assert.deepEqual(results, [{ type: 'type', differs: 'text' }])
+    assert.equal(await tab.inputValue('#text'), text.replace('teh', 'the'))
+  })
+  assert.deepEqual(acting.site.posts, [])
+})
+
 test('a line break is added at the end of a text area that has a text', async (t) => {
   const acting = await startActing(t)
   const tab = await acting.open(page('<textarea id="text">zero</textarea>'))

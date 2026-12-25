@@ -136,7 +136,7 @@ export class Engine implements ApiHost {
         this.#note({ profileId, action, url: pageUrl === undefined ? undefined : loggedAddress(pageUrl), tabId, outcome: 'ok', kind: shown })
       },
     })
-    this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port })
+    this.#api = new ApiServer({ host: this, token: () => this.#config.token, port: options.config.port, limits: this.limits })
   }
 
   /**

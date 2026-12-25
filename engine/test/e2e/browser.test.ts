@@ -71,6 +71,41 @@ test('after the last tab is closed the profile opens again', async (t) => {
   await firstTab(engine.context(profileId)).goto('about:blank')
 })
 
+test('a browser that goes on without a window is closed after its last tab', async (t) => {
+  const engine = await startLiveEngine(t, tempDir(t))
+  // On macOS a browser always goes on. Here it needs a switch that the engine never gives it.
+  const { chromium } = await import('patchright')
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
+    launch(folder, { ...options, args: [...(options.args ?? []), '--keep-alive-for-test'] }),
+  )
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const { pid } = engine.profile(profileId) ?? {}
+  assert.ok(pid)
+
+  // A tab that comes in time keeps the browser.
+  await firstTab(engine.context(profileId)).close()
+  await engine.ok({ type: 'profile.open', profileId })
+  await sleep(1_500)
+  assert.deepEqual([engine.profile(profileId)?.status, engine.profile(profileId)?.pid, engine.driver.launches], ['running', pid, 1])
+
+  await firstTab(engine.context(profileId)).close()
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+  assert.equal(isAlive(pid), false)
+
+  // At any moment of the end the profile opens, in the old browser or in a new one.
+  for (const ms of [300, 450, 500, 550, 600, 700]) {
+    await engine.ok({ type: 'profile.open', profileId })
+    await firstTab(engine.context(profileId)).close()
+    await sleep(ms)
+    await engine.ok({ type: 'profile.open', profileId })
+    await sleep(700)
+    assert.equal(engine.profile(profileId)?.status, 'running', `${ms} ms`)
+    await firstTab(engine.context(profileId)).goto('about:blank')
+  }
+})
+
 test('a browser that is killed from outside leaves the profile stopped', async (t) => {
   const root = tempDir(t)
   const dataDir = join(root, 'data')

@@ -17,6 +17,10 @@ const SCROLL_MS = 500
 const STILL_STEPS = 3
 /** Time for the page to react, for example with a header that comes back at the top. */
 const REACT_MS = 200
+/** How long the way back may take on a page that does not stay where it was put. */
+const BACK_LIMIT_MS = 1_500
+/** So often in a row the page has to be in its place. */
+const BACK_LOOKS = 2
 
 /** Sizes in CSS pixels. */
 export interface PageSize {
@@ -52,6 +56,8 @@ interface Scroller {
   scrollBy(distance: number): void
   /** Scrolls the page to the place and every box that got the wheel to where it was. */
   putBack(place: Place): void
+  /** Whether all of them are still where `putBack` got them to. */
+  isBack(): boolean
   /** Leaves the page as it is now. */
   leave(): void
 }
@@ -92,6 +98,9 @@ const SCROLLER = `(() => {
   // Not passive, so that it runs before the box moves.
   addEventListener('wheel', note, { capture: true, passive: false })
   const leave = () => removeEventListener('wheel', note, { capture: true })
+  const page = document.scrollingElement ?? root
+  const placesNow = () => [page, ...boxes.keys()].flatMap((box) => [box.scrollLeft, box.scrollTop])
+  let places = []
   return {
     point: (field) => {
       const isOver = (x, y) => field && x > field.left - 1 && x < field.right + 1 && y > field.top - 1 && y < field.bottom + 1
@@ -107,7 +116,10 @@ const SCROLLER = `(() => {
       leave()
       for (const [box, was] of boxes) box.scrollTo({ ...was, behavior: 'instant' })
       scrollTo({ ...place, behavior: 'instant' })
+      // Not the place itself: a page can be too short for it by now.
+      places = placesNow()
     },
+    isBack: () => placesNow().every((now, n) => Math.abs(now - places[n]) < 1),
     leave,
   }
 })()`
@@ -127,10 +139,19 @@ export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limi
   let pointed = false
   /** The page can have a challenge now. */
   let isHeldUp = false
-  const putBack = async (): Promise<void> => {
+  const putBack = (): Promise<void> => page.evaluate(([scroller, place]) => scroller.putBack(place), [scroller, back] as const)
+  /** Some systems apply the last turn of the wheel only after the way back, so the page has to stay there. */
+  const goBack = async (step: Step): Promise<void> => {
+    const end = Date.now() + BACK_LIMIT_MS
     // Out of the window. In it, the mouse could keep a menu or a preview open in the picture.
-    if (pointed) await pointer.move({ x: -1, y: -1 })
-    await page.evaluate(([scroller, place]) => scroller.putBack(place), [scroller, back] as const)
+    if (pointed) await step(() => pointer.move({ x: -1, y: -1 }))
+    await step(putBack)
+    for (let looks = 0; looks < BACK_LOOKS && Date.now() + REACT_MS <= end; looks++) {
+      await step(() => sleep(REACT_MS))
+      if (await step(() => page.evaluate((scroller) => scroller.isBack(), scroller))) continue
+      await step(putBack)
+      looks = -1
+    }
   }
   try {
     let end = Date.now() + limits.lazyMs
@@ -184,13 +205,12 @@ export async function loadLazyContent(pointer: Pointer, step: Step, limits: Limi
       if (size.height <= height || steps === 0 || Date.now() >= end) break
     }
     await pass()
-    await step(putBack)
-    await step(() => sleep(REACT_MS))
+    await goBack(step)
   } catch (error) {
     // Nothing is scrolled in a page with a challenge.
     if (isHeldUp) await restore(page, scroller.evaluate((scroller) => scroller.leave()))
     // Another page has a place of its own.
-    else if (!(error instanceof ApiError && error.code === 'page_changed')) await restore(page, putBack())
+    else if (!(error instanceof ApiError && error.code === 'page_changed')) await restore(page, goBack((work) => work()), BACK_LIMIT_MS + REACT_MS)
     throw error
   } finally {
     network.stop()

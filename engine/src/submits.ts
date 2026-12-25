@@ -497,6 +497,12 @@ export class Submits {
       asked = true
       this.#allowed = await this.#askAbout(frame, await this.#countBeside(frame, this.#countOptions(frame.page()), false), lost)
       const { id, passed } = this.#allowed
+      // One can have come while the user was asked. What the user has allowed does not outlast it when the user
+      // got the page, and nobody knows then what has become of the form.
+      if (handsOver && (await this.#passChallenge(frame.page())) && this.#wasOut) {
+        if (await this.hasPassed()) continue
+        throw this.stale()
+      }
       await this.#step(() => this.#giveGesture(frame))
       if (this.#leaves(frame.page())) throw this.stale()
       const outcome = await this.input(() => this.#read(frame, 'release', id))

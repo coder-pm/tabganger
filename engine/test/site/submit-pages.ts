@@ -113,8 +113,8 @@ const WITNESS = `<script>for (const type of ['mousedown', 'keydown']) addEventLi
 
 const page = (title: string, body: string): { title: string; body: string } => ({ title, body })
 
-const itself = (target: string): string =>
-  `<form method="post" action="/posted" target="${target}"><input name="a" value="1"></form><script>addEventListener('load', () => setTimeout(() => document.forms[0].requestSubmit(), 150))</script>`
+const itself = (target: string, ms: number): string =>
+  `<form method="post" action="/posted" target="${target}"><input name="a" value="1"></form><script>addEventListener('load', () => setTimeout(() => document.forms[0].requestSubmit(), ${ms}))</script>`
 
 /** The bodies of the pages with forms to send, by their paths. */
 export const SUBMIT_PAGES: Record<string, { title: string; body: string }> = {
@@ -129,6 +129,7 @@ export const SUBMIT_PAGES: Record<string, { title: string; body: string }> = {
   '/submit/kinds': page('Kinds', KINDS),
   '/submit/summary': page('Summary', SUMMARY),
   // Sends its form by itself a moment after the load.
-  '/submit/itself': page('Itself', itself('_self')),
-  '/submit/itself/blank': page('Itself', itself('_blank')),
+  '/submit/itself': page('Itself', itself('_self', 150)),
+  // Late enough for the guard to be there also on a slow computer.
+  '/submit/itself/blank': page('Itself', itself('_blank', 1_500)),
 }

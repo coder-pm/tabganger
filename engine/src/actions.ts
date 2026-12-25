@@ -15,7 +15,7 @@ import type { Happened, Happenings } from './happenings.ts'
 import { oneLine, withoutCase } from './hide.ts'
 import { seededRandom } from './human.ts'
 import type { Job, Step } from './jobs.ts'
-import { parseKey } from './keys.ts'
+import { parseKey, textEndKey } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { callPage } from './page-call.ts'
@@ -324,12 +324,12 @@ export class Runner<T> {
     const { submits } = this.#tools
     await submits.noteTyping(frame)
     await this.hand.with(element, () => callPage(frame, 'beforeTyping', element, clear))
-    if (!clear) await this.hand.pressKeyIn(element, 'TextEnd')
+    if (!clear) await this.hand.pressKeyIn(element, textEndKey(process.platform, kind))
     else if (await this.#hasText(element)) {
       await this.hand.pressKeyIn(element, 'Control+A')
       await this.hand.pressKeyIn(element, 'Backspace')
     }
-    await this.hand.typeText(element, lines, pauses, kind === 'lines', (typed) => this.#mustHold(frame, typed))
+    await this.hand.typeText(element, lines, pauses, kind === 'lines', (typed, press) => this.#breakLine(frame, typed, press))
     // The last character may have led to another page.
     if (this.#tools.happenings.leaving) return
     const differs = await this.#step(() => callPage(frame, 'afterTyping', lines).catch(() => null))
@@ -337,10 +337,18 @@ export class Runner<T> {
     return differs ?? undefined
   }
 
-  /** Many pages send at Enter, some of them also with Shift. Fails when the text has left the field, so that the rest is not sent as another one. */
-  async #mustHold(frame: Frame, typed: string): Promise<void> {
+  /**
+   * Many pages send at Enter, some of them also with Shift. Fails when the text leaves the field at this
+   * break, so that the rest is not sent as another one. A field that did not hold the text before is that
+   * of an editor that takes each key or of a page that corrects words.
+   */
+  async #breakLine(frame: Frame, typed: string, press: () => Promise<void>): Promise<void> {
     // A page that is gone is noticed at the next key.
-    if (this.#tools.happenings.leaving || (await this.#step(() => callPage(frame, 'holdsTyped', typed).catch(() => true)))) return
+    const holds = async (): Promise<boolean> =>
+      this.#tools.happenings.leaving || this.#step(() => callPage(frame, 'holdsTyped', typed).catch(() => true))
+    const didHold = await holds()
+    await press()
+    if (!didHold || (await holds())) return
     await this.#step(() => callPage(frame, 'afterTyping', typed, true).catch(() => null))
     await this.#tools.submits.noteTyped(frame)
     throw new ApiError(

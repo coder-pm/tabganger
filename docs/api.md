@@ -342,7 +342,9 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 
 `type` never presses Enter, so it does not send a form that way. In a `textarea` a line break goes in as text and the page gets no key event for it. In an editable element it is typed as Shift+Enter. In a field with one line it gets 400 `bad_request`. To press Enter, use `press`.
 
-After each line break the engine reads the field. Some pages send a text at every Enter, also with Shift. If the text before the break is not in the field any more, the engine stops typing and the call gets 409 `page_changed` with a message that says so. The tab stays open. The page may have sent that text, so read the content before you do anything else. Only letters and digits are compared. A page that changes a word by itself while it is typed can stop the typing too.
+The engine reads the field before and after each line break. Some pages send a text at every Enter, also with Shift. If the text typed so far was in the field before the break and is not there after it, the engine stops typing and the call gets 409 `page_changed` with a message that says so. The tab stays open. The page may have sent that text, so read the content before you do anything else. Only letters and digits are compared. A page that changes a word at the break itself can stop the typing too.
+
+If the field did not hold the text before the break, the engine types on. This happens in an editor that takes each key out of a hidden field and on a page that corrects a word while it is typed. The engine can't tell there whether the page sends at a line break. See [What is not caught](#what-is-not-caught).
 
 `type` does not work for dates, times, colours and sliders. Click them and use `press`.
 
@@ -527,7 +529,7 @@ The call waits for the answer. That time does not count towards `timeoutMs`. Wit
 - If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. The text of a secret field is not allowed there. Only letters and digits are compared then, with their accents and vowel signs. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
 - If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked.
 
-In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) comes after the user allowed the form, the user gets the page and can send the form by hand. The engine does not see that. If the page or the form is another one after the challenge, the call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent. Read the content first.
+In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) comes after the user allowed the form, the user gets the page and can send the form by hand. The engine does not see that. If the page or the form is another one after the challenge or if a script had sent the form, the call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent. Read the content first.
 
 Another form of the same call can have been sent before an error. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. It also goes for 503 `shutting_down` when the engine stops and for 401 `unauthorized` when the token changes during the call. If a call ends while the page can't say whether it got the form that the user allowed, `submitted` is `true` too, because the form can be on its way. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
 
@@ -597,9 +599,11 @@ Some ways to send data can't be told from other things a page does all the time.
 - the text is in a closed shadow root
 - the button that sends is in a `toolbar`, a `menubar` or a `tablist` that comes before all texts that count
 - an editable element sends at every Enter, also with Shift. The first line of a text with a line break goes out then. The engine stops typing after it, see [Typing](#typing).
+- an editor takes each key out of its field, or a page changes what is typed, and it sends at every Enter, also with Shift. The engine does not notice it at the line break and types on, so each line can go out by itself.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a page sends its own form while it loads. This is also true for a page or a tab that a click has opened and for a new frame.
+- a page sends a form by itself right after it has loaded. The form can go out before the engine has reached the new page.
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open

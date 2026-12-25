@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BLOCK, given, MARKS, SECTION, sectionColour } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
-import { assertNothingLeft, checkBlocks, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
+import { assertNothingLeft, checkBlocks, checkLongPage, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel } from '../helpers/png.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -227,6 +227,80 @@ test('a capture that ends early leaves the page where it was', async (t) => {
   await agent.fails(500, 'internal', 'POST', path, { body })
   assert.equal(turns, 4)
   assert.equal(await page.evaluate('scrollY'), top)
+})
+
+/** The page moves a moment after it was put back to `top` from far below, `times` times. Notes when it was put back. */
+const moving = (top: number, times: number): string => `{
+  let [isDeep, left] = [false, ${times}]
+  globalThis.returns = []
+  addEventListener('scroll', () => {
+    if (scrollY > 6000) isDeep = true
+    if (!isDeep || scrollY !== ${top}) return
+    returns.push(performance.now())
+    if (left-- > 0) setTimeout(() => scrollTo(0, ${top + 7}), 100)
+  })
+}`
+
+test('a page that moves a moment after it was put back is put back again', async (t) => {
+  const all = await setupCaptures(t)
+  const { agent, site, newest } = all
+  const onScreen = await measureColours(all)
+  const { id } = await agent.openTab('work', `${site.url}/long?n=12`)
+  const page = newest()
+  const { height, scale } = await windowOf(page)
+  const path = `/tabs/${id}/capture`
+  await page.evaluate(moving(0, 1))
+  const image = decodePng((await agent.capture(path, { format: 'png' })).bytes)
+  checkLongPage(image, onScreen, { count: 12, windowHeight: height, scale })
+  assert.equal(await page.evaluate('scrollY'), 0)
+
+  // The same after an error of the browser far down in the page.
+  await page.reload()
+  await page.evaluate(`scrollTo(0, ${SECTION})`)
+  await page.evaluate(moving(SECTION, 1))
+  const wheel = page.mouse.wheel.bind(page.mouse)
+  page.mouse.wheel = async (x, y) => {
+    if (Number(await page.evaluate('scrollY')) > 6_000) throw new Error('secret-marker')
+    await wheel(x, y)
+  }
+  await agent.fails(500, 'internal', 'POST', path, { body: { format: 'png', fullPage: false } })
+  assert.equal((await page.evaluate<number[]>('returns')).length, 2)
+  assert.equal(await page.evaluate('scrollY'), SECTION)
+})
+
+test('a box that moves a moment after it was put back is put back again', async (t) => {
+  const { agent, site, newest } = await setupCaptures(t)
+  const { id } = await agent.openTab('work', `${site.url}/tall?with=menu`)
+  const page = newest()
+  await page.evaluate(`{
+    const menu = document.getElementById('menu')
+    let [hasMoved, isDone] = [false, false]
+    menu.addEventListener('scroll', () => {
+      if (menu.scrollTop > 0) hasMoved = true
+      else if (hasMoved && !isDone) isDone = setTimeout(() => menu.scrollTo(0, 7), 100)
+    })
+  }`)
+  // It opens under the mouse, so that it gets the wheel.
+  const wheel = page.mouse.wheel.bind(page.mouse)
+  page.mouse.wheel = async (x, y) => {
+    await page.evaluate(`document.getElementById('menu').hidden = false`)
+    await sleep(100)
+    await wheel(x, y)
+  }
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png', fullPage: false })
+  assert.ok(Number(await page.getAttribute('#menu', 'title')) > 0, 'the wheel has turned the menu')
+  assert.equal(await page.evaluate(`document.getElementById('menu').scrollTop`), 0)
+})
+
+test('a page that never stays where it was put does not hold a capture', async (t) => {
+  const { agent, site, newest } = await setupCaptures(t)
+  const { id } = await agent.openTab('work', `${site.url}/long?n=12`)
+  const page = newest()
+  await page.evaluate(moving(0, 1_000))
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png' })
+  const returns = await page.evaluate<number[]>('returns')
+  const took = (returns.at(-1) ?? 0) - (returns[0] ?? 0)
+  assert.ok(returns.length > 2 && took < 2_000, `${returns.length} times in ${took} ms`)
 })
 
 test('the next call on a tab waits for the end of a picture that nobody wants any more', async (t) => {

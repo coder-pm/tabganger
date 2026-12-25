@@ -152,6 +152,34 @@ for (const [what, action] of [['a click', click('#save')], ['a key', { type: 'pr
   })
 }
 
+test('a form that a script sends is not let go when a challenge comes while the user is asked', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
+  const failed = acting.fails(409, 'approval_stale', [click('#go')])
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await mark(acting)
+  await page.evaluate(UNSIGN)
+  const { message, submitted } = await failed
+  assert.match(message, /was with the user.*does not know.*Read the content/)
+  assert.deepEqual([submitted, acting.questions.length, acting.site.posts], [undefined, 1, []])
+})
+
+test('a form that comes with a picture task goes out after the task', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
+  const calling = acting.act([click('#go')])
+  const question = await acting.question()
+  await page.evaluate(GRID)
+  await acting.answer(question, true)
+  await mark(acting)
+  assert.deepEqual(acting.site.posts, [])
+  await page.evaluate(`document.getElementById('grid').remove()`)
+  assert.equal((await calling).results[0]?.submitted, true)
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+})
+
 test('a form is sent once when the answer to it is a challenge', async (t) => {
   const acting = await start(t)
   await acting.open(given(`<form action="/given"><input type="hidden" name="body" value="<script>${SIGN}</script>"><button id="save">Save</button></form>`))

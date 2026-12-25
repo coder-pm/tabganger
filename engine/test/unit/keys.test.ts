@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { needsShift, parseKey } from '../../src/keys.ts'
+import { needsShift, parseKey, textEndKey } from '../../src/keys.ts'
 
 const ALLOWED: Record<string, string[]> = {
   Enter: ['Enter', 'enter', 'ENTER', 'Return', 'NumpadEnter', 'numpadenter', '\r', '\n'],
@@ -68,4 +68,10 @@ test('every other key is refused', () => {
 
 test('capital letters and the upper signs of a key need Shift', () => {
   assert.equal([...'aA1!zZ-_=+[{;:/?`~é É'].filter(needsShift).join(''), 'A!Z_+{:?~')
+})
+
+test('the key for the end of a text goes by the system and the kind of the field', () => {
+  // On macOS the arrow down steps a number down, and the arrow right stays in its line.
+  assert.deepEqual((['text', 'lines', 'editable'] as const).map((kind) => textEndKey('darwin', kind)), ['Meta+ArrowRight', 'Meta+ArrowDown', 'Meta+ArrowDown'])
+  assert.deepEqual((['text', 'lines', 'editable'] as const).map((kind) => textEndKey('linux', kind)), ['Control+End', 'Control+End', 'Control+End'])
 })

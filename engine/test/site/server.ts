@@ -76,7 +76,7 @@ const TALL_EXTRAS: Record<string, string> = {
       })
     </script>`,
   // Changes its colour under the mouse.
-  card: `<style>#card { position: fixed; inset: 300px; background: ${sectionColour(4)} } #card:hover { background: ${MARKS.fixed} }</style>
+  card: `<style>#card { position: fixed; inset: 30%; background: ${sectionColour(4)} } #card:hover { background: ${MARKS.fixed} }</style>
     <div id="card"></div>`,
   // An image that starts after the load and never comes.
   waiting: `<img id="waiting"><script>addEventListener('load', () => { document.getElementById('waiting').src = '/silent' })</script>`,

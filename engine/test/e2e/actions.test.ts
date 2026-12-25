@@ -227,13 +227,20 @@ test('the mouse goes a way to its target and its events are real', async (t) => 
     assert.ok(moves.length >= 5, `${moves.length} moves`)
     const down = (await eventsOf(page, 'mousedown')).at(-1)
     const box = await page.locator(`#${id}`).boundingBox()
-    assert.ok(down && box && moves[0])
+    assert.ok(down && box)
     // Not always the last one: the pointer of the display itself sends one when a window opens.
-    const last = moves.findLast(({ x, y }) => Math.hypot(down.x - x, down.y - y) < 2)
+    const end = moves.findLastIndex(({ x, y }) => Math.hypot(down.x - x, down.y - y) < 2)
+    const last = moves[end]
     assert.ok(last, 'no move to the point of the click')
+    // The same at the start: such a move is further away from the next one than any step of the way.
+    let first = last
+    for (const move of moves.slice(0, end).reverse()) {
+      if (Math.hypot(first.x - move.x, first.y - move.y) > MAX_MOUSE_STEP + 1) break
+      first = move
+    }
     const [across, along] = [(down.x - box.x) / box.width, (down.y - box.y) / box.height]
     assert.ok(across > 0.2 && across < 0.8 && along > 0.1 && along < 0.9, `${across} ${along}`)
-    return { first: moves[0], last }
+    return { first, last }
   }
   const { last } = await check('start')
   const { first } = await check('link')

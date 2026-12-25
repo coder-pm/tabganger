@@ -33,7 +33,6 @@ const MOVE_LIMIT_MS = 500
 const KEY_PRESSES: Record<string, string> = {
   'Meta+A': 'ControlOrMeta+a',
   'Control+A': 'ControlOrMeta+a',
-  TextEnd: process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End',
 }
 
 type State = 'visible' | 'enabled' | 'editable' | 'stable'
@@ -275,9 +274,10 @@ export class Hand {
   /**
    * Types into whatever has the focus in the page of the element. That can be another field by then, as
    * with a code that has a field for each digit. A line break is a new line and never sends a form. With
-   * `insertsBreaks` it goes in as text, so that the page gets no key for it. `afterBreak` gets what was typed.
+   * `insertsBreaks` it goes in as text, so that the page gets no key for it. `atBreak` gets what was typed before
+   * a line break and what makes the break.
    */
-  async typeText(element: ElementHandle, text: string, pauses: number[], insertsBreaks: boolean, afterBreak: (typed: string) => Promise<void>): Promise<void> {
+  async typeText(element: ElementHandle, text: string, pauses: number[], insertsBreaks: boolean, atBreak: (typed: string, press: () => Promise<void>) => Promise<void>): Promise<void> {
     let due = performance.now()
     const characters = [...text]
     for (const [n, character] of characters.entries()) {
@@ -291,9 +291,9 @@ export class Hand {
       const pause = pauses[n] ?? 0
       const started = performance.now()
       const key = character === '\n' ? 'Shift+Enter' : character === ' ' ? 'Space' : character
-      if (character === '\n' && insertsBreaks) await this.#insertBreak(element)
-      else await this.pressKeyIn(element, key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
-      if (character === '\n') await afterBreak(characters.slice(0, n + 1).join(''))
+      const press = (): Promise<void> => this.pressKeyIn(element, key, pause < EXACT_PAUSE_MS ? 0 : pause * between(0.25, 0.45, this.#random))
+      if (character === '\n') await atBreak(characters.slice(0, n).join(''), insertsBreaks ? () => this.#insertBreak(element) : press)
+      else await press()
       due = (pause < EXACT_PAUSE_MS ? due : started) + pause
     }
   }

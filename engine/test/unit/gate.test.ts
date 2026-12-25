@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { connect } from 'node:net'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { checkRequest } from '../../src/api/gate.ts'
+import type { Limits } from '../../src/limits.ts'
 import type { Answer } from '../helpers/api.ts'
 import { Agent, assertError, rawRequest, sendRaw } from '../helpers/api.ts'
 import { tempDir } from '../helpers/cleanup.ts'
@@ -12,8 +14,8 @@ import { TestEngine } from '../helpers/in-process.ts'
 
 const AUTHORIZATION = `Authorization: Bearer ${TOKEN}`
 
-async function start(t: TestContext): Promise<{ engine: TestEngine; agent: Agent; host: string }> {
-  const engine = await new TestEngine(t, new FakeDriver(), tempDir(t)).start()
+async function start(t: TestContext, limits: Partial<Limits> = {}): Promise<{ engine: TestEngine; agent: Agent; host: string }> {
+  const engine = await new TestEngine(t, new FakeDriver(), tempDir(t), { limits }).start()
   const { port } = engine.state.api
   return { engine, agent: new Agent(port), host: `Host: 127.0.0.1:${port}` }
 }
@@ -257,4 +259,63 @@ test('every kind of answer has the safe headers and no CORS header', async (t) =
     else assertError(answer, status, code)
   }
   assert.deepEqual(engine.state.profiles.map(({ name }) => name), ['work', 'lab-a'])
+})
+
+/** Sends the first part of a request, looks after 300 ms whether an answer has come, and sends the rest. */
+async function inTwoParts(port: number, first: string, rest: string): Promise<{ early: string; answer: string }> {
+  const socket = connect({ port, host: '127.0.0.1' })
+  let answer = ''
+  socket.setEncoding('utf8').on('data', (chunk: string) => (answer += chunk))
+  socket.on('error', () => {})
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  socket.write(first)
+  await sleep(300)
+  const early = answer
+  socket.write(rest)
+  await closed
+  return { early, answer }
+}
+
+test('a refused request gets its answer when its body has been sent', async (t) => {
+  const { agent, host, engine } = await start(t)
+  const half = 'x'.repeat(1024 * 1024)
+  const json = 'Content-Type: application/json'
+  const whole = rawRequest('POST /v1/profiles HTTP/1.1', [host, json, `Content-Length: ${2 * half.length}`], half)
+  const chunk = `${half.length.toString(16)}\r\n${half}\r\n`
+  const inPieces = rawRequest('POST /v1/profiles HTTP/1.1', [host, AUTHORIZATION, json, 'Transfer-Encoding: chunked'], chunk + chunk)
+  const badPath = rawRequest('POST /v1/%zz HTTP/1.1', [host, json, `Content-Length: ${2 * half.length}`], half)
+  for (const [what, status, first, rest] of [
+    ['no token', 401, whole, half],
+    ['too large', 413, whole.replace(host, `${host}\r\n${AUTHORIZATION}`), half],
+    ['too large in pieces', 413, inPieces, `${chunk}0\r\n\r\n`],
+    ['bad path', 401, badPath, half],
+  ] as const) {
+    const { early, answer } = await inTwoParts(agent.port, first, rest)
+    assert.equal(early, '', what)
+    assert.match(answer, new RegExp(`^HTTP/1\\.1 ${status} `), what)
+  }
+  assert.deepEqual(engine.state.profiles, [])
+})
+
+test('a refused request whose body never ends or is very large gets its answer all the same', async (t) => {
+  const { agent, host } = await start(t, { refusedBodyMs: 1_000, refusedBodyBytes: 100_000 })
+  // The connection would stay open, but what comes next on it is not a request.
+  const head = `POST /v1/profiles HTTP/1.1\r\n${host}\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n`
+  const ask = async (body: string, start = head): Promise<{ answer: string; ms: number }> => {
+    const started = performance.now()
+    const { status } = await sendRaw(agent.port, start + body)
+    return { answer: String(status), ms: performance.now() - started }
+  }
+  const slow = await ask('x'.repeat(10))
+  assert.equal(slow.answer, '401')
+  assert.ok(slow.ms >= 900 && slow.ms < 4_000, `${slow.ms} ms`)
+  const large = await ask('x'.repeat(200_000))
+  assert.equal(large.answer, '401')
+  assert.ok(large.ms < 900, `${large.ms} ms`)
+  // Nothing comes from these two, so nothing is waited for.
+  for (const start of [rawRequest('POST /v1/profiles HTTP/1.1', [host]), rawRequest('POST /v1/profiles HTTP/1.1', [host, 'Expect: 100-continue', 'Content-Length: 1000000'])]) {
+    const fast = await ask('', start)
+    assert.equal(fast.answer, '401')
+    assert.ok(fast.ms < 900, `${fast.ms} ms`)
+  }
 })

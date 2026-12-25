@@ -34,8 +34,8 @@ export interface BrowserSession {
    */
   openTab(): Promise<Page>
   /**
-   * Closes a tab. The last tab of the browser is replaced by an empty one, because the browser ends
-   * with its last tab. Rejects when the tab does not close in time.
+   * Closes a tab. The last tab of the browser is replaced by an empty one, because a browser without a
+   * tab ends by itself or is closed. Rejects when the tab does not close in time.
    */
   closeTab(page: Page): Promise<void>
   /**

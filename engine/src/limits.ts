@@ -31,6 +31,9 @@ export interface Limits {
   /** The same after the call has ended, and how long that goes on. */
   challengeLateLookMs: number
   challengeLateMs: number
+  /** How long and how much of the body of a request that is refused is read before the answer. */
+  refusedBodyMs: number
+  refusedBodyBytes: number
   /** The activity log starts a new file when it is larger than this. */
   activityMaxBytes: number
   /** Actions in one call. */
@@ -91,6 +94,8 @@ export const DEFAULT_LIMITS: Limits = {
   challengeLookMs: 1_000,
   challengeLateLookMs: 30_000,
   challengeLateMs: 15 * 60_000,
+  refusedBodyMs: 2_000,
+  refusedBodyBytes: 16 * 1024 * 1024,
   activityMaxBytes: 5 * 1024 * 1024,
   actionsPerCall: 50,
   fieldsPerForm: 100,

@@ -176,6 +176,8 @@ test('the limits are the ones in the documentation', () => {
       challengeLookMs: DEFAULT_LIMITS.challengeLookMs,
       quietMs: DEFAULT_LIMITS.quietMs,
       submitMs: DEFAULT_LIMITS.submitMs,
+      refusedBodyMs: DEFAULT_LIMITS.refusedBodyMs,
+      refusedBodyBytes: DEFAULT_LIMITS.refusedBodyBytes,
       sliceHeight: DEFAULT_LIMITS.sliceHeight,
       slicePixels: DEFAULT_LIMITS.slicePixels,
       reactMs: DEFAULT_LIMITS.reactMs,
