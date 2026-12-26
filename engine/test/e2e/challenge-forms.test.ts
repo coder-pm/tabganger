@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -529,7 +529,12 @@ test('the user is asked about a form of the page in a frame that it has sent int
 })
 
 /** Resolves when the engine has seen a challenge. */
-const seen = ({ dataDir }: Acting): Promise<true> => waitFor('a challenge', () => readFileSync(join(dataDir, 'activity.log'), 'utf8').includes('challenge.seen') || null)
+const seen = ({ dataDir }: Acting): Promise<true> =>
+  waitFor('a challenge', () => {
+    const log = join(dataDir, 'activity.log')
+    // The engine writes the log a moment after the event.
+    return (existsSync(log) && readFileSync(log, 'utf8').includes('challenge.seen')) || null
+  })
 /** Waits for the question that comes after this many others. Only this many forms have gone out by then. */
 async function askedFirst(acting: Acting, before = 0, posts = 0): Promise<ApprovalRequest> {
   const next = await waitFor('a question or a post', () => acting.questions[before] ?? (acting.site.posts.length > posts ? 'sent' : null))
@@ -576,6 +581,24 @@ test('the user has the page after the answer when the challenge stays', async (t
   assert.equal(acting.questions.length, 1)
 })
 
+test('a form that follows an allowed one at once is asked about during a challenge', async (t) => {
+  const acting = await start(t, { submitMs: 2_000, challengeLookMs: 8_000, challengeGraceMs: 16_000 })
+  const page = await acting.open(
+    scripted(
+      hidden('order') + hidden('other') + GO,
+      // Only the form that the engine lets go runs the listener. The other form comes within `submitMs` of it.
+      `by('order').addEventListener('submit', () => setTimeout(() => ${send('other')}, 1000)); ${onGo(`${SIGN}; setTimeout(() => ${send('order')}, 1000)`)}`,
+    ),
+  )
+  const calling = acting.act([click('#go'), wait(1)])
+  await acting.answer(await askedFirst(acting), true)
+  await acting.answer(await askedFirst(acting, 1, 1), true)
+  await waitFor('the second form', () => acting.site.posts.length === 2)
+  await page.evaluate(UNSIGN)
+  await calling
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [2, ['order=buy', 'other=buy']])
+})
+
 test('the guard is back after a challenge that passed as the guard left', async (t) => {
   const acting = await start(t, { submitMs: 4_000, challengeLookMs: 300 })
   const page = await acting.open(scripted(`${hidden('order')}${hidden('other')}${GO}`, onGo(GRID)))
@@ -603,6 +626,45 @@ test('the guard is back after a challenge that passed as the guard left', async 
   await acting.answer(await askedFirst(acting, 1, 1), true)
   await calling
   assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [2, ['order=buy', 'other=buy']])
+})
+
+test('typing that waited for a challenge goes on when the guard is back in the page', async (t) => {
+  const acting = await start(t, { challengeLookMs: 300 })
+  // The first character shows the challenge. The first one after the challenge sends the form.
+  const page = await acting.open(
+    scripted(
+      `${hidden('order')}<input id="text">`,
+      `let [isShown, isSent] = [false, false]; by('text').oninput = () => {
+        if (!isShown) { isShown = true; ${SIGN} }
+        else if (!isSent && document.title === 'Cleared') { isSent = true; by('order').requestSubmit() }
+      }`,
+    ),
+  )
+  const calling = acting.act([{ type: 'type', selector: '#text', text: 'a'.repeat(300) }])
+  // The guard is out when the user has the page.
+  await mark(acting)
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  const evaluateAll = main.$$eval.bind(main) as (selector: string, work: unknown, argument?: unknown) => Promise<unknown>
+  let held = 0
+  const hold = async (): Promise<void> => {
+    held++
+    await sleep(3_000)
+  }
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    if (Array.isArray(argument) && argument[1] === 'arm') await hold()
+    return evaluate(work, argument)
+  }) as Frame['evaluate']
+  // The search for forms in closed shadow roots puts the guard in as well.
+  main.$$eval = (async (selector: string, work: unknown, argument?: unknown) => {
+    await hold()
+    return evaluateAll(selector, work, argument)
+  }) as Frame['$$eval']
+  await page.evaluate(UNSIGN)
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.ok(held > 0)
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['order=buy']])
 })
 
 for (const [ms, laterMs] of [[1_500, undefined], [1_500, 1_000], [250, 1_000]] as const) {
@@ -697,6 +759,8 @@ test('a page that comes while the engine looks at a challenge keeps the guard', 
       const began = performance.now()
       await page.goto(acting.site.url + given(sender(1_000)), { waitUntil: 'commit' })
       t.diagnostic(`the page came in ${Math.round(performance.now() - began)} ms`)
+      // The engine hears of the new page a moment later. The look has one second in all.
+      await sleep(150)
     }
     return answer
   }) as Page['evaluate']

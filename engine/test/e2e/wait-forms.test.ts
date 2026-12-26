@@ -170,6 +170,20 @@ test('only the time that the user takes is added to a wait', async (t) => {
   })
 })
 
+test('a wait finds its text on the page that comes after a form that was allowed at its end', async (t) => {
+  const acting = await start(t, { waitMs: 3_000 })
+  const page = await acting.open(onGo('setTimeout(() => document.forms[0].requestSubmit(), 2400)', FORM))
+  // The page with the text comes when the time of the wait is over.
+  await page.route('**/posted', async (route) => {
+    await sleep(1_800)
+    await route.continue()
+  })
+  const calling = acting.act([GO, { type: 'wait', text: 'Posted' }])
+  await acting.answer(await acting.question(), true)
+  assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [1, 1])
+})
+
 test('the question in a wait shows the form as it is when the page has loaded', async (t) => {
   const acting = await start(t)
   // The script holds up the rest of the page, which has another field.
@@ -353,6 +367,35 @@ test('a wait goes on when a form is gone before the user could be asked', async 
     await acting.act([GO, WAIT], { timeoutMs: 12_000 })
     assert.ok(hasGone)
   })
+  await t.test('its slow frame is inside of one that is on its way', async () => {
+    const site = otherSite(acting)
+    const page = await acting.openNext(onGo('', `<iframe src="${site}${given(`<iframe src="${given(FORM)}"></iframe>`)}"></iframe>`))
+    const [, around, frame] = await waitFor('the inner frame', () => (page.frames().length === 3 ? page.frames() : null))
+    assert.ok(around && frame)
+    await frame.waitForSelector('form', { state: 'attached' })
+    const evaluate = frame.evaluate.bind(frame) as Evaluate
+    let looks = 0
+    let isBusy = false
+    frame.evaluate = (async (work: unknown, argument?: unknown) => {
+      const name: unknown = Array.isArray(argument) ? argument[1] : null
+      // The first look is the one at the end of the click.
+      if (name === 'holds' && ++looks === 2) await evaluate('document.forms[0].requestSubmit()')
+      const answer = await evaluate(work, argument)
+      if (name === 'next' && !isBusy) {
+        isBusy = true
+        // The engine waits 2 seconds for the frame around and then 2 seconds for this one. The next page comes after that.
+        const asked = page.waitForRequest((request) => request.url().includes('/slow'))
+        await around.evaluate(`void setTimeout(() => { location.href = '/slow?ms=6500' }, 0)`)
+        await asked
+        await page.evaluate(`void setTimeout(() => document.body.append('Arrived'), 7500)`)
+        // Not awaited: the browser has it before the next call of the engine.
+        evaluate('for (const end = Date.now() + 5000; Date.now() < end;);').catch(() => {})
+      }
+      return answer
+    }) as Frame['evaluate']
+    await acting.act([GO, WAIT], { timeoutMs: 20_000 })
+    assert.ok(isBusy)
+  })
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
 })
 
@@ -401,6 +444,23 @@ test('a frame that hangs while the user is asked in a wait keeps its question', 
   // Longer than the engine waits for the answer of a frame. The frame still hangs when the user says yes.
   await frame.evaluate(`void setTimeout(() => { for (const end = Date.now() + 4500; Date.now() < end;); }, 0)`)
   await sleep(3_500)
+  assert.deepEqual(closed(acting), [])
+  await acting.answer(question, true)
+  assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [1, 1])
+})
+
+test('a question in a wait stays open when one look at its form fails', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(onGo('setTimeout(() => document.forms[0].requestSubmit(), 1000)', FORM))
+  const frame = page.mainFrame()
+  const evaluate = frame.evaluate.bind(frame) as Evaluate
+  let looks = 0
+  frame.evaluate = ((work: unknown, argument?: unknown) =>
+    Array.isArray(argument) && argument[1] === 'asks' && ++looks === 1 ? Promise.reject(new Error('no answer')) : evaluate(work, argument)) as Frame['evaluate']
+  const calling = acting.act([GO, { type: 'wait', text: 'Posted' }])
+  const question = await acting.question()
+  await waitFor('the look after the one that failed', () => looks > 1 || closed(acting).length > 0)
   assert.deepEqual(closed(acting), [])
   await acting.answer(question, true)
   assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
@@ -523,6 +583,23 @@ test('questions in a wait that are taken back share one time to answer', async (
     assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
     assert.deepEqual([closed(acting).map(([, reason]) => reason), acting.site.posts.length], [['stale', 'stale'], 2])
   })
+  await t.test('a yes to a press outside of a wait starts it anew too', async (t) => {
+    const acting = await start(t)
+    const add = `document.getElementById('box').innerHTML = ${JSON.stringify(FORM)}; document.querySelector('#box form').requestSubmit()`
+    const html = `<form id="keep" method="post" action="/posted" target="inside"><input name="b" value="1"><button id="send">Send</button></form><iframe name="inside"></iframe><div id="box"></div>`
+    const page = await acting.open(onGo(`setTimeout(() => { ${add} }, 1000)`, `${html}<script>document.getElementById('send').onclick = () => { setTimeout(() => { ${add} }, 1000) }</script>`))
+    const denied = acting.fails(403, 'approval_denied', [GO, { type: 'wait', selector: '#one' }, { type: 'click', selector: '#send' }, { type: 'wait', selector: '#two' }])
+    await acting.question()
+    await sleep(3_000)
+    await page.evaluate(`document.getElementById('box').innerHTML = '<p id="one">One</p>'`)
+    await acting.answer(await acting.question(1), true)
+    const question = await acting.question(2)
+    const leftMs = Date.parse(question.expiresAt) - Date.now()
+    assert.ok(leftMs > DEFAULT_LIMITS.approvalMs - 2_000, `${leftMs} ms`)
+    await acting.answer(question, false)
+    await denied
+    assert.deepEqual([closed(acting).map(([, reason]) => reason), acting.site.posts.map(({ body }) => body)], [['stale'], ['b=1']])
+  })
   await t.test('a call that names a time for its questions has that one', async (t) => {
     const acting = await start(t, { approvalMs: 2_000 })
     const page = await acting.open(leads(SENDS, 1_000))
@@ -549,8 +626,9 @@ test('pages that follow each other in a wait and each send a form are asked abou
     return evaluate(work, argument)
   }) as Page['evaluate']
   const calling = acting.act([GO, { type: 'wait', selector: '#arrived' }], { timeoutMs: 20_000 })
-  // Counted and not timed: the wait looks for its element once and then asks about the form of the page that came.
-  // With half a second between two looks for a held form it would look for the element many times in between.
+  // Counted and not timed: the wait looks for its element, once more right before the question and then asks about the
+  // form of the page that came. With half a second between two looks for a held form it would look for the element many
+  // times in between.
   const between: number[] = []
   for (let n = 0; n < 3; n++) {
     const question = await acting.question(n)

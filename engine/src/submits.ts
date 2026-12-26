@@ -741,8 +741,6 @@ export class Submits {
         this.#allowed = { ...(await this.#askAbout(frame, beside, inWait ? () => new TakenBack() : lost, inWait)), isHeld: true }
       } catch (error) {
         if (!(error instanceof TakenBack)) throw error
-        // The next page can still be loading.
-        await settle()
         return { asked, sent, waited }
       }
       let hasPassed = false
