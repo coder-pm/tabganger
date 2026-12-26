@@ -11,7 +11,11 @@ import { given } from '../site/server.ts'
 /** In place of the 10,000 of the library, for which a page needs more than half a minute. */
 const LIMIT = 200
 
-/** Returns what sets the limit of the library for the objects of each kind. The test ends with its own. */
+/**
+ * Returns what sets the limit of the library for the objects of each kind. The test ends with its own. Only
+ * after the engine has started: the library reads the folder of its browsers when it is loaded, and the engine
+ * names that folder before it loads the library.
+ */
 function limitObjects(t: TestContext): (limit?: number) => void {
   const { resolve } = createRequire(import.meta.url)
   const { server } = createRequire(resolve('patchright'))('patchright-core/lib/coreBundle') as { server: { setMaxDispatchersForTest(limit?: number): void } }
@@ -21,8 +25,8 @@ function limitObjects(t: TestContext): (limit?: number) => void {
 
 for (const place of ['the same profile', 'another profile']) {
   test(`a frame of a quiet tab lives on while a page of ${place} makes very many`, async (t) => {
-    const setLimit = limitObjects(t)
     const acting = await startActing(t)
+    const setLimit = limitObjects(t)
     await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless: true })
     const inner = given(`<p>Quiet text</p><button onclick="document.querySelector('p').textContent = 'Clicked text'">Inside</button>`)
     await acting.open(given(`<h1>Quiet</h1><iframe src="${inner}"></iframe>`))
