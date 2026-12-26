@@ -11,7 +11,7 @@ import { Happenings } from './happenings.ts'
 import type { Box, Point } from './human.ts'
 import type { Job, Step } from './jobs.ts'
 import { log } from './log.ts'
-import { callPage, findInPage } from './page-call.ts'
+import { callIfThere, callPage, findInPage } from './page-call.ts'
 import type { CountOptions } from './page-presses.ts'
 import type { CountedFields, Found, PageTools, SubmitFacts } from './page-tools.ts'
 import type { Presses } from './presses.ts'
@@ -157,6 +157,14 @@ export class Submits {
   #inputBegan = performance.now()
   /** The user has the page for themselves, so no tab of the call has the guard. */
   #isOut = false
+  /** The guard was put back and nobody has waited yet until it is in every frame. */
+  #isNew = false
+  /** How many new pages the tabs of the call have had. */
+  #arrivals = 0
+  /** The tabs that this call is giving away right now. */
+  readonly #lettingGo = new Set<Page>()
+  /** The time that the user has taken for all questions so far. */
+  #askedMs = 0
   /** A form has gone out while the call waited for the user and no action has told that yet. */
   #sentInWait = false
   /** In this action the guard came out after a form was allowed, so nobody knows what has become of the form. */
@@ -198,14 +206,21 @@ export class Submits {
     // still come and not only the one that is under way.
     const until = (): number => Date.now() + this.#job.remainingMs + this.#waitMs() + this.#submitMs
     const lost = (): void => {
-      this.#hasLost = true
+      // A newer guard takes over what an old one still held.
+      if (!this.#guards.has(page)) this.#hasLost = true
     }
     const isLeaving = (): boolean => this.#leaves(page)
-    const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, isLeaving, warn: () => this.#warn() })
+    const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, isLeaving, warn: () => this.#warn(), came: () => this.#came() })
     this.#early.set(page, early)
     const guard = new Guard({ page, isLeaving, until, waits: this.waits, early, lost })
     this.#guards.set(page, guard)
     early.use(guard.call)
+  }
+
+  /** A tab of the call has a new page. */
+  #came(): void {
+    this.#arrivals++
+    if (this.#isOut && !this.#over) this.#guardAgain()
   }
 
   #warn(): void {
@@ -219,9 +234,17 @@ export class Submits {
     await early?.end()
   }
 
-  /** Whether the guard of this call is in the page. */
-  guards(page: Page): boolean {
-    return this.#guards.has(page)
+  /**
+   * Whether the guard of this call is in the page. With `isPage` also whether a new page of the tab has it from its
+   * beginning while the guard is out.
+   */
+  guards(page: Page, isPage = false): boolean {
+    return this.#guards.has(page) || (isPage && this.#isOut && this.#early.get(page)?.isOver === false)
+  }
+
+  /** The time that the user has taken for questions in this call so far. */
+  get askedMs(): number {
+    return this.#askedMs
   }
 
   /** Makes sure that every frame has the guard, before each action. */
@@ -246,32 +269,40 @@ export class Submits {
 
   /** Stops to guard a tab that this call has opened. An open question about its page is over. */
   async letGo(page: Page): Promise<void> {
+    this.#lettingGo.add(page)
     const guard = this.#guards.get(page)
+    const call = this.#early.get(page)?.call
     this.#guards.delete(page)
     if (this.#asking?.page === page) this.#asking.end.abort(new EndedError('stale', 'approval_stale', STALE))
     // First, so that no document gets the guard when nobody takes it out any more.
     await this.#endEarly(page)
-    await guard?.end()
+    if (guard) await guard.end()
+    // A new page can have the guard from its beginning although the call has none in the tab.
+    else if (typeof call === 'number') for (const frame of page.frames()) callIfThere(frame, 'disarm', call).catch(() => {})
     this.#watched.get(page)?.stop()
     this.#watched.delete(page)
+    this.#lettingGo.delete(page)
   }
 
   /**
    * For the time in which the user solves a challenge. With `isUsers` the page belongs to the user, so the
    * guard comes out of all tabs of the call. It would hold the forms that the user sends. Else it goes back
    * in. The user is asked about what was held until now, except for the form of the challenge itself.
-   * Returns whether the user was asked. The page can be another one after that, so the guard is still in then
-   * and only comes out when this is called again.
+   * The guard only comes out right after `isStill` has said that the challenge is still there. A new page in a tab of
+   * the call brings it back.
+   * Returns true when the page can be another one after that. The guard is in every tab of the call then. With
+   * `isUsers`, false says that it is out.
    */
-  async handOver(isUsers: boolean, settle: () => Promise<void>): Promise<boolean> {
+  async handOver(isUsers: boolean, settle: () => Promise<void>, isStill: () => Promise<boolean | undefined>): Promise<boolean> {
     if (!this.asks) return false
     if (this.#isOut) {
-      if (!isUsers) {
-        this.#guardAgain()
-        // The action that waited goes on right after this.
-        await this.arm()
-      }
-      return false
+      if (isUsers) return false
+      this.#guardAgain()
+    }
+    if (!isUsers && this.#isNew) {
+      this.#isNew = false
+      // The action that waited goes on right after this.
+      await this.arm()
     }
     // The form that the user has allowed goes out first. Then the user is asked about the next one.
     if (!isUsers && this.#allowed?.isHeld) return false
@@ -284,15 +315,20 @@ export class Submits {
       if (sent) this.#sentInWait = true
       if (asked) hasAsked = true
       if (!isUsers) return hasAsked
-      // The challenge can be over by now. The next look at the page decides whether the guard comes out.
-      if (hasAsked) return true
+      // A form that went out in this round can lead to another one.
+      await this.#step(() => sleep(this.lingerMs))
+      const arrivals = this.#arrivals
+      // The challenge can be over by now, or the page is another one. Then the guard stays and the caller looks again.
+      if (!(await isStill()) || this.#arrivals !== arrivals) return true
       this.#isOut = true
       const guards = [...this.#guards.values()]
       this.#guards.clear()
       const areOut = await this.#step(() => Promise.all(guards.map((guard) => guard.leave())))
+      // A page that came in that time has brought the guard back.
+      if (!this.#isOut) return true
       if (areOut.every(Boolean)) {
-        await Promise.all([...this.#early.keys()].map((page) => this.#endEarly(page)))
-        return hasAsked
+        for (const early of this.#early.values()) early.narrow()
+        return false
       }
       // One has held another form since the question whether there is any.
       this.#guardAgain()
@@ -301,7 +337,8 @@ export class Submits {
 
   #guardAgain(): void {
     this.#isOut = false
-    for (const page of [this.#page, ...this.#watched.keys()]) if (!page.isClosed()) this.#guard(page)
+    this.#isNew = true
+    for (const page of [this.#page, ...this.#watched.keys()]) if (!page.isClosed() && !this.#lettingGo.has(page)) this.#guard(page)
   }
 
   /** What the user has allowed goes with the guard. The page can have sent it by itself until now. */
@@ -549,6 +586,7 @@ export class Submits {
       if (key !== null && error instanceof ApiError && error.code === 'approval_denied') this.#presses.deny(key)
       throw error
     } finally {
+      this.#askedMs += performance.now() - began
       this.#asking = null
     }
     // The user has allowed what the question showed and nothing else.

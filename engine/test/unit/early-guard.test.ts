@@ -36,7 +36,10 @@ const [PAGE, SERVICE, HELD] = ['https://example.com/', 'https://hcaptcha.com/', 
  * Runs the script in a window that has only what it needs before it looks for the tools. The addresses go from its
  * own to the one of the tab. Null is one that it may not read. Returns what the script has armed.
  */
-function armedIn(...addresses: Array<string | null>): Array<[number, number]> {
+const armedIn = (...addresses: Array<string | null>): Array<[number, number]> => armedWith(false, ...addresses)
+
+/** The same with the flag for a tab that the user has. */
+function armedWith(forPageOnly: boolean, ...addresses: Array<string | null>): Array<[number, number]> {
   const armed: Array<[number, number]> = []
   const tools = { arm: (call: number, until: number) => armed.push([call, until]) }
   const windows = addresses.map((address) => ({
@@ -48,7 +51,7 @@ function armedIn(...addresses: Array<string | null>): Array<[number, number]> {
   windows.forEach((window, index) => Object.assign(window, { parent: windows[index + 1] ?? window, top: windows.at(-1) }))
   const names = { window: windows[0], URL, Date: { now: () => 5_000 }, [Symbol.for('tools')]: tools }
   // The tools install themselves once, so with these in place the real ones stay out.
-  const source = earlyScript(7, 1_234).replaceAll(/Symbol\.for\('[^']+'\)/g, `Symbol.for('tools')`)
+  const source = earlyScript(7, 1_234, forPageOnly).replaceAll(/Symbol\.for\('[^']+'\)/g, `Symbol.for('tools')`)
   new Script(source).runInNewContext(names)
   return armed
 }
@@ -83,17 +86,23 @@ test('a document with an address of its own does not belong to the service aroun
   }
 })
 
+test('with the flag for the page only the script does nothing in a frame', () => {
+  assert.deepEqual([armedWith(true, PAGE), armedWith(true, PAGE, PAGE), armedWith(true, 'about:blank', PAGE)], [HELD, [], []])
+  assert.deepEqual([armedWith(false, PAGE), armedWith(false, PAGE, PAGE)], [HELD, HELD])
+})
+
 /** A page whose browser writes down what it is told and answers with `answer`. */
 function played(answer: (method: string, session: string) => Promise<void> = () => Promise.resolve(), isLeaving = () => false) {
   const log: string[] = []
   const sessions: EventEmitter[] = []
-  let [scripts, warnings] = [0, 0]
+  let [scripts, warnings, arrivals] = [0, 0, 0]
   const newCDPSession = (): Promise<object> => {
     const name = `s${sessions.length + 1}`
     log.push(`${name} new`)
     const send = async (method: string, { source, identifier }: { source?: string; identifier?: string } = {}): Promise<object> => {
       const what = `${name} ${method.replace(/^Page\.|ScriptToEvaluateOnNewDocument$/g, '')}`
-      log.push([what, /\.arm\((\d+),/.exec(source ?? '')?.[1] ?? identifier].filter(Boolean).join(' '))
+      const isForPage = source?.includes('if (true && window !== window.top) return')
+      log.push([what, /\.arm\((\d+),/.exec(source ?? '')?.[1] ?? identifier, isForPage && 'page only'].filter(Boolean).join(' '))
       const id = `id${++scripts}`
       await answer(method, name)
       log.push(`${name} answered`)
@@ -105,8 +114,8 @@ function played(answer: (method: string, session: string) => Promise<void> = () 
   }
   const [main, inside] = [{ isDetached: () => false }, { isDetached: () => false }]
   const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => main, frames: () => [main], requests: () => Promise.resolve([]), context: () => ({ newCDPSession }) })
-  const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, isLeaving, warn: () => void warnings++ })
-  return { early, log, sessions, page, main, inside, warnings: () => warnings }
+  const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, isLeaving, warn: () => void warnings++, came: () => void arrivals++ })
+  return { early, log, sessions, page, main, inside, warnings: () => warnings, arrivals: () => arrivals }
 }
 
 const FIRST = ['s1 new', 's1 enable', 's1 add 1', 's1 answered', 's1 answered']
@@ -238,4 +247,74 @@ test('after a refusal all sessions end, there is one warning and nothing more is
   await early.ready(10_000)
   await early.end()
   assert.deepEqual([log, warnings()], [[], 1])
+})
+
+test('the script is only for the page until the next guard comes', async () => {
+  const { early, log } = played()
+  early.narrow()
+  assert.deepEqual([log, early.call], [[], null])
+  early.use(1)
+  await early.ready(1_000)
+  assert.deepEqual(log.splice(0), FIRST)
+  early.narrow()
+  await early.ready(1_000)
+  assert.deepEqual([log.splice(0), early.call], [['s1 add 1 page only', 's1 answered', 's1 remove id2', 's1 answered'], 1])
+  early.use(2)
+  await early.ready(1_000)
+  assert.deepEqual([log.splice(0), early.call], [['s1 add 2', 's1 answered', 's1 remove id3', 's1 answered'], 2])
+  await early.end()
+  log.length = 0
+  early.narrow()
+  early.use(3)
+  assert.deepEqual([log, early.call, early.isOver], [[], 3, true])
+})
+
+test('a frame gets no session while the script is only for the page and gets one with the next guard', async () => {
+  const { early, log, page, main, inside } = played()
+  page.frames = () => [main, inside]
+  early.use(1)
+  await early.ready(1_000)
+  early.narrow()
+  await early.ready(1_000)
+  log.length = 0
+  page.emit('framenavigated', inside)
+  await early.ready(1_000)
+  assert.deepEqual(log, [])
+  early.use(2)
+  await early.ready(1_000)
+  // Both have their sessions from before.
+  assert.deepEqual(log.filter((line) => /new|add/.test(line)), ['s1 add 2', 's2 add 2'])
+})
+
+test('the session of a frame that ends while the script is only for the page is opened with the next guard', async () => {
+  const { early, log, sessions, page, main, inside } = played()
+  page.frames = () => [main, inside]
+  early.use(1)
+  await early.ready(1_000)
+  early.narrow()
+  await early.ready(1_000)
+  log.length = 0
+  sessions[1]?.emit('close')
+  await early.ready(1_000)
+  assert.deepEqual(log, [])
+  early.use(2)
+  await early.ready(1_000)
+  assert.deepEqual(log.filter((line) => /new|add/.test(line)), ['s1 add 2', 's3 new', 's3 add 2'])
+})
+
+test('a new document of the page is told and one of a frame is not', async () => {
+  const { early, sessions, page, inside, arrivals } = played()
+  early.use(1)
+  page.emit('framenavigated', inside)
+  await early.ready(1_000)
+  sessions[0]?.emit('Page.frameNavigated', { frame: { id: 'f' } })
+  assert.equal(arrivals(), 1)
+  sessions[0]?.emit('Page.frameNavigated', { frame: { id: 'g', parentId: 'f' } })
+  // The session of a frame does not know the page around it.
+  sessions[1]?.emit('Page.frameNavigated', { frame: { id: 'g' } })
+  sessions[0]?.emit('Page.navigatedWithinDocument', { frameId: 'f' })
+  assert.equal(arrivals(), 1)
+  await early.end()
+  sessions[0]?.emit('Page.frameNavigated', { frame: { id: 'f' } })
+  assert.equal(arrivals(), 1)
 })

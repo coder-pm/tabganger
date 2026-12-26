@@ -447,7 +447,8 @@ export class Tabs {
             step,
             job,
             patience,
-            shown: (challenge) => submits.handOver(challenge !== null && takesWholePage(challenge), settle),
+            shown: (challenge, isStill) => submits.handOver(challenge !== null && takesWholePage(challenge), settle, isStill),
+            askedMs: () => submits.askedMs,
             handed: () => submits.handed(),
           }
           record.mayHaveSent = () => submits.mayHaveSent
@@ -778,7 +779,7 @@ export class Tabs {
    * back as they were and a page can hide from the guard that it leaves.
    */
   #freePage({ page, submits, wasGuarded }: Tab, frame: Frame): void {
-    if (wasGuarded && !submits?.guards(page)) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])
+    if (wasGuarded && !submits?.guards(page, frame === page.mainFrame())) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])
   }
 
   /** Returns false when the tab was gone already. */

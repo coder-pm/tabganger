@@ -137,7 +137,7 @@ test('an action waits until the browser puts the guard into new pages', async (t
 test('new pages are held also while one guard takes over from another', async (t) => {
   const acting = await start(t)
   const page = await acting.open('/')
-  const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long') })
+  const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long'), came: () => {} })
   early.use(1)
   await early.ready(10_000)
   for (let call = 2; call < 12; call++) {
@@ -193,7 +193,7 @@ test('a page that comes while the guard goes out for a challenge is held when an
   await denied
 })
 
-test('no form is held in a page that comes while the user has the tab for a challenge', async (t) => {
+test('a challenge page that comes while the user has the tab sends its form without a question', async (t) => {
   const acting = await start(t, { challengeGraceMs: 400, challengeLookMs: 50, challengeMs: 20_000 })
   const sign = `document.title = 'Just a moment...'`
   const page = await acting.open(given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => { ${sign} }</script>`))
@@ -326,7 +326,7 @@ test('a page that is on its way at the end of the guard sends its form in its fi
   for (const [what, url] of [['of the same site', acting.site.url], ['of another site', otherSite(acting)]] as const) {
     await t.test(what, async () => {
       const page = await acting.open('/')
-      const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long') })
+      const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long'), came: () => {} })
       early.use(1)
       await early.ready(10_000)
       const posts = acting.site.posts.length

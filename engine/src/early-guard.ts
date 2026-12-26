@@ -17,6 +17,8 @@ interface Options {
   isLeaving: () => boolean
   /** Called when the browser refuses the script or takes too long to answer for the page itself. */
   warn: () => void
+  /** Called when the tab has a new document. A new address in the same document is none. */
+  came: () => void
 }
 
 /** A session that has the script or is about to get it. */
@@ -34,9 +36,12 @@ interface Place {
  *
  * A frame of a service gets nothing. A blank one inside of it has no address that says whose it is, so its origin
  * decides: a frame that the service made can read the service around it. One that the page sent there can not.
+ *
+ * With `forPageOnly` no frame inside of a page gets anything.
  */
-export function earlyScript(call: number, leaseMs: number): string {
+export function earlyScript(call: number, leaseMs: number, forPageOnly = false): string {
   return `(() => {
+  if (${forPageOnly} && window !== window.top) return;
   const factsOf = ${String(addressFacts)};
   const isOfService = () => {
     for (let one = window; one !== one.top; one = one.parent) {
@@ -66,29 +71,56 @@ export class EarlyGuard {
   readonly #leaseMs: number
   readonly #isLeaving: () => boolean
   readonly #warn: () => void
+  readonly #came: () => void
   readonly #places = new Set<Place>()
   /** The registrations that are under way and worth waiting for, each with its frame. None of them rejects. */
   readonly #pending = new Map<Promise<void>, Frame>()
   readonly #stopped = Promise.withResolvers<void>()
   /** The number of the guard that new documents get. */
   #call: number | null = null
+  /** Only the page itself gets the guard. The user has the tab. */
+  #isNarrow = false
   #over = false
 
-  constructor({ page, leaseMs, isLeaving, warn }: Options) {
+  constructor({ page, leaseMs, isLeaving, warn, came }: Options) {
     this.#page = page
     this.#leaseMs = leaseMs
     this.#isLeaving = isLeaving
     this.#warn = warn
+    this.#came = came
     page.on('framenavigated', this.#arrived)
+  }
+
+  /** The number of the last guard of the page. Null before the first one. */
+  get call(): number | null {
+    return this.#call
+  }
+
+  get isOver(): boolean {
+    return this.#over
   }
 
   /** New documents get the guard of this call from now on. */
   use(call: number): void {
-    if (this.#over) return
-    const isFirst = this.#call === null
+    const isMissing = this.#call === null || this.#isNarrow
     this.#call = call
-    if (isFirst) for (const frame of this.#page.frames()) this.#track(frame, this.#open(frame))
-    else for (const place of this.#places) this.#track(place.frame, this.#register(place).catch((error: unknown) => this.#failed(error)))
+    if (this.#over) return
+    this.#isNarrow = false
+    this.#registerAgain()
+    if (!isMissing) return
+    const opening = new Set(this.#pending.values())
+    for (const frame of this.#page.frames()) if (!opening.has(frame) && this.#placesOf(frame).length === 0) this.#track(frame, this.#open(frame))
+  }
+
+  /** From now on only a new page gets the guard and no new document in a frame. For the time in which the user has the tab. */
+  narrow(): void {
+    if (this.#call === null || this.#over) return
+    this.#isNarrow = true
+    this.#registerAgain()
+  }
+
+  #registerAgain(): void {
+    for (const place of this.#places) this.#track(place.frame, this.#register(place).catch((error: unknown) => this.#failed(error)))
   }
 
   /**
@@ -132,6 +164,7 @@ export class EarlyGuard {
     if (this.#call === null) return
     // The page keeps its session wherever the tab goes.
     if (frame === this.#page.mainFrame() && this.#placesOf(frame).length > 0) return
+    if (!this.#isWanted(frame)) return
     this.#track(frame, this.#open(frame))
   }
 
@@ -155,9 +188,14 @@ export class EarlyGuard {
     if (session) {
       const place: Place = { frame, session, script: null }
       this.#places.add(place)
+      if (frame === this.#page.mainFrame()) {
+        session.on('Page.frameNavigated', ({ frame: { parentId } }) => {
+          if (parentId === undefined && !this.#over) this.#came()
+        })
+      }
       session.on('close', () => {
         // One that has no script yet is opened again below.
-        if (this.#places.delete(place) && place.script !== null && this.#isThere(frame)) this.#track(frame, this.#open(frame))
+        if (this.#places.delete(place) && place.script !== null && this.#isWanted(frame)) this.#track(frame, this.#open(frame))
       })
       try {
         // Without the first one the browser takes the script and never runs it.
@@ -166,15 +204,16 @@ export class EarlyGuard {
         this.#places.delete(place)
         void takeAway(place)
         this.#failed(error)
-        if (tries < TRIES && this.#isThere(frame)) await this.#open(frame, tries + 1)
+        if (tries < TRIES && this.#isWanted(frame)) await this.#open(frame, tries + 1)
         return
       }
     }
     for (const place of before) if (this.#places.delete(place)) void takeAway(place)
   }
 
-  #isThere(frame: Frame): boolean {
-    return !this.#over && !frame.isDetached() && !this.#page.isClosed()
+  /** Whether the frame is there and is to have a session now. */
+  #isWanted(frame: Frame): boolean {
+    return !this.#over && !frame.isDetached() && !this.#page.isClosed() && (!this.#isNarrow || frame === this.#page.mainFrame())
   }
 
   /** Null for a frame that is a part of the session around it and for one that is gone. */
@@ -192,7 +231,7 @@ export class EarlyGuard {
   /** The script of an earlier guard goes when the browser has the new one. The other order leaves a gap. */
   async #register(place: Place): Promise<void> {
     const { session } = place
-    const source = earlyScript(this.#call ?? 0, this.#leaseMs)
+    const source = earlyScript(this.#call ?? 0, this.#leaseMs, this.#isNarrow)
     const { identifier } = await session.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: WORLD })
     const before = place.script
     place.script = identifier

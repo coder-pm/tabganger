@@ -3,7 +3,7 @@ import type { Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import type { BrowserSession } from './browser/driver.ts'
 import type { ChallengeKind } from './challenge.ts'
-import { lookForChallenge } from './challenge.ts'
+import { lookForChallenge, takesWholePage } from './challenge.ts'
 import { errorFields } from './errors.ts'
 import type { Job, Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
@@ -26,10 +26,13 @@ export interface Visitor {
   patience: { leftMs: number }
   /**
    * Called when a wait begins and after each look that got an answer, with what the page shows then. For
-   * what must be out of the page while the user is in it. Returns true when the page can be another one
-   * after that.
+   * what must be out of the page while the user is in it. `isStill` looks once more whether a challenge takes the
+   * whole page. It resolves to undefined when the page does not answer. Returns true when the page can be another
+   * one after that.
    */
-  shown?: (challenge: ChallengeKind | null) => Promise<boolean>
+  shown?: (challenge: ChallengeKind | null, isStill: () => Promise<boolean | undefined>) => Promise<boolean>
+  /** The time that the user has taken for questions in this call so far. */
+  askedMs?: () => number
   /** Called when the page is with the user, after `shown`. */
   handed?: () => Promise<void>
 }
@@ -101,16 +104,19 @@ export class Handoffs<T extends ChallengedTab> {
   async pass(tab: T, visitor: Visitor): Promise<boolean> {
     const { step } = visitor
     const known = this.#marks.get(tab.id)
-    const kind = await step(() => lookForChallenge(tab.page))
-    if (known && kind === null && (await step(() => this.#look(tab.page))) === null) {
-      this.#clear(known)
-      return false
+    let kind = await step(() => lookForChallenge(tab.page))
+    if (known && kind === null) {
+      kind = await step(() => this.#look(tab.page))
+      if (kind === null) {
+        this.#clear(known)
+        return false
+      }
     }
     // A page that does not answer counts as one without a challenge until one was seen.
     const challenge = kind ?? known?.entry.challenge
     if (!challenge) return false
     if (!known) this.#options.note(tab, 'challenge.seen', challenge)
-    await this.#wait(tab, challenge, visitor)
+    await this.#wait(tab, challenge, visitor, Boolean(kind))
     return true
   }
 
@@ -126,21 +132,35 @@ export class Handoffs<T extends ChallengedTab> {
     for (const mark of this.#marks.values()) this.#remove(mark)
   }
 
-  async #wait(tab: T, first: ChallengeKind, visitor: Visitor): Promise<void> {
+  /** Without `hasSeen` the page has not answered yet and `first` is what it showed in an earlier call. */
+  async #wait(tab: T, first: ChallengeKind, visitor: Visitor, hasSeen: boolean): Promise<void> {
     const { limits, note } = this.#options
     const { patience, shown, handed } = visitor
     let challenge = first
     let mark = this.#marks.get(tab.id)
     if (mark) this.#hold(mark)
+    const wasMarked = mark !== undefined
+    let isShown = hasSeen
+    const watching: Visitor = {
+      ...visitor,
+      shown: async (kind, isStill) => {
+        const canBeOther = (await shown?.(kind, isStill)) ?? false
+        if (kind !== null && !isShown) {
+          isShown = true
+          if (wasMarked) await handed?.()
+        }
+        return canBeOther
+      },
+    }
     const seen = (kind: ChallengeKind): void => {
       challenge = kind
       if (mark && this.#isCurrent(mark)) this.#mark(tab, kind)
     }
     try {
-      await shown?.(first)
-      if (mark) await handed?.()
+      if (hasSeen) await shown?.(first, isStillWhole(tab.page, visitor.step))
+      if (hasSeen && mark) await handed?.()
       // Many of them pass without the user.
-      if ((await this.#waitUntilGone(tab.page, visitor, limits.challengeGraceMs, seen)).isGone) {
+      if ((await this.#waitUntilGone(tab.page, watching, limits.challengeGraceMs, seen)).isGone) {
         if (mark) this.#clear(mark)
         else note(tab, 'challenge.cleared', challenge)
         return
@@ -149,7 +169,7 @@ export class Handoffs<T extends ChallengedTab> {
       const isNew = mark === undefined
       mark = this.#mark(tab, challenge)
       if (isNew) await handed?.()
-      const { isGone, tookMs } = await this.#waitUntilGone(tab.page, visitor, patience.leftMs, seen)
+      const { isGone, tookMs } = await this.#waitUntilGone(tab.page, watching, patience.leftMs, seen)
       patience.leftMs = Math.max(0, patience.leftMs - tookMs)
       if (isGone) return this.#clear(mark)
     } finally {
@@ -162,11 +182,17 @@ export class Handoffs<T extends ChallengedTab> {
   }
 
   /**
-   * The time that the user takes for a question about a form is not in `tookMs`. The clock of the call only
-   * stands still between two looks, so that a page that hangs in one of them ends the call.
+   * The time that the user takes for a question about a form is not in `tookMs`. All other time is. The clock of the
+   * call only stands still between two looks and during a question, so that a page that hangs in a look ends the call.
    */
-  async #waitUntilGone(page: Page, { step, job, shown }: Visitor, ms: number, seen: (kind: ChallengeKind) => void): Promise<{ isGone: boolean; tookMs: number }> {
+  async #waitUntilGone(page: Page, { step, job, shown, askedMs }: Visitor, ms: number, seen: (kind: ChallengeKind) => void): Promise<{ isGone: boolean; tookMs: number }> {
     let started = performance.now()
+    const tell = async (kind: ChallengeKind | null): Promise<boolean> => {
+      const before = askedMs?.() ?? 0
+      const canBeOther = (await shown?.(kind, isStillWhole(page, step))) ?? false
+      started += (askedMs?.() ?? 0) - before
+      return canBeOther
+    }
     for (let left = ms; left > 0; left = started + ms - performance.now()) {
       await job.offTheClock(() => step(() => sleep(Math.min(this.#options.limits.challengeLookMs, left))))
       const look = async (): Promise<ChallengeKind | null | undefined> => {
@@ -175,10 +201,11 @@ export class Handoffs<T extends ChallengedTab> {
         return kind
       }
       let kind = await look()
-      const before = performance.now()
-      if (kind !== undefined && (await shown?.(kind))) {
-        started += performance.now() - before
+      if (kind !== undefined && (await tell(kind))) {
+        const first = kind
         kind = await look()
+        // The guard stayed in for a challenge that has gone since. `shown` hears of that before the wait ends.
+        if (first !== null && kind === null && (await tell(null))) kind = await look()
       }
       if (kind === null) return { isGone: true, tookMs: performance.now() - started }
     }
@@ -264,6 +291,15 @@ export class Handoffs<T extends ChallengedTab> {
   #isCurrent(mark: Mark<T>): boolean {
     return this.#marks.get(mark.entry.tabId) === mark
   }
+}
+
+/** One plain look, which does not wait for the load. Undefined when the page does not answer. */
+function isStillWhole(page: Page, step: Step): () => Promise<boolean | undefined> {
+  return () =>
+    step(async () => {
+      const kind = await lookForChallenge(page)
+      return kind === undefined ? undefined : Boolean(kind && takesWholePage(kind))
+    })
 }
 
 function windowlessChallenge(): ApiError {

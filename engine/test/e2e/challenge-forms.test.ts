@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Page } from 'patchright'
+import type { Frame, Page } from 'patchright'
 import type { Limits } from '../../src/limits.ts'
+import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
@@ -523,4 +526,206 @@ test('the user is asked about a form of the page in a frame that it has sent int
   await acting.answer(question, true)
   assert.equal((await calling).results[0]?.submitted, true)
   assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+})
+
+/** Resolves when the engine has seen a challenge. */
+const seen = ({ dataDir }: Acting): Promise<true> => waitFor('a challenge', () => readFileSync(join(dataDir, 'activity.log'), 'utf8').includes('challenge.seen') || null)
+/** Waits for the question that comes after this many others. Only this many forms have gone out by then. */
+async function askedFirst(acting: Acting, before = 0, posts = 0): Promise<ApprovalRequest> {
+  const next = await waitFor('a question or a post', () => acting.questions[before] ?? (acting.site.posts.length > posts ? 'sent' : null))
+  assert.ok(next !== 'sent', 'a form went out and nobody was asked')
+  assert.equal(acting.site.posts.length, posts)
+  return next
+}
+const send = (id: string): string => `document.getElementById('${id}').requestSubmit()`
+/** A page that sends its form after this time or, without one, right behind the form. Has no double quotes, so that it fits into an attribute. */
+const sender = (ms?: number): string => {
+  const work = 'document.forms[0].requestSubmit()'
+  return `<form method=post action=/posted><input type=hidden name=order value=buy></form><script>${ms === undefined ? work : `setTimeout(() => ${work}, ${ms})`}</script>`
+}
+const leadsTo = (path: string): string => scripted(GO, onGo(`location.href = ${JSON.stringify(path)}`))
+/** With few looks, so that much can happen between two of them. */
+const RARE: Partial<Limits> = { submitMs: 500, challengeLookMs: 3_000, challengeGraceMs: 8_000 }
+
+test('a form that a script sends is held when a challenge has passed before the guard left', async (t) => {
+  const acting = await start(t, { submitMs: 2_000, challengeLookMs: 5_000, challengeGraceMs: 12_000 })
+  const page = await acting.open(scripted(hidden('order') + GO, onGo(SIGN)))
+  const calling = acting.act([click('#go'), wait(12_000)])
+  await seen(acting)
+  await page.evaluate(`${UNSIGN}; setTimeout(() => ${send('order')}, 2500)`)
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['order=buy']])
+})
+
+test('the user has the page after the answer when the challenge stays', async (t) => {
+  const acting = await start(t, { submitMs: 2_000, challengeLookMs: 8_000, challengeGraceMs: 16_000 })
+  const page = await acting.open(
+    scripted(
+      hidden('order') + hidden('other') + GO,
+      // Only the form that the engine lets go runs the listener.
+      `by('order').addEventListener('submit', () => setTimeout(() => ${send('other')}, 3500)); ${onGo(`${SIGN}; setTimeout(() => ${send('order')}, 1000)`)}`,
+    ),
+  )
+  const calling = acting.act([click('#go'), wait(1)])
+  await acting.answer(await askedFirst(acting), true)
+  await waitFor('the second form or a question about it', () => acting.site.posts.length === 2 || acting.questions.length === 2)
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['order=buy', 'other=buy']])
+  await page.evaluate(UNSIGN)
+  await calling
+  assert.equal(acting.questions.length, 1)
+})
+
+test('the guard is back after a challenge that passed as the guard left', async (t) => {
+  const acting = await start(t, { submitMs: 4_000, challengeLookMs: 300 })
+  const page = await acting.open(scripted(`${hidden('order')}${hidden('other')}${GO}`, onGo(GRID)))
+  const calling = acting.act([click('#go'), wait(5_000)])
+  await mark(acting)
+  await page.evaluate(SIGN)
+  await waitFor('the challenge that takes the page', () => acting.engine.state.attention[0]?.challenge === 'cloudflare')
+  await page.evaluate(send('order'))
+  const first = await acting.question()
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  let isFirst = true
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    const answer = await evaluate(work, argument)
+    if (isFirst && Array.isArray(argument) && argument[1] === 'disarm') {
+      isFirst = false
+      await evaluate(`${UNSIGN}; document.getElementById('grid').remove()`)
+    }
+    return answer
+  }) as Frame['evaluate']
+  await acting.answer(first, true)
+  await waitFor('the end of the wait', () => acting.engine.state.attention.length === 0)
+  assert.equal(isFirst, false)
+  await page.evaluate(send('other'))
+  await acting.answer(await askedFirst(acting, 1, 1), true)
+  await calling
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [2, ['order=buy', 'other=buy']])
+})
+
+for (const [ms, laterMs] of [[1_500, undefined], [1_500, 1_000], [250, 1_000]] as const) {
+  test(`a form of the page that follows a challenge is held (${ms} ms, then ${laterMs ?? 0} ms)`, async (t) => {
+    const acting = await start(t, RARE)
+    await acting.open(leadsTo(sending(sender(laterMs), ms)))
+    const calling = acting.act([click('#go'), wait(6_000)])
+    const question = await askedFirst(acting)
+    assert.equal(question.summary.target, `${acting.site.url}/posted`)
+    await acting.answer(question, true)
+    await calling
+    assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['order=buy']])
+  })
+}
+
+test('a second challenge page sends its form without a question', async (t) => {
+  const acting = await start(t, RARE)
+  await acting.open(leadsTo(sending(`<script>${SIGN}</script>${sender()}`, 1_500)))
+  const calling = acting.act([click('#go'), wait(1)])
+  await waitFor('the forms of both challenges', () => acting.site.posts.length === 1, 8_000)
+  assert.equal((await calling).title, 'Posted')
+  // The page with the button and both challenges, of which the first got the second for its form.
+  assert.deepEqual([acting.questions, acting.site.asked.filter((path) => path === '/given').length], [[], 3])
+})
+
+test('a form in a frame of the page that follows a challenge is held', async (t) => {
+  const acting = await start(t, RARE)
+  await acting.open(leadsTo(sending(`<iframe src=${given(sender(1_000))}></iframe>`, 1_500)))
+  const calling = acting.act([click('#go'), wait(6_000)])
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+})
+
+test('a challenge page that changes its address keeps its forms free', async (t) => {
+  const acting = await start(t, { challengeLookMs: 5_000, challengeGraceMs: 12_000 })
+  await acting.open(
+    leadsTo(
+      given(`<form method="post" action="/posted"><input type="hidden" name="at"></form><script>${SIGN}; const [form] = document.forms
+        setTimeout(() => { history.replaceState(null, '', '#a'); setTimeout(() => { form.elements.at.value = Date.now(); form.requestSubmit() }, 100) }, 1500)</script>`),
+    ),
+  )
+  const calling = acting.act([click('#go'), wait(1)])
+  const post = await waitFor('the post', () => acting.site.posts[0])
+  const tookMs = Date.now() - Number(post.body.replace('at=', ''))
+  assert.ok(tookMs < 1_500, `${tookMs} ms`)
+  await calling
+  assert.deepEqual(acting.questions, [])
+})
+
+/** A page whose button shows a challenge. A call has given up on it. */
+async function givenUp(acting: Acting, html = ''): Promise<Page> {
+  const page = await acting.open(scripted(html + GO, onGo(SIGN)))
+  await acting.fails(409, 'challenge_required', [click('#go'), wait(1)], { challengeTimeoutMs: 500 })
+  return page
+}
+
+test('a form is held in a tab that was with the user and does not answer', async (t) => {
+  const acting = await start(t, { submitMs: 500, challengeLookMs: 1_000, challengeGraceMs: 400 })
+  const page = await givenUp(acting, hidden('order'))
+  await page.evaluate(`${UNSIGN}; setTimeout(() => { for (const end = Date.now() + 2300; Date.now() < end;); setTimeout(() => ${send('order')}, 200) }, 30)`)
+  await sleep(60)
+  const calling = acting.act([wait(4_000)])
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
+})
+
+test('a call on a tab that was with the user and does not answer ends with challenge_required', async (t) => {
+  const acting = await start(t)
+  const page = await givenUp(acting)
+  page.evaluate('setTimeout(() => { for (;;); }, 50)').catch(() => {})
+  await sleep(500)
+  await acting.fails(409, 'challenge_required', [wait(1_000)], { timeoutMs: 10_000, challengeTimeoutMs: 1_000 })
+  assert.ok((await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId))
+})
+
+/** A challenge that stays. The end of its address tells it from the page that leads to it. */
+const STAYS = `${given(`<script>${SIGN}</script>`)}&challenge`
+const isAtChallenge = (page: Page): boolean => page.url().endsWith('&challenge')
+
+test('a page that comes while the engine looks at a challenge keeps the guard', async (t) => {
+  const acting = await start(t, RARE)
+  const page = await acting.open(leadsTo(STAYS))
+  const evaluate = page.evaluate.bind(page) as (work: unknown, argument?: unknown) => Promise<unknown>
+  let looks = 0
+  // The first look is the one that finds the challenge. The second one is right before the guard leaves.
+  page.evaluate = (async (work: unknown, argument?: unknown) => {
+    const isLook = typeof work === 'string' && work.includes('textLength') && isAtChallenge(page)
+    const answer = await evaluate(work, argument)
+    if (isLook && ++looks === 2) {
+      const began = performance.now()
+      await page.goto(acting.site.url + given(sender(1_000)), { waitUntil: 'commit' })
+      t.diagnostic(`the page came in ${Math.round(performance.now() - began)} ms`)
+    }
+    return answer
+  }) as Page['evaluate']
+  const calling = acting.act([click('#go'), wait(6_000)])
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.deepEqual([looks, acting.questions.length, paths(acting)], [2, 1, ['/posted']])
+})
+
+test('a page that comes while the guard leaves has it in its frames too', async (t) => {
+  const acting = await start(t, RARE)
+  const page = await acting.open(leadsTo(STAYS))
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  let isFirst = true
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    const answer = await evaluate(work, argument)
+    if (isFirst && Array.isArray(argument) && argument[1] === 'disarm') {
+      isFirst = false
+      const began = performance.now()
+      const frame = `const frame = document.createElement('iframe'); frame.src = '/submit/first'; document.body.append(frame)`
+      await page.goto(acting.site.url + given(`<script>setTimeout(() => { ${frame} }, 1000)</script>`), { waitUntil: 'commit' })
+      const tookMs = performance.now() - began
+      t.diagnostic(`the page came in ${Math.round(tookMs)} ms, ${tookMs < 100 ? 'while the guard left' : 'after that'}`)
+    }
+    return answer
+  }) as Frame['evaluate']
+  const calling = acting.act([click('#go'), wait(6_000)])
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  assert.deepEqual([isFirst, acting.questions.length, paths(acting)], [false, 1, ['/posted']])
 })
