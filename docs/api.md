@@ -437,6 +437,8 @@ After an action the engine waits up to 5 seconds for a page or a tab that it ope
 
 If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
 
+`error.happened` has what the page did after the last action that finished: `dialogs`, `downloads` and `openedTabs`, each in the same form as in a result and only when it has an entry. `error.happened` is only there when it has one of them. What is in `error.results` is not in it again. A tab in `openedTabs` is open and counts for the limit of the profile, also when the tab of the call was closed. Close it when you do not need it. A tab that was closed again before the error is not listed. A tab that has not come by the time of the error is not listed either. List the tabs to find it.
+
 ### Uploads
 
 `path` is the absolute path of a regular file of 100 MB at most. A link is followed to its file. Files in the data folder of the engine are refused, because the logins are in there. If a link in its folder `profiles` leads to a profile in another place, the files there are refused too. A file with more than one name on the disk (a hard link) is refused with 400 `bad_request`, because the other name can be in that folder. Make a copy of it and upload the copy.
@@ -497,7 +499,7 @@ If one of these is wrong, nothing is typed. A field that is hidden or covered ca
 
 If `submit` is not `false`, all fields and the button must be in the same form. Otherwise the call gets 400 `bad_request` and nothing is typed or sent. For fields that are in no form or a button outside of the form, use actions.
 
-`timeoutMs` works as it does for actions. The answer can also have `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so.
+`timeoutMs` works as it does for actions. The answer can also have `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so. `error.happened` has the dialogs, the downloads and the opened tabs of the whole call up to the error, in the form described under [Results](#results).
 
 `differs` lists the positions of each `input` and `textarea` that does not hold what was typed, as described under [Typing](#typing). It is only there when there is one. In that case the engine does not press the button and `submitted` is `false`. Read the content, then correct the fields or send the form with an action.
 
@@ -873,7 +875,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. `error.headless` is `true` in a `login_required` or a `challenge_required` when the browser of the profile runs without a window, see [A profile without a window](#a-profile-without-a-window). Otherwise it is not there. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.happened` is there when the page showed a dialog, offered a download or opened a tab after the last action that finished or while a form was filled in, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. `error.headless` is `true` in a `login_required` or a `challenge_required` when the browser of the profile runs without a window, see [A profile without a window](#a-profile-without-a-window). Otherwise it is not there. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|

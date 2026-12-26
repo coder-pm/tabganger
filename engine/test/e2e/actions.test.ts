@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { MAX_MOUSE_STEP } from '../../src/human.ts'
-import { eventsOf, startActing } from '../helpers/acting.ts'
+import { eventsOf, opensAtKey, startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -206,6 +206,76 @@ test('dialogs, downloads and new tabs are in the result of the action that cause
     status: 200,
   })
   assert.deepEqual((await acting.agent.tabs('work')).map(({ id }) => id), [acting.tabId, opened?.id])
+})
+
+const LONG = { type: 'type', selector: '#name', text: 'x'.repeat(300) }
+const CAREFUL = [{ type: 'alert', message: 'Careful' }]
+/** Ends the typing with an error of the action itself. */
+const LEAVE = `location.href = '/'`
+/** Keeps the page from ever ending the action that is under way. */
+const HANG = 'void setTimeout(() => { for (;;); }, 0)'
+
+test('an error names the tab and the dialog of the action that failed', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/form')
+  await opensAtKey(page, 'name')
+  const failure = acting.fails(409, 'page_changed', [LONG], { timeoutMs: 60_000 })
+  const openedTabs = await acting.otherTabs(1)
+  await page.evaluate(LEAVE)
+  const { tabId, index, results, happened } = await failure
+  assert.deepEqual([tabId, index, results], [acting.tabId, 0, []])
+  assert.deepEqual(happened, { dialogs: CAREFUL, openedTabs })
+})
+
+test('what an action did before the one that failed is only in its result', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/form')
+  await opensAtKey(page, 'name')
+  const failure = acting.fails(409, 'page_changed', [{ type: 'click', selector: '#open' }, LONG], { timeoutMs: 60_000 })
+  const [first, second] = await acting.otherTabs(2)
+  await page.evaluate(LEAVE)
+  const { index, results, happened } = await failure
+  assert.equal(index, 1)
+  assert.deepEqual(results, [{ type: 'click', openedTabs: [first] }])
+  assert.deepEqual(happened, { dialogs: CAREFUL, openedTabs: [second] })
+})
+
+test('a tab that the page has closed again is not in the error', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/form')
+  await opensAtKey(page, 'name')
+  const failure = acting.fails(409, 'page_changed', [LONG], { timeoutMs: 60_000 })
+  await acting.otherTabs(1)
+  await page.evaluate('opened.close()')
+  await acting.otherTabs(0)
+  await page.evaluate(LEAVE)
+  assert.deepEqual((await failure).happened, { dialogs: CAREFUL })
+})
+
+test('a call that ran out of time names the tab that the page opened, also when its own is closed', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/form')
+  await opensAtKey(page, 'name')
+  // The longer text would be refused, because it does not fit into the time.
+  const failure = acting.fails(504, 'timeout', [{ ...LONG, text: 'x'.repeat(100) }], { timeoutMs: 15_000 })
+  const openedTabs = await acting.otherTabs(1)
+  await page.evaluate(HANG)
+  const { tabId, happened } = await failure
+  assert.equal(tabId, undefined)
+  assert.deepEqual(happened, { dialogs: CAREFUL, openedTabs })
+  assert.deepEqual(await acting.agent.tabs('work'), openedTabs)
+})
+
+test('a changed token ends a call on a page that hangs and the answer names the tab that the page opened', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/form')
+  await opensAtKey(page, 'name')
+  const failure = acting.fails(401, 'unauthorized', [LONG], { timeoutMs: 60_000 })
+  const openedTabs = await acting.otherTabs(1)
+  // The call can't end in the moment that its own error has.
+  await page.evaluate(HANG)
+  await acting.engine.ok({ type: 'settings.update', token: 'new-token-9876543210-9876543210-9876543210' })
+  assert.deepEqual((await failure).happened, { dialogs: CAREFUL, openedTabs })
 })
 
 test('a click that leads to another page waits for it', async (t) => {

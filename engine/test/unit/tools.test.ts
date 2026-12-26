@@ -98,6 +98,35 @@ test('an error about the time says what to do without a field that the tools do 
   }
 })
 
+test('what the page did before an action failed is told with the number of that action', () => {
+  const [first, other] = ['t_bbbbbbbbbbbb', 't_aaaaaaaaaaaa']
+  const none = { dialogs: [], downloads: [], openedTabs: [] }
+  const tab = (id: string): { id: string; url: string; title: string; status: number } => ({ id, url: `https://a.example/${id}`, title: 'New\nline', status: 200 })
+  const act = (details: object): string[] =>
+    failed('act', { code: 'timeout', message: 'Not there.', tabId: TAB, ...details }, { actions: [CLICK, CLICK], browser: '', visible }).message.split('\n')
+  const place = (id: string): string[] => [`Address of tab ${id}: https://a.example/${id}`, `Title of tab ${id}: New⏎line`]
+  const failedAs = (n: number): string => `Action ${n} failed. Not there. Tab ${TAB} is still open.`
+  const happened = { dialogs: [{ type: 'alert', message: 'a\nb' }], downloads: ['b.txt'], openedTabs: [tab(other)] }
+
+  assert.deepEqual(act({ index: 0, results: [], happened }), [`Opened tabs: ${other}`, failedAs(1), PAGE_LINE, 'Dialog of action 1: a⏎b', 'Download of action 1: b.txt', ...place(other)])
+  const results = [{ ...none, downloads: ['a.txt'], openedTabs: [tab(first)] }]
+  assert.deepEqual(act({ index: 1, results, happened }), [
+    'Action 1, click: 1 download.',
+    `Opened tabs: ${first}, ${other}`,
+    failedAs(2),
+    PAGE_LINE,
+    'Download of action 1: a.txt',
+    'Dialog of action 2: a⏎b',
+    'Download of action 2: b.txt',
+    ...place(first),
+    ...place(other),
+  ])
+  // Without results nobody knows which action it was.
+  assert.deepEqual(act({ happened }), [`Opened tabs: ${other}`, `Not there. Tab ${TAB} is still open.`, PAGE_LINE, 'Dialog: a⏎b', 'Download: b.txt', ...place(other)])
+  assert.deepEqual(act({ index: 1, results }), ['Action 1, click: 1 download.', `Opened tabs: ${first}`, failedAs(2), PAGE_LINE, 'Download of action 1: a.txt', ...place(first)])
+  assert.deepEqual(act({ index: 1, results: [none] }), ['Action 1, click: done.', failedAs(2)])
+})
+
 test('an error that names "navigate" names the tool for it', () => {
   assert.equal(told('frame_unreachable', UNREACHABLE, TAB), `${UNREACHABLE} These tools have no "navigate". Use open with \`tab\` and the address of the page. Tab ${TAB} is still open.`)
 })
@@ -116,13 +145,13 @@ test('a profile whose name is not printed as it is has its id in the list', asyn
 test('what the pages chose has one limit in an answer of act and in its error', async (t) => {
   const texts = Array.from({ length: 20 }, () => 'x'.repeat(500))
   const results = Array.from({ length: 20 }, () => ({ dialogs: texts.map((message) => ({ type: 'alert', message })), downloads: texts }))
-  const played = await play(t, { status: 200, body: { ...PAGE, results } }, failure(504, 'timeout', 'Not there.', { tabId: TAB, index: 19, results: results.slice(1) }))
+  const played = await play(t, { status: 200, body: { ...PAGE, results } }, failure(504, 'timeout', 'Not there.', { tabId: TAB, index: 19, results: results.slice(1), happened: results[0] }))
   const tools = toolsFor(t, played)
   const actions = results.map(() => CLICK)
   for (const [answer, all] of [
     // The address and the title of the page come first.
     [await tools.act({ tab: TAB, actions }, never), 2 + 20 * 40],
-    [await problem(tools.act({ tab: TAB, actions }, never)), 19 * 40],
+    [await problem(tools.act({ tab: TAB, actions }, never)), 20 * 40],
   ] as const) {
     assert.ok(answer.length < 22_000, String(answer.length))
     const [own = '', page = ''] = answer.split(`\n${PAGE_LINE}\n`)

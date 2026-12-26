@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Acting } from '../helpers/acting.ts'
-import { startActing } from '../helpers/acting.ts'
+import { opensAtKey, startActing } from '../helpers/acting.ts'
 import type { Page } from '../helpers/user.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 const FIELDS = [
   { selector: '#name', value: 'Ada' },
@@ -31,6 +32,20 @@ test('a form is filled in and is not sent without being asked to', async (t) => 
   await acting.form({ fields: [{ ref: await acting.ref('textbox', 'Name'), value: 'Eve' }, { selector: '#size', value: 's' }], submit: false })
   assert.deepEqual([await page.inputValue('#name'), await page.inputValue('#size')], ['Eve', 's'])
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+})
+
+test('an error about a field names the tab and the dialog that came before it', async (t) => {
+  const acting = await startActing(t, { pace: 1 })
+  const page = await acting.open('/submit/kinds')
+  await opensAtKey(page, 'name')
+  const fields = [{ selector: '#name', value: 'Ada' }, { selector: '#notes', value: 'x'.repeat(300) }]
+  const failure = acting.formFails(409, 'page_changed', { fields, timeoutMs: 60_000 })
+  const openedTabs = await acting.otherTabs(1)
+  await waitFor('the second field', () => page.inputValue('#notes'))
+  await page.evaluate(`location.href = '/'`)
+  const { index, results, happened } = await failure
+  assert.deepEqual([index, results], [1, undefined])
+  assert.deepEqual(happened, { dialogs: [{ type: 'alert', message: 'Careful' }], openedTabs })
 })
 
 test('a form is sent once after the user allowed it', async (t) => {

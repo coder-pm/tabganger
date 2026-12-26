@@ -67,7 +67,8 @@ interface Context {
 export function failed(tool: ToolName, failure: Failure, { actions, browser, visible }: Context): ToolError {
   if (failure.code === 'forbidden') return new ToolError(NOT_TABGANGER)
   const isAct = tool === 'act'
-  const { own, page } = actionLines(isAct ? (failure.results ?? []) : [], actions, visible)
+  const { results, happened } = isAct ? failure : {}
+  const { own, page } = actionLines(results, actions, visible, happened)
   const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutTab(failure)]
   const lines = [...own, texts.filter((text) => text !== '').join(' ')]
   return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, fitted(page)))

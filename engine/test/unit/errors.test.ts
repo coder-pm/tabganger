@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codeOf, EndedError } from '../../src/api/errors.ts'
+import { ApiError, codeOf, EndedError, errorBody } from '../../src/api/errors.ts'
 import { errorFields } from '../../src/errors.ts'
 
 test('only the class and the system code of an error may be logged', () => {
@@ -17,4 +17,20 @@ test('an error of a call that has ended keeps its reason with more details and a
     assert.deepEqual([error.reason, error.code, codeOf(error)], ['client_gone', 'internal', 'client_gone'])
   }
   assert.deepEqual(gone.with({ index: 1 }).afterSubmit().details, { index: 1, submitted: true })
+})
+
+test('an error has in its answer what the page did before it, also after a sent form', () => {
+  const happened = { dialogs: [{ type: 'alert', message: 'Careful' }], openedTabs: [{ id: 't_example' }] }
+  const error = new ApiError('page_changed', 'The page has changed.', { index: 1, results: [{}] }).with({ happened })
+  assert.deepEqual(errorBody(error.with({ tabId: 't_other' })).error, {
+    code: 'page_changed',
+    message: 'The page has changed.',
+    tabId: 't_other',
+    index: 1,
+    results: [{}],
+    happened,
+    submitted: undefined,
+    headless: undefined,
+  })
+  assert.deepEqual(error.afterSubmit().details, { index: 1, results: [{}], happened, submitted: true })
 })

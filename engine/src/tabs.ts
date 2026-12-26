@@ -75,6 +75,8 @@ export interface Visit {
 export interface CallRecord {
   /** Whether a form may have gone out that the user has allowed, as known now. */
   mayHaveSent: () => boolean
+  /** What the page did after the last action that finished, as known now. For a call that is over. */
+  happened: () => Happened<TabView> | undefined
 }
 
 /** How long a call may take and how long it waits for the user to solve a challenge. */
@@ -408,6 +410,10 @@ export class Tabs {
         if (countsAsSent(page.url(), request.url(), request.method(), request.resourceType())) tab.presses.noteSent()
       })
       tab.happenings = happenings
+      let rest: Happened<Tab> | null = null
+      // Taken once. The error of the call and the one that is answered in its place can both ask.
+      const left = (): Happened<Tab> => (rest ??= happenings.take())
+      record.happened = () => this.#viewLeft(left())
       // With a listener no window of the system opens. The page gets no file.
       page.on('filechooser', leaveEmpty)
       const handles: JSHandle[] = []
@@ -491,7 +497,12 @@ export class Tabs {
         // does not.
         if (tab.submits?.lingerMs) later(end())
         else await end()
-        throw error
+        // Last, so that a tab that has come until now is named too.
+        const { openedTabs = [] } = left()
+        // Not as a step: the call may have ended.
+        await Promise.all(openedTabs.map((opened) => this.#look(opened, (work) => work())))
+        const happened = this.#viewLeft(left())
+        throw happened ? toApiError(error).with({ happened }) : error
       } finally {
         page.off('filechooser', leaveEmpty)
       }
@@ -572,6 +583,13 @@ export class Tabs {
         return { ...result, openedTabs: open.map(view) }
       }),
     )
+  }
+
+  /** The same for what is left when a call fails. Undefined when there is nothing to tell. */
+  #viewLeft({ openedTabs = [], ...others }: Happened<Tab>): Happened<TabView> | undefined {
+    const open = openedTabs.filter(({ id }) => this.#tabs.has(id)).map(view)
+    const happened = { ...others, ...(open.length > 0 ? { openedTabs: open } : {}) }
+    return Object.keys(happened).length > 0 ? happened : undefined
   }
 
   /** Reads title and status if the page answers soon. Else what was last known has to do. */

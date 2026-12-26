@@ -88,6 +88,14 @@ export class Acting {
     return found.ref
   }
 
+  /** Waits until the profile has this many tabs and each has loaded. Returns those beside the acted one. */
+  async otherTabs(count: number): Promise<TabView[]> {
+    return waitFor(`${count} other tabs`, async () => {
+      const others = (await this.agent.tabs(this.profileId)).filter(({ id }) => id !== this.tabId)
+      return others.length === count && others.every(({ title }) => title !== '') ? others : null
+    })
+  }
+
   async act(actions: object[], fields: object = {}): Promise<ActionsAnswer> {
     const answer = await this.agent.call('POST', `/tabs/${this.tabId}/actions`, { body: { actions, ...fields } })
     assert.equal(answer.status, 200, JSON.stringify(answer.body))
@@ -128,6 +136,14 @@ export async function startActing(t: TestContext, limits: Partial<Limits> = {}, 
   const dataDir = tempDir(t)
   const engine = await startLiveEngine(t, dataDir, { ...config, limits: { ...QUICK, ...limits } }, browsersDir)
   return new Acting(engine, site, dataDir, await engine.create('work'))
+}
+
+/**
+ * Lets the page open a tab and show a dialog at the first key in the field with this id. A long text at the
+ * pace of a person is still being typed when the test has seen the tab.
+ */
+export async function opensAtKey(page: Page, id: string): Promise<void> {
+  await page.evaluate(`document.getElementById('${id}').addEventListener('keydown', () => { window.opened = open('/slow?ms=0'); alert('Careful') }, { once: true })`)
 }
 
 export async function eventsOf(page: Page, type: string): Promise<PageEvent[]> {

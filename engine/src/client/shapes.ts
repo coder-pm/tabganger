@@ -12,13 +12,18 @@ const DIFFERS = /^[a-z]{1,20}$/
 const PLACE = { url: z.string(), title: z.string() }
 const TAB = z.object({ id: z.string().regex(TAB_ID), ...PLACE, status: z.number().nullable() })
 
+/** What a page did. */
+const HAPPENED = {
+  dialogs: z.array(z.object({ type: z.string(), message: z.string() })).default([]),
+  downloads: z.array(z.string()).default([]),
+  openedTabs: z.array(TAB).default([]),
+}
+
 /** What an action did. */
 const RESULT = z.object({
   submitted: z.boolean().optional(),
   differs: z.string().regex(DIFFERS).optional(),
-  dialogs: z.array(z.object({ type: z.string(), message: z.string() })).default([]),
-  downloads: z.array(z.string()).default([]),
-  openedTabs: z.array(TAB).default([]),
+  ...HAPPENED,
 })
 
 export type ActionResult = z.infer<typeof RESULT>
@@ -41,6 +46,8 @@ export const FAILURE = z.object({
     index: z.number().optional(),
     /** One for each action that was done before. Without them none has run. */
     results: z.array(RESULT).optional(),
+    /** What the page did after the last action that was done. */
+    happened: z.object(HAPPENED).optional(),
     /** The call had sent a form before the error. */
     submitted: z.boolean().optional(),
     /** The user has to do something in a window and the browser of the profile has none. */

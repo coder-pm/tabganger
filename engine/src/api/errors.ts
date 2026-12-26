@@ -1,4 +1,5 @@
 import { EngineError, errorFields } from '../errors.ts'
+import type { Happened } from '../happenings.ts'
 import { log } from '../log.ts'
 import type { ApprovalClosedReason } from '../protocol.ts'
 
@@ -44,6 +45,8 @@ interface ErrorDetails {
   index?: number
   /** The results of the actions before it. */
   results?: object[]
+  /** What the page did after the last action that finished. Only there when it did something. */
+  happened?: Happened<object>
   /** The call had sent a form before the error. */
   submitted?: true
   /** The user has to do something in a window and the browser of the profile has none. */
@@ -104,9 +107,9 @@ export class EndedError extends ApiError {
   }
 }
 
-export function errorBody({ code, message, details: { tabId, index, results, submitted, headless } }: ApiError): Record<string, unknown> {
+export function errorBody({ code, message, details: { tabId, index, results, happened, submitted, headless } }: ApiError): Record<string, unknown> {
   // JSON leaves out the fields that are undefined.
-  return { error: { code, message, tabId, index, results, submitted, headless } }
+  return { error: { code, message, tabId, index, results, happened, submitted, headless } }
 }
 
 /** The code of any error, without its message. */
