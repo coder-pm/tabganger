@@ -276,6 +276,23 @@ test('a frame that is removed before the session that it came back from is gone 
   assert.deepEqual(calls, [[other]])
 })
 
+test('a frame inside a frame with a process of its own is removed in the same way', () => {
+  const { page, sessions, session, know, detached, frameManager } = played()
+  keepFrameSessions(page)
+  // The session of the frame around it, which is a child of the main one.
+  const around = session()
+  const other = session()
+  other._localRootFrame = know()
+  sessions.set('frame', other)
+  around._onFrameAttached('frame', 'main')
+  assert.equal(other._swappedIn, true)
+  const before = frameSessionRepairs()
+  around._onFrameDetached('frame', 'remove')
+  assert.equal(frameManager.frame('frame'), null)
+  assert.equal(detached.length, 0)
+  assert.deepEqual(frameSessionRepairs(), { ...before, removed: before.removed + 1 })
+})
+
 test('a frame that detaches in any other state is left to the library', () => {
   const states: Array<[state: string, reason: string, answer: string, prepare: (one: ReturnType<typeof played>) => void]> = [
     ['its other session has it', 'remove', 'ignored', ({ sessions, session, know }) => {

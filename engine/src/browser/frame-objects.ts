@@ -4,6 +4,9 @@
 // adds and removes frames all the time takes the frames of the other tabs that way. They can't be read any more
 // and every action in their tabs is refused. Here the objects of the frames that are gone are thrown away first.
 //
+// A call can still be under way on a frame that is gone. Its answer can bring a new object that belongs to the
+// object of the frame. So the object of such a frame stays until a later time.
+//
 // This is the third place that touches private names of the library, beside `frame-sessions.ts` and
 // `identity.ts`. The file goes when Patchright does the same itself.
 import type { Page } from 'patchright'
@@ -16,6 +19,8 @@ const FRAMES = 'Frame'
 /** The private fields of an object that the library keeps for its client side. */
 interface Dispatcher {
   _object: { _isDetached(): boolean }
+  /** The object above it. */
+  _parent?: Dispatcher
   _dispose(reason: 'gc'): void
 }
 
@@ -24,6 +29,8 @@ interface DispatcherConnection {
   _dispatcherByGuid: Pick<Map<string, Dispatcher>, 'get'>
   /** The ids of the objects of each kind, oldest first. */
   _dispatchersByBucket: { get(bucket: string): Set<string> | undefined; set(bucket: string, ids: Set<string>): unknown }
+  /** The calls that are under way. Each has the id of its object. */
+  _activeProgressControllers: Pick<Map<unknown, { controller?: { metadata: { objectId?: string } } }>, 'values'>
 }
 
 type Dispose = (this: DispatcherConnection, bucket: string) => unknown
@@ -48,27 +55,51 @@ export function goneFrameObjects(): number {
 export function keepFrameObjects(page: Page): boolean {
   const prototype = findPrototype(page)
   if (!prototype) {
-    if (!hasWarned) log.warn('the browser library is not as expected, a page with very many frames can take those of other tabs')
-    hasWarned = true
+    warnOnce()
     return false
   }
   if (changed.has(prototype)) return true
   const dispose = prototype.maybeDisposeStaleDispatchers
   prototype.maybeDisposeStaleDispatchers = function (bucket) {
-    const ids = bucket === FRAMES ? this._dispatchersByBucket.get(bucket) : undefined
-    if (ids && isOverLimit(dispose, ids)) {
-      // The library calls this while it makes the newest object, which it still needs after that.
-      for (const id of [...ids].slice(0, -1)) {
-        const dispatcher = this._dispatcherByGuid.get(id)
-        if (!dispatcher?._object._isDetached()) continue
-        dispatcher._dispose('gc')
-        thrownAway++
+    try {
+      const ids = bucket === FRAMES ? this._dispatchersByBucket.get(bucket) : undefined
+      if (ids && isOverLimit(dispose, ids)) {
+        const busy = busyObjects(this)
+        // The library calls this while it makes the newest object, which it still needs after that.
+        for (const id of [...ids].slice(0, -1)) {
+          const dispatcher = this._dispatcherByGuid.get(id)
+          if (!dispatcher?._object._isDetached() || busy.has(dispatcher)) continue
+          dispatcher._dispose('gc')
+          thrownAway++
+        }
       }
+    } catch {
+      // The library calls this for every new object and does not expect it to throw.
+      warnOnce()
     }
     return dispose.call(this, bucket)
   }
   changed.add(prototype)
   return true
+}
+
+function warnOnce(): void {
+  if (!hasWarned) log.warn('the browser library is not as expected, a page with very many frames can take those of other tabs')
+  hasWarned = true
+}
+
+/**
+ * The objects with a call under way and every object above them. A call on a handle can make new handles that belong
+ * to the frame of that handle.
+ */
+function busyObjects(connection: DispatcherConnection): Set<Dispatcher> {
+  const busy = new Set<Dispatcher>()
+  for (const { controller } of connection._activeProgressControllers.values()) {
+    const id = controller?.metadata.objectId
+    let one = id === undefined ? undefined : connection._dispatcherByGuid.get(id)
+    for (; one; one = one._parent) busy.add(one)
+  }
+  return busy
 }
 
 /**
@@ -77,7 +108,7 @@ export function keepFrameObjects(page: Page): boolean {
  */
 function isOverLimit(dispose: Dispose, ids: Set<string>): boolean {
   let isOver = false
-  dispose.call({ _dispatcherByGuid: new Map(), _dispatchersByBucket: { get: () => ids, set: () => (isOver = true) } }, FRAMES)
+  dispose.call({ _dispatcherByGuid: new Map(), _dispatchersByBucket: { get: () => ids, set: () => (isOver = true) }, _activeProgressControllers: new Map() }, FRAMES)
   return isOver
 }
 
@@ -89,13 +120,17 @@ function findPrototype(page: Page): ConnectionPrototype | null {
     const { toImpl } = client as { toImpl: (one: unknown) => unknown }
     const connection = toImpl(client)
     if (!(field(connection, '_dispatcherByGuid') instanceof Map) || !(field(connection, '_dispatchersByBucket') instanceof Map)) return null
+    if (!(field(connection, '_activeProgressControllers') instanceof Map)) return null
     // The main frame stands for all frames and its object for all objects.
     const frame = (toImpl(page) as { mainFrame(): unknown }).mainFrame()
     if (!hasMethods(frame, '_isDetached')) return null
     const dispatcher = (connection as { existingDispatcher(one: unknown): unknown }).existingDispatcher(frame)
     if (!hasMethods(dispatcher, '_dispose') || field(dispatcher, '_object') !== frame) return null
     const prototype: unknown = Object.getPrototypeOf(connection)
-    return hasMethods(prototype, 'maybeDisposeStaleDispatchers') ? (prototype as ConnectionPrototype) : null
+    if (!hasMethods(prototype, 'maybeDisposeStaleDispatchers')) return null
+    // Throws when the library's method needs more than the stand-in has.
+    isOverLimit((prototype as ConnectionPrototype).maybeDisposeStaleDispatchers, new Set())
+    return prototype as ConnectionPrototype
   } catch {
     return null
   }

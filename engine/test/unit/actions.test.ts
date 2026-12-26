@@ -114,6 +114,8 @@ const GONE = [
   'elementHandle.evaluate: Target page, context or browser has been closed',
   'elementHandle.evaluate: Execution context was destroyed, most likely because of a navigation',
   'Protocol error (Runtime.callFunctionOn): Cannot find context with specified id',
+  'elementHandle.evaluate: Frame was detached',
+  'frame.frameElement: Frame has been detached.',
 ]
 
 test('an error of the library about a document that is gone is page_changed while the tab is open', async (t) => {

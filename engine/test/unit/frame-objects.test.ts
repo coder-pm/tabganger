@@ -21,6 +21,7 @@ function played() {
   }
   class PlayedDispatcher {
     readonly _object: PlayedFrame
+    _parent?: PlayedDispatcher
     readonly #connection: PlayedConnection
     readonly #id: string
     readonly #bucket: string
@@ -43,6 +44,7 @@ function played() {
   class PlayedConnection {
     readonly _dispatcherByGuid = new Map<string, PlayedDispatcher>()
     readonly _dispatchersByBucket = new Map<string, Set<string>>()
+    readonly _activeProgressControllers = new Map<number, { controller: { metadata: { objectId: string } } }>()
 
     existingDispatcher(frame: unknown): PlayedDispatcher | undefined {
       return [...this._dispatcherByGuid.values()].find((one) => one._object === frame)
@@ -67,6 +69,20 @@ function played() {
     connection._dispatchersByBucket.set(bucket, (connection._dispatchersByBucket.get(bucket) ?? new Set()).add(id))
     return connection.maybeDisposeStaleDispatchers(bucket)
   }
+  let calls = 0
+  /** Begins a call on an object. The answer ends it. */
+  const call = (id: string): (() => void) => {
+    const n = ++calls
+    connection._activeProgressControllers.set(n, { controller: { metadata: { objectId: id } } })
+    return () => void connection._activeProgressControllers.delete(n)
+  }
+  /** Makes a handle below another object. */
+  const addBelow = (above: string, id: string): void => {
+    add('ElementHandle', id)
+    const handle = connection._dispatcherByGuid.get(id)
+    assert.ok(handle)
+    handle._parent = connection._dispatcherByGuid.get(above)
+  }
   add('MainFrame', 'main')
   asked.length = 0
   const mainFrame = connection._dispatcherByGuid.get('main')?._object
@@ -77,6 +93,8 @@ function played() {
     client,
     connection,
     add,
+    addBelow,
+    call,
     /** The ids that are left. */
     left: (bucket: string): string[] => [...(connection._dispatchersByBucket.get(bucket) ?? [])],
     thrown,
@@ -122,6 +140,52 @@ test('the object that is being made stays, also when its frame is gone', () => {
   assert.equal(left('Frame').at(-1), 'new')
 })
 
+test('a frame that is gone stays while a call on it is under way and goes the next time', () => {
+  const { page, add, call, left, thrown } = played()
+  keepFrameObjects(page)
+  for (let n = 0; n < 10; n++) add('Frame', `f${n}`, n >= 3 && n <= 5)
+  const end = call('f4')
+  add('Frame', 'f10')
+  assert.deepEqual(thrown, ['f3', 'f5'])
+  assert.ok(left('Frame').includes('f4'))
+  end()
+  add('Frame', 'f11')
+  assert.deepEqual(thrown, ['f3', 'f5'])
+  add('Frame', 'f12')
+  assert.deepEqual(thrown, ['f3', 'f5', 'f4'])
+})
+
+test('a frame that is gone stays while a call on an object below it is under way', () => {
+  for (const id of ['handle', 'handle below']) {
+    const { page, add, addBelow, call, thrown } = played()
+    keepFrameObjects(page)
+    for (let n = 0; n < 10; n++) add('Frame', `f${n}`, n >= 3 && n <= 5)
+    addBelow('f4', 'handle')
+    addBelow('handle', 'handle below')
+    call(id)
+    add('Frame', 'f10')
+    assert.deepEqual(thrown, ['f3', 'f5'], id)
+  }
+})
+
+test('a fault while the frames are looked at is not thrown into the library', async (t) => {
+  // The warning comes once in the life of the module, so this test takes a module of its own.
+  const fresh = '../../src/browser/frame-objects.ts?fault'
+  const { keepFrameObjects: keep } = (await import(fresh)) as { keepFrameObjects: typeof keepFrameObjects }
+  const log = captureLog(t)
+  const { page, add, connection, thrown } = played()
+  assert.equal(keep(page), true)
+  for (let n = 0; n < 10; n++) add('Frame', `f${n}`)
+  const frame = connection._dispatcherByGuid.get('f5')?._object
+  assert.ok(frame)
+  frame._isDetached = () => { throw new Error('gone') }
+  assert.equal(add('Frame', 'f10'), 'done')
+  assert.equal(add('Frame', 'f11'), 'done')
+  assert.deepEqual(thrown, ['f0', 'f1'])
+  assert.equal(log().match(WARNING)?.length, 1)
+  assert.equal(log().split('\n').length, 2)
+})
+
 test('objects of every other kind are left to the library', () => {
   const { page, add, thrown, asked } = played()
   keepFrameObjects(page)
@@ -151,11 +215,13 @@ test('a library of another shape is left as it is with one warning', (t) => {
     'no connection': ({ client }) => void (client.toImpl = () => undefined),
     'no objects by id': ({ connection }) => void Object.assign(connection, { _dispatcherByGuid: {} }),
     'no objects by kind': ({ connection }) => void Object.assign(connection, { _dispatchersByBucket: {} }),
+    'no calls that are under way': ({ connection }) => void Reflect.deleteProperty(connection, '_activeProgressControllers'),
     'no way to find an object': ({ prototype }) => void Object.assign(prototype, { existingDispatcher: undefined }),
     'no object of the main frame': ({ prototype }) => void (prototype.existingDispatcher = () => undefined),
     'a frame that does not say that it is gone': ({ framePrototype }) => void Object.assign(framePrototype, { _isDetached: undefined }),
     'an object that can not be thrown away': ({ dispatcherPrototype }) => void Object.assign(dispatcherPrototype, { _dispose: undefined }),
     'no method for the limit': ({ prototype }) => void Object.assign(prototype, { maybeDisposeStaleDispatchers: undefined }),
+    'a method for the limit that needs more': ({ prototype }) => void (prototype.maybeDisposeStaleDispatchers = function () { return String(this.existingDispatcher.length) }),
   }
   for (const [shape, change] of Object.entries(shapes)) {
     const one = played()

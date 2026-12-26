@@ -178,6 +178,8 @@ const DOCUMENT_GONE = [
   'Target page, context or browser has been closed',
   'Execution context was destroyed',
   'Cannot find context with specified id',
+  'Frame was detached',
+  'Frame has been detached',
 ]
 
 /** The browser library's own errors quote selectors and texts, so none of them goes any further. */

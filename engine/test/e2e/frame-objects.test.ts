@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { goneFrameObjects } from '../../src/browser/frame-objects.ts'
 import { startActing } from '../helpers/acting.ts'
 import { onCleanup } from '../helpers/cleanup.ts'
@@ -51,3 +52,58 @@ for (const place of ['the same profile', 'another profile']) {
     assert.ok(goneFrameObjects() - before >= LIMIT, 'the objects of the frames that are gone were thrown away')
   })
 }
+
+/** How many frames the page shows at a time. */
+const SHOWN = 30
+const READING_MS = 12_000
+
+test('calls that are under way on frames that go do not disturb the engine', async (t) => {
+  const thrown: unknown[] = []
+  const note = (error: unknown): void => void thrown.push(error)
+  for (const event of ['uncaughtException', 'unhandledRejection']) {
+    process.on(event, note)
+    onCleanup(t, () => void process.off(event, note))
+  }
+  const acting = await startActing(t)
+  const setLimit = limitObjects(t)
+  await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless: true })
+  const page = await acting.open(given(`<h1>Changing</h1><script>
+    let isOver = false
+    const add = (text) => {
+      const frame = document.createElement('iframe')
+      if (text) frame.srcdoc = text
+      return document.body.appendChild(frame)
+    }
+    const change = () => {
+      if (isOver) return
+      const shown = [...document.querySelectorAll('iframe')]
+      for (const frame of shown.slice(0, Math.max(0, shown.length - ${SHOWN}))) frame.remove()
+      for (let n = 0; n < 100; n++) add().remove()
+      add('<button>Inside</button>')
+      setTimeout(change, 25)
+    }
+    document.addEventListener('begin', change)
+    document.addEventListener('end', () => (isOver = true))
+  </script>`))
+  const before = goneFrameObjects()
+  setLimit(LIMIT)
+  await page.evaluate(`document.dispatchEvent(new Event('begin'))`)
+  const end = Date.now() + READING_MS
+  const isReading = (): boolean => thrown.length === 0 && Date.now() < end
+  // The engine asks for the element of each frame once in a call. Asking all the time beside it makes the test certain.
+  const asking = (async () => {
+    while (isReading()) {
+      for (const frame of page.frames().slice(1)) void frame.frameElement().then((element) => element.dispose()).catch(() => {})
+      await sleep(20)
+    }
+  })()
+  // A page that changes all the time may get another answer than its text. Only the errors outside a call count.
+  while (isReading()) await acting.agent.call('GET', `/tabs/${acting.tabId}/content`)
+  await asking
+  assert.deepEqual(thrown, [])
+  assert.ok(goneFrameObjects() - before >= LIMIT, 'the objects of the frames that are gone were thrown away')
+
+  await page.evaluate(`document.dispatchEvent(new Event('end'))`)
+  assert.match((await acting.content()).snapshot, /Changing/)
+  assert.deepEqual(thrown, [])
+})

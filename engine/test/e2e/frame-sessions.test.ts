@@ -85,9 +85,9 @@ const SIGN_INS = 40
  * A page that renews a sign-in without showing it, four at a time. A hidden frame goes to the other site, which
  * sends it back to a page of the own site. That page tells its parent, which removes the frame at once.
  */
-function silentSignIns(): string {
+function silentSignIns(own = '127.0.0.1', other = 'localhost'): string {
   const back = given(`<script>parent.postMessage('done', '*')</script>`)
-  const away = given(`<script>location.replace('http://127.0.0.1:' + location.port + ${JSON.stringify(back)})</script>`)
+  const away = given(`<script>location.replace('http://${own}:' + location.port + ${JSON.stringify(back)})</script>`)
   return given(`<h1>App</h1><button onclick="document.title = 'clicked'">Plain</button><p id="count">0</p><script>
     let begun = 0
     let done = 0
@@ -95,7 +95,7 @@ function silentSignIns(): string {
       if (begun++ >= ${SIGN_INS}) return
       const frame = document.createElement('iframe')
       frame.hidden = true
-      frame.src = 'http://localhost:' + location.port + ${JSON.stringify(away)}
+      frame.src = 'http://${other}:' + location.port + ${JSON.stringify(away)}
       document.body.append(frame)
     }
     onmessage = ({ source }) => {
@@ -123,6 +123,29 @@ for (const headless of [false, true]) {
     const start = performance.now()
     await acting.act([{ type: 'click', selector: 'button' }])
     // A listed frame that never answers made it take 9 seconds.
+    assert.ok(performance.now() - start < CLICK_LIMIT_MS, 'the click took too long')
+    assert.equal(await page.title(), 'clicked')
+    assert.deepEqual(thrown, [])
+  })
+}
+
+for (const headless of [false, true]) {
+  test(`a frame inside a frame of another site is gone when it is removed as soon as it is back, ${headless ? 'without' : 'with'} a window`, async (t) => {
+    const thrown = watchThrown(t)
+    const before = frameSessionRepairs().removed
+    const acting = await startActing(t)
+    await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless })
+    const inner = acting.site.url.replace('127.0.0.1', 'localhost') + silentSignIns('localhost', '127.0.0.1')
+    const page = await acting.open(given(`<h1>Outer</h1><button onclick="document.title = 'clicked'">Plain</button><iframe src="${inner}"></iframe>`))
+    const frame = await waitFor('the frame of the other site', () => page.mainFrame().childFrames().find((one) => one.url().startsWith('http://localhost:')))
+    await waitFor('the sign-ins', async () => Number(await frame.textContent('#count')) === SIGN_INS, 60_000)
+    assert.equal(await frame.evaluate('window.length'), 0)
+    // The library may still be told about the last ones. One that it has missed stays for ever.
+    await waitFor('a list with the page and its frame only', () => page.frames().length === 2, 5_000)
+    assert.ok(frameSessionRepairs().removed > before, 'a frame was removed before its old session was gone')
+
+    const start = performance.now()
+    await acting.act([{ type: 'click', selector: 'button' }])
     assert.ok(performance.now() - start < CLICK_LIMIT_MS, 'the click took too long')
     assert.equal(await page.title(), 'clicked')
     assert.deepEqual(thrown, [])
