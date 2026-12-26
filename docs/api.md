@@ -351,6 +351,7 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 - If a selector matches more than one element, the call gets 400 `bad_request` with their number.
 - If the page has a [secret field](#values-that-are-left-out), a selector with the word `value` anywhere in it, such as `[value="b"]`, gets 400 `bad_request`. Whether such a selector matches can tell what the field holds. The engine does not look at the place of the word, so `#value`, `.value-box` and `[data-value]` are refused there too. The same goes for the pseudo classes that depend on what a field holds: `:valid`, `:invalid`, `:user-valid`, `:user-invalid`, `:in-range`, `:out-of-range`, `:placeholder-shown`, `:autofill`, `:-webkit-autofill`, `:blank` and `:dir()`. Upper case and CSS escapes make no difference. A secret field in a frame or an open shadow root counts too. Use the `ref` or another selector.
 - A click on a file input or its label gets 400 `bad_request`, because it would open a window of the system. Use `upload`. If a script of the page opens that window, it gets no file.
+- A click on a `select` opens its list in the window. An option is chosen with the `select` action.
 - An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element.
 
 ### Typing

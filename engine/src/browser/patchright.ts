@@ -15,11 +15,13 @@ import { keepFrameObjects } from './frame-objects.ts'
 import { keepFrameSessions } from './frame-sessions.ts'
 import { readIdentity, registerIdentity, sendReadHints } from './identity.ts'
 import { installBrowser } from './install.ts'
+import { closeLists, closeOrFree } from './lists.ts'
 
 const SHOW_LIMIT_MS = 5_000
 const SHOW_ONE_TAB_LIMIT_MS = 1_000
 const OPEN_TAB_LIMIT_MS = 10_000
 const CLOSE_TAB_LIMIT_MS = 5_000
+const CLOSE_TAB_LOOK_MS = 500
 const CLOSE_LIMIT_MS = 10_000
 // How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
 // without a window, so the session closes it then.
@@ -382,7 +384,14 @@ export class PatchrightSession implements BrowserSession {
     this.#replacing = replaced.catch(() => {})
     await replaced
     if (this.#closing) return
-    if (!(await within(page.close(), CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
+    // On macOS the list of a select is a menu of the system. While one is open in any tab, the browser
+    // closes no tab.
+    const free = async (): Promise<void> => {
+      const lists = await closeLists(this.context)
+      if (lists > 0) log.debug('open lists were taken away, so that a tab can close', { lists })
+    }
+    const limits = { lookMs: CLOSE_TAB_LOOK_MS, limitMs: CLOSE_TAB_LIMIT_MS }
+    if (!(await closeOrFree(() => page.close(), free, limits))) throw new Error('the tab does not close')
   }
 
   onPopup(listener: (opener: Page | null, popup: Page) => void): void {
