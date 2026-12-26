@@ -42,6 +42,11 @@ const paths = ({ site }: Acting): string[] => site.posts.map(({ path }) => path)
 /** Whether the user has got a page. */
 const wasHanded = ({ engine }: Acting): boolean => engine.states.some(({ attention }) => attention.length > 0)
 const mark = ({ engine }: Acting): Promise<true> => waitFor('an entry', () => engine.state.attention.length > 0 || null)
+/** Puts a picture task over the page. The engine knows its frame by the address, which the frame has a moment later. */
+async function showTask(page: Page): Promise<void> {
+  await page.evaluate(GRID)
+  await waitFor('the frame of the picture task', () => page.frames().some((frame) => frame.url().endsWith('/recaptcha/api2/bframe')))
+}
 
 for (const [kind, sign] of [['takes the page', SIGN], ['lies over the page', GRID]] as const) {
   test(`a call ends in time when the page hangs after an answer about its form and a challenge ${kind}`, async (t) => {
@@ -363,7 +368,7 @@ for (const [what, onClick, second] of [
     const page = await acting.open(scripted(`${one}${two}${GO}`, onGo(onClick)))
     const calling = acting.act([click('#go')])
     const question = await acting.question()
-    await page.evaluate(GRID)
+    await showTask(page)
     await acting.answer(question, true)
     const send = (): Promise<unknown> => page.evaluate(`document.getElementById('other').requestSubmit()`)
     if (second === 'grace') {
@@ -389,7 +394,7 @@ test('a form that comes with a picture task goes out after the task', async (t) 
   const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
   const calling = acting.act([click('#go')])
   const question = await acting.question()
-  await page.evaluate(GRID)
+  await showTask(page)
   await acting.answer(question, true)
   await mark(acting)
   assert.deepEqual(acting.site.posts, [])
@@ -452,7 +457,7 @@ for (const [what, order] of [['stays', FRAMED_ORDER], ['leaves', ORDER]] as cons
     const page = await acting.open(scripted(order + GO, onGo(`by('order').requestSubmit()`)))
     const calling = acting.act([click('#go'), wait(1)])
     const question = await acting.question()
-    await page.evaluate(GRID)
+    await showTask(page)
     await acting.answer(question, true)
     await mark(acting)
     await page.evaluate(`document.getElementById('order').requestSubmit()`)
