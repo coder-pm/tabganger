@@ -106,6 +106,9 @@ export function sentUserAgents(): number {
  * ones that were read into that message. Private names of the library are touched only here, in
  * `frame-sessions.ts` and in `frame-objects.ts`.
  *
+ * One request is earlier than that message: the first one of a tab that is opened without an opener. It carries
+ * empty detailed hints when the site has asked for them.
+ *
  * Changes the library once for all sessions of the process. Returns whether it is changed. Never throws: with a
  * library of another shape it changes nothing and warns once.
  */

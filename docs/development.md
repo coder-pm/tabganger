@@ -116,7 +116,8 @@ The browser reports the same user agent as with a window. The engine reads it fr
 This still differs from a browser with a window:
 
 - A shared worker sees no architecture, no bitness and no full version in the detailed client hints (`navigator.userAgentData.getHighEntropyValues`).
-- A page that asks for a permission such as notifications or the location gets no answer from a person. The request ends at once without the permission and nothing is stored in the profile.
+- A page that asks for a permission such as notifications or the location gets no answer from a person. The request ends at once without the permission and nothing is stored in the profile. What you allowed or refused for a site in a window does not count here either: the page is told that nobody has decided yet.
+- A tab that a link opens without a tie to its page (a plain link with `target="_blank"`, `noopener` or `noreferrer`) sends its first request with empty detailed client hints when the site has asked for them. The next request of that tab has them.
 - The screen is 1440 by 900 at scale 1 on every computer.
 - There is no sound.
 
