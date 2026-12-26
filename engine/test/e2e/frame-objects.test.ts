@@ -90,7 +90,8 @@ test('calls that are under way on frames that go do not disturb the engine', asy
   await page.evaluate(`document.dispatchEvent(new Event('begin'))`)
   const end = Date.now() + READING_MS
   const isReading = (): boolean => thrown.length === 0 && Date.now() < end
-  // The engine asks for the element of each frame once in a call. Asking all the time beside it makes the test certain.
+  // The engine asks for the element of each frame once in a call. Asking all the time beside it makes the fault come
+  // up more often, mostly on a machine that is not busy. The unit tests are what guards the rule.
   const asking = (async () => {
     while (isReading()) {
       for (const frame of page.frames().slice(1)) void frame.frameElement().then((element) => element.dispose()).catch(() => {})

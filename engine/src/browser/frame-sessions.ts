@@ -16,7 +16,7 @@
 // is removed.
 //
 // Playwright 1.67 has the fix for the first order only. The file goes when Patchright has a fix for all of them.
-// Only this file, `frame-objects.ts` and `identity.ts` touch private names of the library.
+// Only this file, `frame-objects.ts`, `late-objects.ts` and `identity.ts` touch private names of the library.
 import type { Page } from 'patchright'
 import { log } from '../log.ts'
 

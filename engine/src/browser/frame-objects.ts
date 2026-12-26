@@ -7,7 +7,7 @@
 // A call can still be under way on a frame that is gone. Its answer can bring a new object that belongs to the
 // object of the frame. So the object of such a frame stays until a later time.
 //
-// This is the third place that touches private names of the library, beside `frame-sessions.ts` and
+// Private names of the library are touched only here, in `frame-sessions.ts`, in `late-objects.ts` and in
 // `identity.ts`. The file goes when Patchright does the same itself.
 import type { Page } from 'patchright'
 import { log } from '../log.ts'
