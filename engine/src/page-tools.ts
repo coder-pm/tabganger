@@ -241,6 +241,8 @@ export interface PageTools {
    * it is only for a while: the guard also stays when it holds a form. Returns false then.
    */
   disarm(call: number, keepsHeld?: boolean): boolean
+  /** The same for a frame that has the guard and must not have it. Each form that was held goes out first. */
+  disarmService(call: number): void
 }
 
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
@@ -1388,6 +1390,12 @@ ${PAGE_PRESSES}
       ended = Math.max(ended, call)
       if (owner <= call) takeOut(keepsHeld)
       return true
+    },
+    disarmService(call) {
+      if (owner > call) return
+      // Counted before, because the page can send another one while these go out.
+      for (let left = held.length; left > 0; left--) this.letGo()
+      this.disarm(call)
     },
   }
 })()`

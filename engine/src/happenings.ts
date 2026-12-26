@@ -55,6 +55,11 @@ export class Happenings<T> {
     return this.#next !== null
   }
 
+  /** A page has come since the last settle. */
+  get arrived(): boolean {
+    return this.#arrived
+  }
+
   /** How often a frame has gone to another page or another place of its page. */
   get navigations(): number {
     return this.#navigations

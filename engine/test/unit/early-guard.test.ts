@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { Script } from 'node:vm'
-import type { Page } from 'patchright'
+import type { Frame, Page } from 'patchright'
 import { addressFacts, isServiceFrame } from '../../src/challenge.ts'
 import { EarlyGuard, earlyScript } from '../../src/early-guard.ts'
 
@@ -84,7 +84,7 @@ test('a document with an address of its own does not belong to the service aroun
 })
 
 /** A page whose browser writes down what it is told and answers with `answer`. */
-function played(answer: (method: string, session: string) => Promise<void> = () => Promise.resolve()) {
+function played(answer: (method: string, session: string) => Promise<void> = () => Promise.resolve(), isLeaving = () => false) {
   const log: string[] = []
   const sessions: EventEmitter[] = []
   let [scripts, warnings] = [0, 0]
@@ -104,9 +104,9 @@ function played(answer: (method: string, session: string) => Promise<void> = () 
     return Promise.resolve(session)
   }
   const [main, inside] = [{ isDetached: () => false }, { isDetached: () => false }]
-  const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => main, frames: () => [main], context: () => ({ newCDPSession }) })
-  const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, warn: () => void warnings++ })
-  return { early, log, sessions, page, inside, warnings: () => warnings }
+  const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => main, frames: () => [main], requests: () => Promise.resolve([]), context: () => ({ newCDPSession }) })
+  const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, isLeaving, warn: () => void warnings++ })
+  return { early, log, sessions, page, main, inside, warnings: () => warnings }
 }
 
 const FIRST = ['s1 new', 's1 enable', 's1 add 1', 's1 answered', 's1 answered']
@@ -120,7 +120,7 @@ test('the script of the next guard is there before the one of the last goes', as
   await early.ready(1_000)
   assert.deepEqual(log.splice(0), ['s1 add 2', 's1 answered', 's1 remove id2', 's1 answered'])
   await early.end()
-  assert.deepEqual(log, ['s1 detach'])
+  assert.deepEqual(log, ['s1 remove id3', 's1 detach', 's1 answered'])
 })
 
 test('a frame that moves keeps its session until the next one has the script', async () => {
@@ -133,7 +133,8 @@ test('a frame that moves keeps its session until the next one has the script', a
   assert.deepEqual(log.splice(0), [...FIRST, ...FIRST.map((line) => line.replace('s1', 's2'))])
   page.emit('framenavigated', inside)
   await early.ready(1_000)
-  assert.deepEqual(log, [...FIRST.map((line) => line.replace('s1', 's3')), 's2 detach'])
+  await setImmediate()
+  assert.deepEqual(log, [...FIRST.map((line) => line.replace('s1', 's3')), 's2 remove id4', 's2 detach', 's2 answered'])
 })
 
 test('a session that ends during the call is opened again, one that ends after it is not', async () => {
@@ -147,7 +148,30 @@ test('a session that ends during the call is opened again, one that ends after i
   await early.end()
   sessions[1]?.emit('close')
   await setImmediate()
-  assert.deepEqual(log, ['s2 detach'])
+  assert.deepEqual(log, ['s2 remove id4', 's2 detach', 's2 answered'])
+})
+
+test('the end asks for the script and for the session without waiting for an answer and takes a refusal for no failure', async () => {
+  let isEnding = false
+  const { early, log, warnings } = played(() => (isEnding ? Promise.reject(new Error('Protocol error (Page.removeScriptToEvaluateOnNewDocument): Script not found')) : Promise.resolve()))
+  early.use(1)
+  await early.ready(1_000)
+  log.length = 0
+  isEnding = true
+  await early.end()
+  assert.deepEqual([log, warnings()], [['s1 remove id2', 's1 detach'], 0])
+})
+
+test('a session that opens after the end is given back without the script', async () => {
+  const { early, log, page } = played()
+  const opening = Promise.withResolvers<void>()
+  const { newCDPSession } = page.context()
+  page.context = () => ({ newCDPSession: () => opening.promise.then(newCDPSession) })
+  early.use(1)
+  await early.end()
+  opening.resolve()
+  await setImmediate()
+  assert.deepEqual(log, ['s1 new', 's1 detach'])
 })
 
 test('a session that ends before it has the script is opened again', async () => {
@@ -165,6 +189,42 @@ test('nobody waits longer than the limit for the browser, and only once', async 
   await early.ready(10_000)
   assert.ok(performance.now() - before < 5_000)
   assert.equal(warnings(), 1)
+})
+
+test('the wait for one frame does not wait for another one', async () => {
+  const { early, page, main, inside } = played((_method, session) => (session === 's2' ? new Promise(() => {}) : Promise.resolve()))
+  const over: string[] = []
+  early.use(1)
+  page.emit('framenavigated', inside)
+  void early.ready(60_000, main as Frame).then(() => over.push('main'))
+  void early.ready(60_000, inside as Frame).then(() => over.push('inside'))
+  await setImmediate()
+  assert.deepEqual(over, ['main'])
+  await early.end()
+  await setImmediate()
+  assert.deepEqual(over, ['main', 'inside'])
+})
+
+test('there is no warning when only a frame inside of the page does not answer', async () => {
+  const { early, page, inside, warnings } = played((_method, session) => (session === 's2' ? new Promise(() => {}) : Promise.resolve()))
+  early.use(1)
+  page.emit('framenavigated', inside)
+  await early.ready(50)
+  assert.equal(warnings(), 0)
+})
+
+test('there is no warning when the tab was on its way at the begin or at the end of the wait', async () => {
+  for (const wasFirst of [true, false]) {
+    let isFirst = true
+    const { early, warnings } = played(() => new Promise(() => {}), () => {
+      const isLeaving = isFirst === wasFirst
+      isFirst = false
+      return isLeaving
+    })
+    early.use(1)
+    await early.ready(50)
+    assert.equal(warnings(), 0)
+  }
 })
 
 test('after a refusal all sessions end, there is one warning and nothing more is asked', async () => {

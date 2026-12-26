@@ -23,6 +23,8 @@ import { innerFrame, wheelField } from './wheel-field.ts'
 const END_LIMIT_MS = 1_000
 /** How long a page may take at the end of a call to say whether it got the form. */
 const SENT_LIMIT_MS = 500
+/** How long a page may take in a wait to say whether it holds a form. */
+const HOLDING_LIMIT_MS = 1_000
 /** The most fields of other frames in a question. */
 const MAX_ADDED = 500
 
@@ -172,9 +174,10 @@ export class Submits {
     const lost = (): void => {
       this.#hasLost = true
     }
-    const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, warn: () => this.#warn() })
+    const isLeaving = (): boolean => this.#leaves(page)
+    const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, isLeaving, warn: () => this.#warn() })
     this.#early.set(page, early)
-    const guard = new Guard({ page, isLeaving: () => this.#leaves(page), until, waits: this.waits, early, lost })
+    const guard = new Guard({ page, isLeaving, until, waits: this.waits, early, lost })
     this.#guards.set(page, guard)
     early.use(guard.call)
   }
@@ -592,17 +595,38 @@ export class Submits {
   }
 
   /**
+   * For an action that only waits. What it waits for can come after a form that is held, so the user is asked about
+   * each one now and not when the action ends. Returns whether somebody was asked or a challenge had to pass.
+   */
+  async whileWaiting(settle: () => Promise<void>): Promise<boolean> {
+    if (!this.asks || this.#isOut || this.#allowed) return false
+    let isHolding = false
+    const looking = this.#holding().then((frame) => {
+      isHolding = frame !== null
+    })
+    // A page that hangs has no limit of its own, so the next look asks it again.
+    await within(looking, HOLDING_LIMIT_MS)
+    if (!isHolding) return false
+    // The page can still be loading. The question shows it as it is after that.
+    await settle()
+    const { asked, sent, waited } = await this.#askAboutHeld(settle, true)
+    if (sent) this.#sentInWait = true
+    return asked || waited
+  }
+
+  /**
    * Asks the user about each submit that was held and lets it go out when the user allows it. Nobody is
    * asked about the form that a challenge sends by itself. With `handsOver` its page is given to the user.
+   * `waited` says whether it had to wait for the end of a challenge.
    */
-  async #askAboutHeld(settle: () => Promise<void>, handsOver: boolean): Promise<{ asked: boolean; sent: boolean }> {
-    let [asked, sent] = [false, false]
+  async #askAboutHeld(settle: () => Promise<void>, handsOver: boolean): Promise<{ asked: boolean; sent: boolean; waited: boolean }> {
+    let [asked, sent, waited] = [false, false, false]
     for (;;) {
       const frame = await this.#holding()
-      if (!frame) return { asked, sent }
+      if (!frame) return { asked, sent, waited }
       if (await this.#isOfChallenge(frame.page())) {
         // That lets the form go too.
-        if (handsOver) await this.#passChallenge(frame.page())
+        if (handsOver) waited = (await this.#passChallenge(frame.page())) || waited
         else await this.#read(frame, 'letGo')
         continue
       }

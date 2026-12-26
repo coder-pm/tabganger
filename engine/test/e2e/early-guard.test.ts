@@ -6,10 +6,11 @@ import type { CDPSession, Frame } from 'patchright'
 import { EarlyGuard } from '../../src/early-guard.ts'
 import type { Limits } from '../../src/limits.ts'
 import { TOOLS_KEY } from '../../src/page-tools.ts'
-import type { Acting } from '../helpers/acting.ts'
+import type { Acting, ActionsAnswer } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
+import { within } from '../../src/time.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -59,6 +60,16 @@ function beforeRegistering(session: CDPSession, work: () => Promise<void>): void
     return send(method, params)
   }
   session.send = changed as CDPSession['send']
+}
+
+/** The page at this address comes only when the function that this returns is called. */
+async function hold(page: Page, address: string): Promise<() => void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  await page.route(address, async (route) => {
+    await promise
+    await route.continue()
+  })
+  return resolve
 }
 
 for (const headless of [false, true]) {
@@ -114,7 +125,7 @@ test('an action waits until the browser puts the guard into new pages', async (t
 test('new pages are held also while one guard takes over from another', async (t) => {
   const acting = await start(t)
   const page = await acting.open('/')
-  const early = new EarlyGuard({ page, leaseMs: 60_000, warn: () => assert.fail('the browser took too long') })
+  const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long') })
   early.use(1)
   await early.ready(10_000)
   for (let call = 2; call < 12; call++) {
@@ -216,6 +227,120 @@ test('the user can send every form after a call', async (t) => {
   })
 })
 
+/** The button takes the tab after `ms` to the page that sends its form in its first script. */
+const leavesLate = (ms: number): string => given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => setTimeout(() => { location.href = '/submit/first' }, ${ms})</script>`)
+
+/** Pages at this address take this long to come. */
+async function delay(page: Page, address: string, ms: number): Promise<void> {
+  await page.route(address, async (route) => {
+    await sleep(ms)
+    await route.continue()
+  })
+}
+
+test('the last action waits for a page that the tab leaves for a moment later and asks about its form', async (t) => {
+  const acting = await start(t)
+  for (const allow of [true, false]) {
+    await t.test(allow ? 'yes' : 'no', async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      await delay(await acting.open(leavesLate(300)), '**/submit/first', 1_000)
+      const calling = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [click('#go')] } })
+      await acting.answer(await acting.question(asked), allow)
+      const { status, body } = await calling
+      if (allow) assert.equal((body as { results?: Array<{ submitted?: boolean }> }).results?.[0]?.submitted, true)
+      await sleep(200)
+      assert.deepEqual([status, acting.questions.length, acting.site.posts.length], [allow ? 200 : 403, asked + 1, posts + (allow ? 1 : 0)])
+    })
+  }
+})
+
+test('a wait asks about the form of a page that comes while it runs', async (t) => {
+  // The click is over before the tab leaves, so that the form belongs to the wait.
+  const acting = await start(t, { reactMs: 20 })
+  const text = { type: 'wait', text: 'Posted' }
+  for (const [leaveMs, answerMs, allow] of [[300, 100, true], [300, 1_000, true], [600, 100, true], [300, 100, false]] as const) {
+    await t.test(`${leaveMs} ms after the click, answered after ${answerMs} ms, ${allow ? 'yes' : 'no'}`, async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      await delay(await acting.open(leavesLate(leaveMs)), '**/submit/first', answerMs)
+      const actions = [click('#go'), text]
+      const calling = allow ? acting.act(actions, { timeoutMs: 20_000 }) : acting.fails(403, 'approval_denied', actions, { timeoutMs: 20_000 })
+      await acting.answer(await acting.question(asked), allow)
+      const ended = await calling
+      if (allow) assert.deepEqual((ended as ActionsAnswer).results.map(({ submitted }) => submitted), [undefined, true])
+      await sleep(200)
+      assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 1, posts + (allow ? 1 : 0)])
+    })
+  }
+  await t.test('for a time', async () => {
+    const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+    await acting.open(leavesLate(300))
+    // The question comes long before the end of the wait.
+    const denied = acting.fails(403, 'approval_denied', [click('#go'), { type: 'wait', ms: 30_000 }], { timeoutMs: 60_000 })
+    await acting.answer(await acting.question(asked), false)
+    await denied
+    assert.equal(acting.site.posts.length, posts)
+  })
+  await t.test('for the load of a page that sends its form before that', async () => {
+    const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+    const next = given(`<img src="/silent"><form method="post" action="/posted"></form><script>setTimeout(() => document.forms[0].requestSubmit(), 500)</script>`)
+    await acting.open(given(`<a id="go" href="${next}">Go</a>`))
+    const calling = acting.act([click('#go'), { type: 'wait', for: 'load' }], { timeoutMs: 20_000 })
+    await acting.answer(await acting.question(asked), true)
+    const { results, title } = await calling
+    assert.deepEqual([results.map(({ submitted }) => submitted), title, acting.site.posts.length], [[undefined, true], 'Posted', posts + 1])
+  })
+})
+
+test('the next page of a tab that the call has opened is asked about when it sends its form in its first script', async (t) => {
+  const acting = await start(t)
+  for (const [what, url] of [['of the same site', acting.site.url], ['of another site', otherSite(acting)]] as const) {
+    await t.test(what, async () => {
+      const asked = acting.questions.length
+      // Late enough for the engine to have the tab by then.
+      const first = given(`<script>setTimeout(() => { location.href = '${url}/submit/first' }, 1500)</script>`)
+      await acting.open(given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => { open("${first}") }</script>`))
+      const denied = acting.fails(403, 'approval_denied', [click('#go'), { type: 'wait', ms: 30_000 }], { timeoutMs: 60_000 })
+      const question = await acting.question(asked)
+      assert.equal(question.summary.target, `${url}/posted`)
+      await acting.answer(question, false)
+      await denied
+      assert.deepEqual(acting.site.posts, [])
+    })
+  }
+})
+
+test('a page that is on its way at the end of the guard sends its form in its first script', async (t) => {
+  const acting = await start(t)
+  for (const [what, url] of [['of the same site', acting.site.url], ['of another site', otherSite(acting)]] as const) {
+    await t.test(what, async () => {
+      const page = await acting.open('/')
+      const early = new EarlyGuard({ page, leaseMs: 60_000, isLeaving: () => false, warn: () => assert.fail('the browser took too long') })
+      early.use(1)
+      await early.ready(10_000)
+      const posts = acting.site.posts.length
+      const release = await hold(page, '**/submit/first')
+      const leaving = page.waitForRequest('**/submit/first')
+      await page.evaluate(`void setTimeout(() => { location.href = '${url}/submit/first' })`)
+      await leaving
+      await early.end()
+      release()
+      await waitFor('the post', () => acting.site.posts.length === posts + 1, 10_000)
+    })
+  }
+})
+
+test('a page that comes after the call sends its form in its first script and nobody is asked', async (t) => {
+  const acting = await start(t, { arriveMs: 500 })
+  const page = await acting.open('/submit')
+  await page.evaluate(`document.getElementById('link').href = '/submit/first'`)
+  const release = await hold(page, '**/submit/first')
+  await acting.act([click('#link')])
+  assert.match(page.url(), /\/submit$/)
+  release()
+  await waitFor('the post', () => acting.site.posts.length === 1, 10_000)
+  assert.deepEqual(acting.questions, [])
+})
+
 test('a page that the engine does not reach holds a form only for a while', async (t) => {
   const leaseMs = 4_000
   const acting = await start(t, { submitMs: 50, guardLeaseMs: leaseMs })
@@ -274,15 +399,21 @@ test('nothing is put into a new page in the frame of a service', async (t) => {
   assert.deepEqual([posts, acting.questions], [['/recaptcha/sent'], []])
 })
 
-test('a form that a blank frame of a service sends in its first moment goes out', async (t) => {
+test('a form that a frame inside of one of a service sends in its first moment goes out', async (t) => {
   const acting = await start(t)
   const form = `<form method="post" action="https://www.google.com/recaptcha/inner"></form>`
+  const first = `${form}<script>document.forms[0].requestSubmit()<\\/script>`
   const kinds = {
     blank: `const frame = document.createElement('iframe'); document.body.append(frame); const inside = frame.contentDocument; inside.body.innerHTML = '${form}'; inside.forms[0].requestSubmit()`,
     'blank and loaded': `addEventListener('load', () => { const inside = frames[0].document; inside.body.innerHTML = '${form}'; inside.forms[0].requestSubmit() }); document.body.append(document.createElement('iframe'))`,
-    srcdoc: `const frame = document.createElement('iframe'); frame.srcdoc = '${form}<script>document.forms[0].requestSubmit()<\\/script>'; document.body.append(frame)`,
+    srcdoc: `const frame = document.createElement('iframe'); frame.srcdoc = '${first}'; document.body.append(frame)`,
+    // These have the guard from their beginning, until the engine takes it out.
+    blob: `const frame = document.createElement('iframe'); frame.src = URL.createObjectURL(new Blob(['${first}'], { type: 'text/html' })); document.body.append(frame)`,
+    data: `const frame = document.createElement('iframe'); frame.src = 'data:text/html,' + encodeURIComponent('${first}'); document.body.append(frame)`,
+    'same site': `const frame = document.createElement('iframe'); frame.src = 'https://www.google.com/other?first'; document.body.append(frame)`,
   }
-  const posts = await playServices(acting, `<body><script>const kinds = ${JSON.stringify(kinds).replaceAll('</', '<\\/')}; const kind = new URLSearchParams(location.search).get('kind'); if (kind) (0, eval)(kinds[kind])</script>`)
+  const own = `if (location.search === '?first') { document.body.innerHTML = '${form}'; document.forms[0].requestSubmit() }`
+  const posts = await playServices(acting, `<body><script>${own}; const kinds = ${JSON.stringify(kinds).replaceAll('</', '<\\/')}; const kind = new URLSearchParams(location.search).get('kind'); if (kind) (0, eval)(kinds[kind])</script>`)
   for (const kind of Object.keys(kinds)) {
     await t.test(kind, async () => {
       posts.length = 0
@@ -315,6 +446,31 @@ test('a blank document that the page around puts into the frame of a service has
   await acting.act([click('#go'), { type: 'wait', ms: 500 }])
   assert.equal(await canRead(), true)
   assert.equal(await inner().evaluate(`Symbol.for('${TOOLS_KEY}') in globalThis`), true)
+})
+
+test('a frame of another site that hangs gets no warning', async (t) => {
+  const log = captureLog(t)
+  const acting = await start(t)
+  const page = await acting.open(given(`<iframe src="${otherSite(acting)}/loop?ms=0"></iframe><button id="go" type="button" onclick="document.title = 'clicked'">Go</button>`))
+  const frame = childOf(page)
+  await waitFor('the frame to hang', async () => !(await within(frame.evaluate('1'), 500)))
+  await acting.act([click('#go'), { type: 'wait', ms: 3_000 }])
+  assert.equal(await page.title(), 'clicked')
+  assert.doesNotMatch(log(), /did not take the guard/)
+})
+
+test('a call that begins while the tab is on its way to a page gets no warning', async (t) => {
+  const log = captureLog(t)
+  const acting = await start(t)
+  const page = await acting.open('/')
+  // Longer than the engine waits for the browser.
+  await delay(page, '**/submit', 6_000)
+  const leaving = page.waitForRequest('**/submit')
+  await page.evaluate(`void setTimeout(() => { location.href = '/submit' })`)
+  await leaving
+  await acting.act([{ type: 'wait', ms: 5_000 }])
+  assert.match(page.url(), /\/submit$/)
+  assert.doesNotMatch(log(), /did not take the guard/)
 })
 
 test('actions work and there is one warning when the browser does not take the guard for new pages', async (t) => {

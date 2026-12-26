@@ -13,7 +13,9 @@ interface Options {
   page: Page
   /** How long the guard holds forms in a document that nobody reaches. */
   leaseMs: number
-  /** Called when the browser refuses the script or takes too long to answer. */
+  /** Whether the tab is on its way to another page. The browser answers for the page only after that. */
+  isLeaving: () => boolean
+  /** Called when the browser refuses the script or takes too long to answer for the page itself. */
   warn: () => void
 }
 
@@ -62,18 +64,20 @@ export function earlyScript(call: number, leaseMs: number): string {
 export class EarlyGuard {
   readonly #page: Page
   readonly #leaseMs: number
+  readonly #isLeaving: () => boolean
   readonly #warn: () => void
   readonly #places = new Set<Place>()
-  /** The registrations that are under way and worth waiting for. None of them rejects. */
-  readonly #pending = new Set<Promise<void>>()
+  /** The registrations that are under way and worth waiting for, each with its frame. None of them rejects. */
+  readonly #pending = new Map<Promise<void>, Frame>()
   readonly #stopped = Promise.withResolvers<void>()
   /** The number of the guard that new documents get. */
   #call: number | null = null
   #over = false
 
-  constructor({ page, leaseMs, warn }: Options) {
+  constructor({ page, leaseMs, isLeaving, warn }: Options) {
     this.#page = page
     this.#leaseMs = leaseMs
+    this.#isLeaving = isLeaving
     this.#warn = warn
     page.on('framenavigated', this.#arrived)
   }
@@ -83,18 +87,35 @@ export class EarlyGuard {
     if (this.#over) return
     const isFirst = this.#call === null
     this.#call = call
-    if (isFirst) for (const frame of this.#page.frames()) this.#track(this.#open(frame))
-    else for (const place of this.#places) this.#track(this.#register(place).catch((error: unknown) => this.#failed(error)))
+    if (isFirst) for (const frame of this.#page.frames()) this.#track(frame, this.#open(frame))
+    else for (const place of this.#places) this.#track(place.frame, this.#register(place).catch((error: unknown) => this.#failed(error)))
   }
 
-  /** Resolves when the browser has answered what is under way now or when the time is up. Never rejects. */
-  async ready(limitMs: number): Promise<void> {
-    const pending = [...this.#pending]
+  /**
+   * Resolves when the browser has answered what is under way now or when the time is up. With a frame only what is
+   * for that one counts. Never rejects.
+   */
+  async ready(limitMs: number, frame?: Frame): Promise<void> {
+    const pending = [...this.#pending.keys()].filter((one) => !frame || this.#pending.get(one) === frame)
     if (this.#over || pending.length === 0) return
+    const wasLeaving = this.#isLeaving()
     if (await within(Promise.race([Promise.all(pending), this.#stopped.promise]), limitMs)) return
-    // A frame that hangs must not make every step of the call slow.
+    // Those that have been answered are not in there any more.
+    const isPageLate = pending.some((one) => this.#pending.get(one) === this.#page.mainFrame())
+    // What hangs must not make every step of the call slow.
     for (const one of pending) this.#pending.delete(one)
-    if (!this.#page.isClosed()) this.#warn()
+    if (isPageLate && !wasLeaving && !this.#isLeaving() && !(await this.#hasLeft()) && !this.#over && !this.#page.isClosed()) this.#warn()
+  }
+
+  /** Whether the tab was on its way before the call began. The call has not heard of that request, but the browser library has. */
+  async #hasLeft(): Promise<boolean> {
+    try {
+      const last = (await this.#page.requests()).findLast((request) => request.isNavigationRequest() && request.frame() === this.#page.mainFrame())
+      return last !== undefined && last.existingResponse() === null && last.failure() === null
+    } catch {
+      // The library gives no frame to a request for a page that is not there yet.
+      return true
+    }
   }
 
   /** Takes the script out of the browser. Documents that have the guard keep it. Never rejects. */
@@ -104,19 +125,19 @@ export class EarlyGuard {
     this.#stopped.resolve()
     const places = [...this.#places]
     this.#places.clear()
-    await within(Promise.all(places.map(({ session }) => detach(session))), LOOK_MS)
+    await within(Promise.all(places.map(takeAway)), LOOK_MS)
   }
 
   readonly #arrived = (frame: Frame): void => {
     if (this.#call === null) return
     // The page keeps its session wherever the tab goes.
     if (frame === this.#page.mainFrame() && this.#placesOf(frame).length > 0) return
-    this.#track(this.#open(frame))
+    this.#track(frame, this.#open(frame))
   }
 
-  #track(work: Promise<void>): void {
+  #track(frame: Frame, work: Promise<void>): void {
     const pending = work.finally(() => this.#pending.delete(pending))
-    this.#pending.add(pending)
+    this.#pending.set(pending, frame)
   }
 
   #placesOf(frame: Frame): Place[] {
@@ -136,20 +157,20 @@ export class EarlyGuard {
       this.#places.add(place)
       session.on('close', () => {
         // One that has no script yet is opened again below.
-        if (this.#places.delete(place) && place.script !== null && this.#isThere(frame)) this.#track(this.#open(frame))
+        if (this.#places.delete(place) && place.script !== null && this.#isThere(frame)) this.#track(frame, this.#open(frame))
       })
       try {
         // Without the first one the browser takes the script and never runs it.
         await Promise.all([session.send('Page.enable'), this.#register(place)])
       } catch (error) {
         this.#places.delete(place)
-        void detach(session)
+        void takeAway(place)
         this.#failed(error)
         if (tries < TRIES && this.#isThere(frame)) await this.#open(frame, tries + 1)
         return
       }
     }
-    for (const place of before) if (this.#places.delete(place)) void detach(place.session)
+    for (const place of before) if (this.#places.delete(place)) void takeAway(place)
   }
 
   #isThere(frame: Frame): boolean {
@@ -184,6 +205,16 @@ export class EarlyGuard {
     void this.end()
     this.#warn()
   }
+}
+
+/**
+ * Takes the script out of the browser and ends the session. The script goes first: while the page is on its way to
+ * another one, the browser ends the session only when that one is there, and that one would still get the script.
+ * The browser can answer that there is no such script although it has just taken it out. Never rejects.
+ */
+async function takeAway({ session, script }: Place): Promise<void> {
+  const removed = script === null ? null : session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script }).catch(() => {})
+  await Promise.all([removed, detach(session)])
 }
 
 /** Never rejects. */

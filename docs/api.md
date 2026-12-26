@@ -390,6 +390,8 @@ If the tab goes to another page before the whole text is typed, the typing stops
 
 A wait ends after 30 seconds or shortly before the call runs out of time. If it was in vain, the call gets 504 `timeout` and the tab stays open.
 
+A page can send a form by itself while the wait runs. In a profile that asks before a form is sent, the engine looks for such a form about twice a second and asks the user about it. The time that the user takes is not a part of the wait. If the user allows the form, it goes out, the wait goes on and its result has `submitted`. If the user does not allow it, the wait ends with the [error of the question](#forms-that-are-sent).
+
 #### Waiting for a text
 
 ```json
@@ -430,7 +432,7 @@ The wheel changes the value of a number, a date or a `select` that has the focus
 - `submitted` is `true` when the user allowed a form and its submit reached the page. [Forms](#forms) says what that means.
 - `differs` is `"text"` or `"spacing"` when a field does not hold what was typed. See [Typing](#typing).
 
-After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
+After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. If the tab leaves for another page in that time, the engine waits up to 5 seconds for that page too. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
 
 If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
 
@@ -520,7 +522,7 @@ The user is asked before:
 - Enter or Space on a button that sends a form
 - `POST /tabs/{id}/form` with `submit`
 - a click, Enter or Space on something else while a text is on the page that a script could send, see [A press that sends no form](#a-press-that-sends-no-form)
-- other submits that a script of the page starts while a call runs or in the half second after its last input, for example when a `select` changes. The engine stops the form and asks. If the user allows it, the form goes out. This also covers tabs that the call has opened. [What is not caught](#what-is-not-caught) has the exceptions.
+- other submits that a script of the page starts while a call runs or in the half second after its last input, for example when a `select` changes. The engine stops the form and asks. If the user allows it, the form goes out. This also covers tabs that the call has opened. The question comes when the action is over. The action [`wait`](#waiting) asks while it runs. [What is not caught](#what-is-not-caught) has the exceptions.
 
 A form that only closes a dialog of the page sends nothing. It needs no answer as long as no text that counts is on the page, see [A press that sends no form](#a-press-that-sends-no-form). With the setting off, forms are sent without a question. Uploads always ask.
 
@@ -559,6 +561,10 @@ The engine looks at the page once more right before the button or the key goes d
 An answer is good for one submit. If the page changes a value while the button is pressed or sends the form again, the user is asked again.
 
 If a call ends with an error or its client disconnects, the engine still stops the forms that the page sends in the next half second after the last input. They are dropped and nobody is asked. The next call on the tab waits until that time is over.
+
+A form that is held when a call ends is not sent. After a call that failed this also holds for a form that a page sends by itself in the half second after the last click or key. The tab then stays on that page. Load the page again or do the step again.
+
+After a form that the user allowed, Back in the window can send the form of the page before once more. There is no question then, because no call runs.
 
 ### A press that sends no form
 
@@ -638,6 +644,8 @@ Some ways to send data can't be told from other things a page does all the time.
 - a script of the page calls `form.submit()`, which the browser does not announce
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. The same goes for the first page of another site in a frame.
+- a call begins while the tab is on its way to another page and that page sends its form while it loads
+- a page that arrives after the call has ended sends its own form
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open

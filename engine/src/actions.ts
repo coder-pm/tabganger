@@ -32,6 +32,8 @@ export const WAIT_TOO_LONG = 'The wait is longer than the time that is left. Sen
 const POLL_MS = 50
 /** The same for a text, for which the whole page is read. */
 const TEXT_POLL_MS = 250
+/** The time between two looks for a held form in a wait. */
+const HELD_LOOK_MS = 500
 /** How long an action waits for the pages in the tab to look at their password fields. */
 const REMEMBER_MS = 2_000
 /** How long an upload waits for the page to say what it got. */
@@ -230,6 +232,8 @@ export class Runner<T> {
   readonly #tools: ActionTools<T>
   readonly #page: Page
   readonly #step: Step
+  /** When a wait looked for a held form for the last time. */
+  #lastHeldLook = -Infinity
 
   constructor(tools: ActionTools<T>) {
     const { pointer, step, job, limits, submits, happenings, passChallenge } = tools
@@ -249,7 +253,12 @@ export class Runner<T> {
     const settle = async (): Promise<void> => {
       await happenings.settle(this.#step, limits)
       // A script can send the form a moment later. Between two actions the guard stays where it is.
-      if (isLast && submits.asks) await this.#step(() => sleep(limits.submitMs))
+      if (!isLast || !submits.asks) return
+      // That was too slow for the settle. It gets no second one.
+      const isSlow = happenings.leaving
+      await this.#step(() => sleep(limits.submitMs))
+      // The tab can have left in that time and the first script of the next page can send a form too.
+      if (happenings.arrived || (happenings.leaving && !isSlow)) await happenings.settle(this.#step, limits)
     }
     await this.#remember()
     await submits.arm()
@@ -508,8 +517,8 @@ export class Runner<T> {
       this.hand.needs(ms, WAIT_TOO_LONG)
       let end = performance.now() + ms
       for (let left = ms; left > 0; left = end - performance.now()) {
-        end += await this.#passChallenge()
-        await this.#step(() => sleep(Math.min(limits.challengeLookMs, end - performance.now())))
+        end += await this.#lookAround()
+        await this.#step(() => sleep(Math.max(0, Math.min(this.#lookMs, end - performance.now()))))
       }
       return
     }
@@ -517,10 +526,10 @@ export class Runner<T> {
     let end = performance.now() + limit
     if (action.for !== undefined) {
       for (;;) {
-        end += await this.#passChallenge()
+        end += await this.#lookAround()
         const left = Math.max(1, end - performance.now())
         try {
-          return await this.#step(() => this.#page.waitForLoadState('load', { timeout: Math.min(limits.challengeLookMs, left) }))
+          return await this.#step(() => this.#page.waitForLoadState('load', { timeout: Math.min(this.#lookMs, left) }))
         } catch (error) {
           if (!isTimeoutError(error)) throw error
           if (performance.now() >= end) throw waitedInVain('The page is still loading.')
@@ -530,7 +539,7 @@ export class Runner<T> {
     const isThere = text !== undefined ? () => this.#shows(text) : ref !== undefined ? await this.#endOf(ref, state) : () => this.#isIn(selector ?? '', state)
     const pause = text === undefined ? POLL_MS : TEXT_POLL_MS
     for (;;) {
-      end += await this.#passChallenge()
+      end += await this.#lookAround()
       if (await isThere()) return
       const left = end - performance.now()
       if (left <= 0) throw waitedInVain('The page did not get into this state.')
@@ -567,6 +576,29 @@ export class Runner<T> {
       await this.#step(() => sleep(NEWS_MS))
       return true
     }
+  }
+
+  /** How long a wait may go on without a look. */
+  get #lookMs(): number {
+    return Math.min(HELD_LOOK_MS, this.#tools.limits.challengeLookMs)
+  }
+
+  /** What a wait does now and then. Returns the time that is not a part of the wait. */
+  async #lookAround(): Promise<number> {
+    return (await this.#passChallenge()) + (await this.#askAboutHeld())
+  }
+
+  /**
+   * Has the user asked about a form that the page has sent in the meantime. Returns the time that the user took. What
+   * the page did with the answer is a part of the wait, so that it still ends before the call does.
+   */
+  async #askAboutHeld(): Promise<number> {
+    const { submits, happenings, limits, job } = this.#tools
+    const [began, left] = [performance.now(), job.remainingMs]
+    if (began - this.#lastHeldLook < HELD_LOOK_MS) return 0
+    const hasAsked = await submits.whileWaiting(() => happenings.settle(this.#step, limits))
+    this.#lastHeldLook = performance.now()
+    return hasAsked ? this.#lastHeldLook - began - (left - job.remainingMs) : 0
   }
 
   /** Looks for a challenge now and then in a wait. Returns the time that the end of one took, which is not a part of the wait. */

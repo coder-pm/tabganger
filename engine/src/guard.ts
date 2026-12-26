@@ -90,16 +90,18 @@ export class Guard {
    */
   async arm(): Promise<void> {
     const { isLeaving } = this
+    const main = this.#page.mainFrame()
     // Before the look at the frames, so that a document that comes after it has the guard from its beginning.
-    await this.#waits.answers(this.#page.mainFrame(), this.#early.ready(SEARCH_LIMIT_MS), { isLeaving })
+    await this.#waits.answers(main, this.#early.ready(SEARCH_LIMIT_MS, main), { isLeaving })
     await Promise.all(
-      this.#frames().map(async (frame) => {
-        const armed = this.#armFrame(frame)
+      this.#page.frames().map(async (frame) => {
+        // The same in each frame. Both together have one limit there, so that a frame that hangs costs it once.
+        const armed = frame === main ? this.#armFrame(frame) : this.#early.ready(SEARCH_LIMIT_MS, frame).then(() => isPartOfService(frame) || this.#armFrame(frame))
         // While the page leaves, it does not answer and still has the guard.
         if (!(await this.#waits.answers(frame, armed, { isLeaving }))) return
         if (await armed) return
         // Nothing may be done beside a frame without the guard.
-        throw frame === this.#page.mainFrame() ? new Error('the page did not take the guard') : unreachable()
+        throw frame === main ? new Error('the page did not take the guard') : unreachable()
       }),
     )
     // Those that are under way may have begun too early.
@@ -156,8 +158,9 @@ export class Guard {
     this.#finds.delete(frame)
     if (!isPartOfService(frame)) return void this.#armFrame(frame)
     this.#forms.delete(frame)
-    // What was on its way to the page before can have reached this one.
-    callIfThere(frame, 'disarm', this.call).catch(() => {})
+    // The guard for new pages can not tell each of these frames and what was on its way to the page before can have
+    // reached this one. What the service has sent by now was held, so it goes out first.
+    callIfThere(frame, 'disarmService', this.call).catch(() => {})
   }
 
   /** The frames that get the guard. */
