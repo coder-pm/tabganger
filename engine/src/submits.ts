@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
 import { ApiError, EndedError } from './api/errors.ts'
+import { notAnswered } from './approvals.ts'
 import { isOfService, isPartOfService, isServiceFrame, lookForChallenge, mustNotBeService, takesWholePage } from './challenge.ts'
 import { EarlyGuard } from './early-guard.ts'
+import { isMoving } from './frame-moves.ts'
 import { FrameWaits, LOOK_MS } from './frame-waits.ts'
 import { Guard } from './guard.ts'
 import { Happenings } from './happenings.ts'
@@ -93,8 +95,16 @@ interface Options {
   submitMs: number
   /** How long a new document that the engine does not reach holds forms. */
   leaseMs: number
-  /** Resolves when the user allows the submit in this page. The signal withdraws the question. */
-  ask: (summary: SubmitSummary, url: string, page: Page, signal: AbortSignal) => Promise<void>
+  /**
+   * Resolves when the user allows the submit in this page. The signal withdraws the question. `leftMs` is its time
+   * to answer when that is not the one of every question.
+   */
+  ask: (summary: SubmitSummary, url: string, page: Page, signal: AbortSignal, leftMs?: number) => Promise<void>
+  /**
+   * How long a question stays open. Those in waits that are taken back share this time. Null when the call has one
+   * time for all of its questions.
+   */
+  answerMs?: number | null
   /** The most that a wait for the user can add to the time of the call: for an answer and for a challenge. */
   waitMs: () => number
   /** Whether the tab is on its way to another page. */
@@ -119,6 +129,7 @@ export class Submits {
   readonly #leaseMs: number
   readonly #presses: Presses
   readonly #ask: Options['ask']
+  readonly #answerMs: number | null
   readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
   readonly #passChallenge: Options['passChallenge']
@@ -131,6 +142,11 @@ export class Submits {
   /** What the user has allowed and the action has not finished yet. */
   #allowed: Allowed | null = null
   #asking: Asking | null = null
+  /**
+   * What is left for the next question in a wait. Else a page that makes its form anew again and again would keep
+   * the call running while nobody is there to answer.
+   */
+  #leftMs: number | null
   /** A form has gone out in this call. */
   #sent = false
   /** The frame that watches for the submit of a form. */
@@ -159,7 +175,7 @@ export class Submits {
   #hasWarned = false
   #over = false
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, leaseMs, presses, ask, waitMs, isLeaving, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -170,6 +186,7 @@ export class Submits {
     this.#leaseMs = leaseMs
     this.#presses = presses
     this.#ask = ask
+    this.#answerMs = this.#leftMs = answerMs
     this.#waitMs = waitMs
     this.#isLeaving = isLeaving
     this.#passChallenge = passChallenge
@@ -495,14 +512,20 @@ export class Submits {
 
   /**
    * `gone`: the error when there is nothing to ask about any more. With `inWait` the question is taken back when its
-   * form goes away while the user is asked.
+   * form goes away while the user is asked. A frame that only gives no answer in time still has its form then, and the
+   * form is not held any more. So that ends the action.
    */
   async #askAbout(frame: Frame, beside: Beside, gone = (): ApiError => this.stale(), inWait = false): Promise<Allowed> {
     const others = new Map([...beside.fields, ...beside.gone])
-    const question = await this.#withElements(frame, beside.fields, (elements) => this.#read(frame, 'question', beside.count, elements))
-    const before = await this.#addresses(frame)
+    let isLate = false
+    const late = (): void => {
+      isLate = true
+    }
+    const question = await this.#withElements(frame, beside.fields, (elements) => this.#readInTime(late, frame, 'question', beside.count, elements))
+    // A frame that has said that the form is gone may be late with the rest.
+    const before = await this.#addresses(frame, question ? late : undefined)
     const secrets = await this.#secrets(frame.page())
-    if (!question || !before || !secrets) throw gone()
+    if (!question || !before || !secrets) throw inWait && isLate ? lost() : gone()
     const [page, inside] = before
     const { id, facts, hash } = question
     const { summary, url } = await submitSummary(withFields(facts, others, secrets), page, inside, new Slices(this.#step))
@@ -512,12 +535,17 @@ export class Submits {
     if (document !== null) this.#askedIn.add(document)
     // Another call can have begun on this page.
     if (!this.guards(frame.page())) throw this.stale()
+    const leftMs = inWait ? (this.#leftMs ?? undefined) : undefined
+    if (leftMs !== undefined && leftMs <= 0) throw notAnswered()
     const asking = { page: frame.page(), end: new AbortController() }
     this.#asking = asking
     if (inWait) void this.#watchForm(asking, frame, id)
+    const began = performance.now()
     try {
-      await this.#job.offTheClock(() => this.#ask(summary, url, asking.page, asking.end.signal))
+      await this.#job.offTheClock(() => this.#ask(summary, url, asking.page, asking.end.signal, leftMs))
+      this.#leftMs = this.#answerMs
     } catch (error) {
+      if (error instanceof TakenBack && this.#leftMs !== null) this.#leftMs -= performance.now() - began
       if (key !== null && error instanceof ApiError && error.code === 'approval_denied') this.#presses.deny(key)
       throw error
     } finally {
@@ -831,25 +859,43 @@ export class Submits {
     return answers.flatMap((secrets) => secrets ?? [])
   }
 
-  /** The addresses of the page and of the frame as they are right now. */
-  async #addresses(frame: Frame): Promise<[string, string] | null> {
+  /** The addresses of the page and of the frame as they are right now. `late` is called for a frame inside of the page. */
+  async #addresses(frame: Frame, late?: () => void): Promise<[string, string] | null> {
     const main = frame.page().mainFrame()
     const page = await this.#read(main, 'address')
-    const inside = frame === main ? page : await this.#read(frame, 'address')
+    const inside = frame === main ? page : await this.#readInTime(late, frame, 'address')
     return page === null || inside === null ? null : [page, inside]
   }
 
+  /** Whether the document of the frame is gone or about to go. */
+  #isGoing(frame: Frame): boolean {
+    if (frame.isDetached() || frame.page().isClosed() || this.#leaves(frame.page())) return true
+    for (let one: Frame | null = frame; one; one = one.parentFrame()) if (isMoving(one)) return true
+    return false
+  }
+
   /** Null when the page is gone or on its way to another one, in which case it does not answer. */
-  async #read<N extends keyof PageTools>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<Awaited<ReturnType<PageTools[N]>> | null> {
+  #read<N extends keyof PageTools>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<Awaited<ReturnType<PageTools[N]>> | null> {
+    return this.#readInTime(undefined, frame, name, ...args)
+  }
+
+  /** The same. Calls `late` when the document is still there and has only not answered in time. */
+  async #readInTime<N extends keyof PageTools>(
+    late: (() => void) | undefined,
+    frame: Frame,
+    name: N,
+    ...args: Parameters<PageTools[N]>
+  ): Promise<Awaited<ReturnType<PageTools[N]>> | null> {
     let result: Awaited<ReturnType<PageTools[N]>> | null = null
     try {
       // Asked inside of the step: one that throws at once would leave the failure of the question to nobody.
-      await this.#step(() => {
+      const isInTime = await this.#step(() => {
         const reading = callPage(frame, name, ...args).then((value) => {
           result = value
         })
         return this.waits.answers(frame, reading, { isLeaving: () => this.#leaves(frame.page()) })
       })
+      if (!isInTime && !this.#isGoing(frame)) late?.()
       return result
     } catch (error) {
       if (error instanceof ApiError) throw error

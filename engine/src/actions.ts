@@ -34,10 +34,10 @@ const POLL_MS = 50
 /** The same for a text, for which the whole page is read. */
 const TEXT_POLL_MS = 250
 /**
- * What a call needs besides `arriveMs` to wait for a second page after its last action. What follows that wait takes
- * time too while the tab is on its way.
+ * What a call keeps of its time when it waits for a page after its last action. After that wait the engine can still
+ * wait 2 seconds for a frame that does not answer and 1 second for a look at the tab.
  */
-const SECOND_SETTLE_SPARE_MS = 2_000
+const SECOND_SETTLE_SPARE_MS = 3_500
 /** How long an action waits for the pages in the tab to look at their password fields. */
 const REMEMBER_MS = 2_000
 /** How long an upload waits for the page to say what it got. */
@@ -256,17 +256,24 @@ export class Runner<T> {
    */
   async act<R>(work: () => Promise<R>, isLast: boolean): Promise<{ submitted: boolean; done: R }> {
     const { submits, happenings, limits, job } = this.#tools
-    const settle = async (): Promise<void> => {
-      const began = Date.now()
-      await happenings.settle(this.#step, limits)
+    const settle = async (afterAnswer = false): Promise<void> => {
+      // How long the call can still wait for a page.
+      const spare = (): number => Math.min(limits.arriveMs, job.remainingMs - SECOND_SETTLE_SPARE_MS)
+      // The form that the user has allowed is on its way. When the call runs out before the site answers, its tab is
+      // closed. Between two actions all of the time stays, because the next action needs the page that comes.
+      const isCut = afterAnswer && isLast
+      const first = await happenings.settle(this.#step, { ...limits, arriveMs: isCut ? Math.max(limits.reactMs, spare()) : limits.arriveMs })
       // A script can send the form a moment later. Between two actions the guard stays where it is.
       if (!isLast || !submits.asks) return
-      // A page that has used all of that time gets it only once.
-      const ranOut = Date.now() - began >= limits.arriveMs
       await this.#step(() => sleep(limits.submitMs))
-      // The tab can have left in that time and the first script of the next page can send a form too.
-      const hasTime = !ranOut && job.remainingMs >= limits.arriveMs + SECOND_SETTLE_SPARE_MS
-      if (hasTime && (happenings.arrived || happenings.leaving)) await happenings.settle(this.#step, limits)
+      let { isLoaded } = first
+      // The tab can have left since then and the first script of the next page can send a form too. A tab that was
+      // still on its way gets no second wait, because a page can go on to itself all the time.
+      if (first.isQuiet && spare() > 0 && (happenings.arrived || happenings.leaving)) {
+        isLoaded = (await happenings.settle(this.#step, { ...limits, arriveMs: spare() })).isLoaded
+      }
+      // The question would show half a form when the page is still loading, whichever wait has found it.
+      if (spare() > 0 && !happenings.leaving && (happenings.arrived || !isLoaded)) await happenings.loaded(this.#step, spare())
     }
     await this.#remember()
     await submits.arm()
@@ -274,7 +281,7 @@ export class Runner<T> {
       throw submits.explain(error)
     })
     await settle()
-    return { submitted: await submits.finish(settle), done }
+    return { submitted: await submits.finish(() => settle(true)), done }
   }
 
   /** What the action does can make the text of a password field visible. */
@@ -552,7 +559,10 @@ export class Runner<T> {
       if (await isThere()) return
       // Before the question, so that the page after an allowed form gets one more look.
       if (performance.now() >= end) throw waitedInVain('The page did not get into this state.')
-      end += await this.#askAboutHeld(isThere)
+      let isOver = false
+      end += await this.#askAboutHeld(async () => (isOver = await isThere()))
+      // What it waits for can be gone at the next look.
+      if (isOver) return
       await this.#step(() => sleep(Math.max(0, Math.min(pause, end - performance.now()))))
     }
   }
@@ -607,7 +617,9 @@ export class Runner<T> {
     const { submits, happenings, limits, job } = this.#tools
     const [began, left] = [performance.now(), job.remainingMs]
     if (began - this.#lastHeldLook < HELD_LOOK_MS) return 0
-    const hasAsked = await submits.whileWaiting(() => happenings.settle(this.#step, limits), isOver)
+    const hasAsked = await submits.whileWaiting(async () => {
+      await happenings.settle(this.#step, limits)
+    }, isOver)
     const ended = performance.now()
     // The page can hold the next form already.
     this.#lastHeldLook = hasAsked ? -Infinity : ended

@@ -3,6 +3,7 @@ import type { Dialog, Download, Frame, Page, Request } from 'patchright'
 import { cut } from './cut.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
+import { within } from './time.ts'
 
 const POLL_MS = 10
 const MAX_MESSAGE = 500
@@ -15,6 +16,14 @@ export interface Happened<T> {
   /** The names of files whose download was cancelled. */
   downloads?: string[]
   openedTabs?: T[]
+}
+
+/** How a wait for the tab ended. */
+export interface Settled {
+  /** False when the time was over while the tab was still on its way or a page had only just come. */
+  isQuiet: boolean
+  /** False when a page had come and its content was not there in time. */
+  isLoaded: boolean
 }
 
 /** Notes what a page does while a list of actions runs. */
@@ -70,18 +79,33 @@ export class Happenings<T> {
   }
 
   /** Waits until the page has reacted to an action and a page or a tab it opened has come. */
-  async settle(step: Step, { reactMs, arriveMs }: Limits): Promise<void> {
-    const end = Date.now() + arriveMs
+  async settle(step: Step, { reactMs, arriveMs }: Limits): Promise<Settled> {
     let quietSince = Date.now()
+    const end = quietSince + arriveMs
     while (Date.now() - quietSince < reactMs && Date.now() < end) {
       await step(() => sleep(POLL_MS))
       if (this.leaving || this.#isOpening()) quietSince = Date.now()
     }
-    if (!this.#arrived) return
+    // Not by the clock alone: on a busy machine the last pause can end long after the time was over.
+    const isQuiet = Math.min(Date.now(), end) - quietSince >= reactMs
+    if (!this.#arrived) return { isQuiet, isLoaded: true }
     this.#arrived = false
     // The next action needs the elements of the new page.
     const timeout = Math.max(1, end - Date.now())
-    await step(() => this.#page.waitForLoadState('domcontentloaded', { timeout }).catch(() => {}))
+    const isLoaded = await step(() => this.#page.waitForLoadState('domcontentloaded', { timeout }).then(() => true, () => false))
+    return { isQuiet, isLoaded }
+  }
+
+  /**
+   * Waits for the content of the page that is there, for this long at most. Ends as soon as the tab is leaving
+   * again: a page that goes on to itself all the time would take all of it. What the page does never makes it reject.
+   */
+  async loaded(step: Step, ms: number): Promise<void> {
+    this.#arrived = false
+    const loading = this.#page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, ms) }).catch(() => {})
+    await step(async () => {
+      while (!(await within(loading, POLL_MS))) if (this.leaving) return
+    })
   }
 
   /** What has happened since the last call. */

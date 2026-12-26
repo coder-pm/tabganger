@@ -35,7 +35,7 @@ The answer has the id of the new profile. Use it to open the browser window:
 {"type":"profile.open","id":"2","profileId":"<id of the profile>"}
 ```
 
-Some calls of the API wait for the user, for example before a form is sent. The engine then writes a line of the type `approval.request` to stdout. Its `summary` shows what the user has to know. Answer within 120 seconds, or within the time that the call names in `approvalTimeoutMs`, with the `requestId` of that line and with `true` or `false`:
+Some calls of the API wait for the user, for example before a form is sent. The engine then writes a line of the type `approval.request` to stdout. Its `summary` shows what the user has to know. Answer within 120 seconds (or less in a wait, see [Waiting](api.md#waiting)), or within the time that the call names in `approvalTimeoutMs`, with the `requestId` of that line and with `true` or `false`:
 
 ```json
 {"type":"approval.resolve","id":"3","requestId":"<requestId of the question>","allow":true}

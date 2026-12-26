@@ -427,7 +427,7 @@ export class Tabs {
       }
       try {
         const answer = await this.#cleanEnd(tab, step, signal, (step) => {
-          const ask = (question: AskedQuestion, about = page, end = signal): Promise<void> => this.#ask(tab, about, question, step, end, forAnswers)
+          const ask = (question: AskedQuestion, about = page, end = signal, leftMs?: number): Promise<void> => this.#ask(tab, about, question, step, end, forAnswers, leftMs)
           const submits = new Submits({
             page,
             asks: this.#asksBeforeSubmit(tab.profileId),
@@ -437,7 +437,8 @@ export class Tabs {
             submitMs: this.#limits.submitMs,
             leaseMs: this.#limits.guardLeaseMs,
             presses: tab.presses,
-            ask: (summary, url, about, end) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end])),
+            ask: (summary, url, about, end, leftMs) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end]), leftMs),
+            answerMs: forAnswers ? null : this.#limits.approvalMs,
             waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
             passChallenge: (about) => this.#passIn(about, tab, visitor),
@@ -450,7 +451,9 @@ export class Tabs {
             handed: () => submits.handed(),
           }
           record.mayHaveSent = () => submits.mayHaveSent
-          const settle = (): Promise<void> => happenings.settle(step, this.#limits)
+          const settle = async (): Promise<void> => {
+            await happenings.settle(step, this.#limits)
+          }
           tab.submits = submits
           tab.wasGuarded = true
           return this.#awake(tab, step, () =>
@@ -541,13 +544,14 @@ export class Tabs {
 
   /**
    * `about` is the page of the question. Its tab can be one that the call on this tab has opened.
-   * `time` is what the call has left for all of its questions, if it has named a time for them.
+   * `time` is what the call has left for all of its questions, if it has named a time for them. If not, `leftMs` is
+   * the time for this one when it is less than that of the limits.
    */
-  async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal, time: { leftMs: number } | null): Promise<void> {
+  async #ask(tab: Tab, about: Page, question: AskedQuestion, step: Step, signal: AbortSignal, time: { leftMs: number } | null, leftMs?: number): Promise<void> {
     if (time && time.leftMs <= 0) throw notAnswered()
     const { id: tabId, profileId } = tab
     const [asked, askedAt] = [performance.now(), this.#now()]
-    const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal, time?.leftMs)
+    const answer = this.#askUser({ tabId, profileId, pageUrl: about.url(), ...question } as TabQuestion, signal, time?.leftMs ?? leftMs)
     const tabs = this.#of(profileId).filter((one) => one === tab || one.page === about)
     const asking = answer.catch(() => {})
     for (const one of tabs) one.asking = asking

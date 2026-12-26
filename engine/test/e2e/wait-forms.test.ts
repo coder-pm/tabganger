@@ -54,6 +54,26 @@ function watchCalls(frame: Frame, answered: (name: unknown) => void): void {
   }) as Frame['evaluate']
 }
 
+/** Takes the form of the page away and sends a new one. */
+const RENEW = `document.forms[0].remove(); document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(FORM)}); document.forms[0].requestSubmit()`
+
+/**
+ * Takes the form away and sends a new one each time the user is asked, until the call is over. A question that has
+ * less than `leastMs` left is let alone, so that it does not end in both ways at the same moment.
+ */
+async function renewAtEachQuestion(acting: Acting, page: Page, calling: Promise<unknown>, leastMs = 0): Promise<void> {
+  let isOver = false
+  const end = (): void => {
+    isOver = true
+  }
+  void calling.then(end, end)
+  for (let n = acting.questions.length; ; n++) {
+    const question = await waitFor('the next question or the end of the call', () => acting.questions[n] ?? isOver)
+    if (typeof question === 'boolean' || Date.parse(question.expiresAt) - Date.now() < leastMs) return
+    await page.evaluate(RENEW)
+  }
+}
+
 test('a wait ends with a text that is there also when the page sends a form a moment later', async (t) => {
   const acting = await start(t)
   const between = given(`<p>Between</p>${FORM}<script>setTimeout(() => document.forms[0].requestSubmit(), 100)</script>`)
@@ -92,6 +112,36 @@ test('a wait ends with an element that is there also when the page sends a form 
   const { results } = await calling
   assert.ok(isSent)
   assert.deepEqual([results.map(({ submitted }) => submitted), acting.questions.length, acting.site.posts.length], [[undefined, true], 1, 1])
+})
+
+test('a wait ends with an element that was there right before a question and is gone after that', async (t) => {
+  const acting = await start(t, { waitMs: 4_000 })
+  const page = await acting.open(onGo('', FORM))
+  const frame = page.mainFrame()
+  const evaluate = frame.evaluate.bind(frame) as Evaluate
+  let [hasLooked, isSent, isGone] = [false, false, false]
+  // The element comes with the form right before a look for a held form. It goes after the first look that finds it,
+  // before the engine has the answer.
+  const wrap = (inner: Evaluate): Evaluate => async (work, argument) => {
+    const isLook = String(work).includes('#between')
+    if (isLook) hasLooked = true
+    if (hasLooked && !isSent && Array.isArray(argument) && argument[1] === 'holds') {
+      isSent = true
+      await evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="between">Between</p>'); document.forms[0].requestSubmit()`)
+    }
+    const answer = await inner(work, argument)
+    if (isLook && isSent && !isGone) {
+      isGone = true
+      await evaluate(`document.getElementById('between').remove()`)
+    }
+    return answer
+  }
+  frame.evaluate = wrap(evaluate) as Frame['evaluate']
+  page.evaluate = wrap(page.evaluate.bind(page) as Evaluate) as Page['evaluate']
+  const calling = acting.act([GO, { type: 'wait', selector: '#between' }], { timeoutMs: 12_000 })
+  await acting.answer(await acting.question(), true)
+  assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
+  assert.deepEqual([isGone, acting.questions.length, acting.site.posts.length], [true, 1, 1])
 })
 
 test('only the time that the user takes is added to a wait', async (t) => {
@@ -279,7 +329,65 @@ test('a wait goes on when a form is gone before the user could be asked', async 
     await acting.act([GO, WAIT], { timeoutMs: 9_000 })
     assert.ok(hasGone)
   })
+  await t.test('its frame of another site is on its way to a page that takes long to answer', async () => {
+    const site = otherSite(acting)
+    const page = await acting.openNext(onGo('', `<iframe src="${site}${given(FORM)}"></iframe>`))
+    const frame = page.frames()[1]
+    assert.ok(frame)
+    const evaluate = frame.evaluate.bind(frame) as Evaluate
+    let looks = 0
+    let hasGone = false
+    frame.evaluate = (async (work: unknown, argument?: unknown) => {
+      const name: unknown = Array.isArray(argument) ? argument[1] : null
+      // The first look is the one at the end of the click.
+      if (name === 'holds' && ++looks === 2) await evaluate('document.forms[0].requestSubmit()')
+      if (name === 'question' && !hasGone) {
+        hasGone = true
+        const asked = page.waitForRequest((request) => request.url().includes('/slow'))
+        await evaluate(`void setTimeout(() => { location.href = '/slow?ms=3000' }, 0)`)
+        await asked
+        await page.evaluate(`void setTimeout(() => document.body.append('Arrived'), 4000)`)
+      }
+      return evaluate(work, argument)
+    }) as Frame['evaluate']
+    await acting.act([GO, WAIT], { timeoutMs: 12_000 })
+    assert.ok(hasGone)
+  })
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+})
+
+test('a wait ends with an error when the frame of a form does not say in time what it wanted to send', async (t) => {
+  const acting = await start(t)
+  const rows: Array<[string, object, string]> = [
+    ['in a wait for a text', { type: 'wait', text: 'Never' }, 'next'],
+    ['in a wait for a time', { type: 'wait', ms: 2_500 }, 'next'],
+    ['when only its address does not come', { type: 'wait', text: 'Never' }, 'question'],
+  ]
+  for (const [what, wait, last] of rows) {
+    await t.test(what, async () => {
+      const page = await acting.openNext(onGo('', `<iframe src="${otherSite(acting)}${given(FORM)}"></iframe>`))
+      const frame = page.frames()[1]
+      assert.ok(frame)
+      const evaluate = frame.evaluate.bind(frame) as Evaluate
+      let looks = 0
+      let isBusy = false
+      frame.evaluate = (async (work: unknown, argument?: unknown) => {
+        const name: unknown = Array.isArray(argument) ? argument[1] : null
+        // Held at a look of the wait. The first look is the one at the end of the click.
+        if (name === 'holds' && ++looks === 2) await evaluate('document.forms[0].requestSubmit()')
+        const answer = await evaluate(work, argument)
+        if (name === last && !isBusy) {
+          isBusy = true
+          // Not awaited: the browser has it before the next call of the engine.
+          evaluate('for (const end = Date.now() + 2600; Date.now() < end;);').catch(() => {})
+        }
+        return answer
+      }) as Frame['evaluate']
+      await acting.fails(409, 'approval_stale', [GO, wait], { timeoutMs: 12_000 })
+      assert.ok(isBusy)
+      assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+    })
+  }
 })
 
 test('a frame that hangs while the user is asked in a wait keeps its question', async (t) => {
@@ -364,14 +472,69 @@ test('a wait ends at its own time when the page sends a form and takes it away a
     assert.deepEqual([acting.questions, acting.site.posts], [[], []])
   })
   await t.test('a moment later, when there is a new one', async (t) => {
-    const asked = acting.questions.length
-    await acting.openNext(leads(given(`<script>setInterval(() => { ${add}; setTimeout(() => form.remove(), 200) }, 50)</script>`), 1_000))
-    const begin = performance.now()
-    const { message } = await acting.fails(504, 'timeout', [GO, { type: 'wait', text: 'Never' }], { timeoutMs: 10_000 })
-    const took = performance.now() - begin
-    t.diagnostic(`${Math.round(took)} ms, ${acting.questions.length - asked} questions`)
-    assert.match(message, /did not get into this state/)
-    assert.ok(took < 9_000, `${took} ms`)
+    const ended = closed(acting).length
+    const page = await acting.openNext(leads(SENDS, 1_000))
+    const failed = acting.fails(504, 'timeout', [GO, { type: 'wait', text: 'Never' }], { timeoutMs: 10_000 })
+    await renewAtEachQuestion(acting, page, failed)
+    assert.match((await failed).message, /did not get into this state/)
+    const reasons = closed(acting).slice(ended).map(([, reason]) => reason)
+    t.diagnostic(`${reasons.length} questions`)
+    assert.ok(reasons.length >= 2 && reasons.every((reason) => reason === 'stale'), reasons.join())
+  })
+})
+
+test('questions in a wait that are taken back share one time to answer', async (t) => {
+  await t.test('the call ends when nobody has answered in that time', async (t) => {
+    const acting = await start(t, { approvalMs: 4_000, waitMs: 5_000 })
+    const page = await acting.open(leads(SENDS, 1_000))
+    const failed = acting.fails(408, 'approval_timeout', [GO, { type: 'wait', text: 'Never' }])
+    await renewAtEachQuestion(acting, page, failed, 1_200)
+    await failed
+    const reasons = closed(acting).map(([, reason]) => reason)
+    t.diagnostic(reasons.join())
+    assert.ok(reasons.length >= 3, reasons.join())
+    assert.deepEqual([reasons.pop(), new Set(reasons), acting.site.posts], ['timeout', new Set(['stale']), []])
+  })
+  await t.test('the next question has the rest of it', async (t) => {
+    const acting = await start(t)
+    const page = await acting.open(leads(SENDS, 1_000))
+    const denied = acting.fails(403, 'approval_denied', [GO, WAIT])
+    await acting.question()
+    await sleep(1_000)
+    await page.evaluate(RENEW)
+    const question = await acting.question(1)
+    const leftMs = Date.parse(question.expiresAt) - Date.now()
+    assert.ok(leftMs < DEFAULT_LIMITS.approvalMs - 900, `${leftMs} ms`)
+    await acting.answer(question, false)
+    await denied
+  })
+  await t.test('a yes starts it anew', async (t) => {
+    const acting = await start(t, { approvalMs: 8_000 })
+    const page = await acting.open(leads(SENDS, 1_000))
+    await answersWith(page, [SENDING])
+    const calling = acting.act([GO, { type: 'wait', text: 'Posted' }])
+    // The first question of each round is open for 5 seconds, which is more than the time of one for both together.
+    for (const asked of [0, 2]) {
+      await acting.question(asked)
+      await sleep(5_000)
+      await page.evaluate(RENEW)
+      await acting.answer(await acting.question(asked + 1), true)
+    }
+    assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
+    assert.deepEqual([closed(acting).map(([, reason]) => reason), acting.site.posts.length], [['stale', 'stale'], 2])
+  })
+  await t.test('a call that names a time for its questions has that one', async (t) => {
+    const acting = await start(t, { approvalMs: 2_000 })
+    const page = await acting.open(leads(SENDS, 1_000))
+    const calling = acting.act([GO, { type: 'wait', text: 'Posted' }], { approvalTimeoutMs: 8_000 })
+    await acting.question()
+    await sleep(1_500)
+    await page.evaluate(RENEW)
+    const question = await acting.question(1)
+    await sleep(2_000)
+    await acting.answer(question, true)
+    assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [undefined, true])
+    assert.deepEqual([closed(acting).map(([, reason]) => reason), acting.site.posts.length], [['stale'], 1])
   })
 })
 

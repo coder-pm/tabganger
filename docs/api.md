@@ -389,9 +389,9 @@ If the tab goes to another page before the whole text is typed, the typing stops
 - `ref` with the `state` `hidden` or `detached` waits until an element of the last content goes away. See [Waiting for the end of an element](#waiting-for-the-end-of-an-element).
 - `"for": "load"` waits until the page has loaded.
 
-A wait ends after 30 seconds or shortly before the call runs out of time. If it was in vain, the call gets 504 `timeout` and the tab stays open. While the tab is on its way to a page that does not come, the wait can't end by itself. The call then runs out of time and the tab is closed, as for every action.
+A wait ends after 30 seconds or shortly before the call runs out of time. If it was in vain, the call gets 504 `timeout` and the tab stays open. While the tab is on its way to a page that does not come, the wait can't end by itself. The call then runs out of time and the tab is closed, as for every action. If a page is still loading when the engine asks about a form, the wait can last some seconds longer than its limit.
 
-A page can send a form by itself while the wait runs. In a profile that asks before a form is sent, the engine looks for such a form about twice a second and asks the user about it. With `selector`, `text` or `ref` it first checks whether the wait is over. If it is, the question comes after the wait. A page that sends a form several times during a wait is asked about each time. When the page goes on by itself or takes the form away while the user is asked, the question is closed and the wait goes on. The time that the user takes is not a part of the wait. If the user allows the form, it goes out, the wait goes on and its result has `submitted`. If the user does not allow it, the wait ends with the [error of the question](#forms-that-are-sent).
+A page can send a form by itself while the wait runs. In a profile that asks before a form is sent, the engine looks for such a form about twice a second and asks the user about it. With `selector`, `text` or `ref` it first checks whether the wait is over. If it is, the question comes after the wait. A page that sends a form several times during a wait is asked about each time. When the page goes on by itself or takes the form away while the user is asked, the question is closed and the wait goes on. The questions in the waits of one call that are closed in this way share one time of 120 seconds to answer. An answer of the user to a question about a form or a press starts that time anew. When it is used up, the call ends with 408 `approval_timeout`. A call with [`approvalTimeoutMs`](#forms-that-are-sent) has that one time for all of its questions. The time that the user takes is not a part of the wait. If the user allows the form, it goes out, the wait goes on and its result has `submitted`. If the user does not allow it, the wait ends with the [error of the question](#forms-that-are-sent).
 
 #### Waiting for a text
 
@@ -433,7 +433,7 @@ The wheel changes the value of a number, a date or a `select` that has the focus
 - `submitted` is `true` when the user allowed a form and its submit reached the page. [Forms](#forms) says what that means.
 - `differs` is `"text"` or `"spacing"` when a field does not hold what was typed. See [Typing](#typing).
 
-After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. If the tab leaves for another page in that time, the engine waits up to 5 seconds for that page too, as long as the call has about 7 seconds left. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
+After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. If the tab leaves for another page in that time, the engine waits for that page too, for up to 5 seconds. It waits for a shorter time or not at all when the call has little time left. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
 
 If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
 
@@ -544,14 +544,14 @@ If other fields of the page hold a [text that counts](#a-press-that-sends-no-for
 
 In a very large form values are cut earlier, so that a question never has more than 1 MB.
 
-The call waits for the answer. That time does not count towards `timeoutMs`. Without `approvalTimeoutMs` each question waits 120 seconds.
+The call waits for the answer. That time does not count towards `timeoutMs`. Without `approvalTimeoutMs` each question waits 120 seconds, or less in a wait, see [Waiting](#waiting).
 
 `approvalTimeoutMs` is a whole number from 1000 to 1500000. It is the time in milliseconds for all questions of the call together, about forms, presses and uploads. Each question gets what is left of it. When nothing is left, the next question is not asked and the call gets 408 `approval_timeout`. A question still ends when the client disconnects. Give your HTTP client a time limit that is longer than `timeoutMs`, `challengeTimeoutMs` and `approvalTimeoutMs` together.
 
 - If the user says no, the call gets 403 `approval_denied`.
-- If there is no answer in 120 seconds or in the time that `approvalTimeoutMs` leaves, the call gets 408 `approval_timeout`.
+- If there is no answer in 120 seconds (or less in a wait, see [Waiting](#waiting)) or in the time that `approvalTimeoutMs` leaves, the call gets 408 `approval_timeout`.
 - If the page, the form, the button or a field changed in the meantime, the call gets 409 `approval_stale`. The way the form is sent counts too: its encoding (`enctype`) and the window it goes to (`target`), although the question does not show them. Read the content again before you repeat it. This is also the answer when the page disables the button of a form that is waiting for the user, or when its submit handler changes what the form sends. One change is allowed: a field of the form may take the text of another field that the question showed. Many editors work like that. The text of a secret field is not allowed there. Only letters and digits are compared then, with their accents and vowel signs. A text without any, such as an emoji, has to be the same except for its spaces. Tags in `<>` or `[]` are left out first. An HTML entity with a number and those of `&`, `<`, `>` and quotes count as their character. Others are left out.
-- If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked. During a [`wait`](#waiting) that is no error and the wait goes on.
+- If a script tried to send a form and the page removed that form, made it anew or moved it to another document before the user could be asked, the call gets 409 `approval_stale` too. Nobody is asked. During a [`wait`](#waiting) that still runs it is no error and the wait goes on. When the wait is over at that moment, the call gets the 409. It also gets the 409, during a wait too, when a frame did not say in time what it wanted to send.
 
 In all these cases that form was not sent. There is one exception. When a [challenge](#challenges) that takes the whole page comes after the user allowed the form, the engine stops no forms until it is over. If it does not pass by itself, the user gets the page and can send the form by hand. The engine does not see that. The call gets 409 `approval_stale` with a message that says that the engine does not know whether the form was sent, if the page or the form is another one after the challenge or if a script had sent the form and the user got the page. Read the content first.
 
@@ -852,7 +852,7 @@ The answer to a question is one line with the `requestId` from the request:
 
 For each profile one question to rename it and one to delete it can be open. For each tab one question about an upload, a form or a press can be open. A second call to rename or to delete the same profile gets 409 `approval_pending` while the first one waits. So does every call on a tab with an open question, except the one that closes it. This also covers a tab that a call has opened when the question is about its page. Wait for the answer to the first one.
 
-A question can be answered once. It ends without an answer after 120 seconds or the time that [`approvalTimeoutMs`](#forms-that-are-sent) leaves, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
+A question can be answered once. It ends without an answer after 120 seconds (or less in a wait, see [Waiting](#waiting)) or the time that [`approvalTimeoutMs`](#forms-that-are-sent) leaves, when the page goes on by itself or takes the form away during a wait, when the client disconnects, when the profile is renamed or deleted in the meantime, when the tab of the call closes, when the token changes and when the engine stops. An answer that comes after that has no effect.
 
 ## Limits
 
@@ -888,7 +888,7 @@ Every error has this shape:
 | 404 | `profile_not_found` | there is no such profile |
 | 404 | `tab_not_found` | the tab does not exist or was closed |
 | 404 | `element_not_found` | the page does not have the element of an action or a field |
-| 408 | `approval_timeout` | the user did not answer in 120 seconds or in the time that `approvalTimeoutMs` leaves |
+| 408 | `approval_timeout` | the user did not answer in 120 seconds (or less in a wait, see [Waiting](#waiting)) or in the time that `approvalTimeoutMs` leaves |
 | 409 | `name_taken` | another profile has this name |
 | 409 | `login_required` | the site asks for a login, see above |
 | 409 | `challenge_required` | the page shows a check that the user has to solve, see [Challenges](#challenges) |

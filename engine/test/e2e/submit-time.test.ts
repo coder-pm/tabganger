@@ -3,9 +3,11 @@ import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Limits } from '../../src/limits.ts'
+import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
+import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
@@ -16,6 +18,29 @@ const GO = `<button id="go" type="button">Go</button>`
 const scripted = (html: string, script: string): string => given(`${html}<script>const by = (id) => document.getElementById(id);${script}</script>`)
 const onGo = (script: string): string => `by('go').onclick = () => { ${script} };`
 const start = (t: TestContext, limits: Partial<Limits> = {}): Promise<Acting> => startActing(t, { submitMs: 500, ...limits })
+
+/** The button takes the tab to this page after `ms`. */
+const leads = (to: string, ms: number): string => scripted(GO, onGo(`setTimeout(() => { location = ${JSON.stringify(to)} }, ${ms})`))
+/** Sends its form in its first script. */
+const SENDS = `${FORM}<script>document.forms[0].requestSubmit()</script>`
+
+/** The site answers this path with the page or, without one, with an empty script, that long after it was asked. */
+async function answersLate(page: Page, path: string, ms: number, body?: string): Promise<void> {
+  await page.route(`**${path}`, async (route) => {
+    await sleep(ms)
+    await route.fulfill(body === undefined ? { contentType: 'text/javascript', body: '' } : { contentType: 'text/html', body: `<!doctype html><body>${body}` })
+  })
+}
+
+/** The user is asked once and says yes. */
+async function isAskedAndSent(acting: Acting, actions: object[], fields: object = {}): Promise<ApprovalRequest> {
+  const calling = acting.act(actions, fields)
+  const question = await acting.question()
+  await acting.answer(question, true)
+  assert.equal((await calling).results.at(-1)?.submitted, true)
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [1, 1])
+  return question
+}
 
 async function isAskedAndNotSent(acting: Acting, actions: object[]): Promise<void> {
   const [asked, posts] = [acting.questions.length, acting.site.posts.length]
@@ -135,7 +160,9 @@ test('a call with little time left does not wait for a second page after its las
 })
 
 test('a page that goes on to itself all the time is waited for only once after the last action', async (t) => {
-  const acting = await start(t)
+  // On a busy machine the page can need more than the usual 100 ms between two of its steps. The tab counts as quiet
+  // then and gets a second wait.
+  const acting = await start(t, { reactMs: 1_000 })
   for (const timeoutMs of [10_000, 60_000]) {
     await t.test(`in a call of ${timeoutMs} ms`, async (t) => {
       await acting.openNext(scripted(GO, onGo(`location = '/restless'`)))
@@ -143,9 +170,69 @@ test('a page that goes on to itself all the time is waited for only once after t
       await acting.act([click('#go')], { timeoutMs })
       const took = performance.now() - begin
       t.diagnostic(`${Math.round(took)} ms`)
-      assert.ok(took < 8_000, `${took} ms`)
+      assert.ok(took < 9_500, `${took} ms`)
     })
   }
+})
+
+test('the last action waits for the rest of a page that is still loading, whenever the page has come', async (t) => {
+  const half = `<form id="f" method="post" action="/posted"><input name="early" value="1"></form><script>document.forms[0].requestSubmit()</script><script src="/late.js"></script><input form="f" name="late" value="2">`
+  // The times of the page are counted from its request. In the first two rows the tab leaves after the end of the click,
+  // which would wait for the page itself, and before the tab counts as quiet.
+  const rows: Array<[string, { after: number; page: number; script: number; limits?: Partial<Limits> }]> = [
+    ['in the wait after the action', { after: 300, page: 3_900, script: 3_000, limits: { reactMs: 500 } }],
+    ['in the time in which the page is watched', { after: 300, page: 5_700, script: 3_000, limits: { reactMs: 500, submitMs: 2_000 } }],
+    ['in the second wait', { after: 300, page: 4_500, script: 1_500 }],
+  ]
+  for (const [what, { after, page: pageMs, script, limits }] of rows) {
+    await t.test(what, async (t) => {
+      const acting = await start(t, limits)
+      const page = await acting.open(leads('/late', after))
+      await answersLate(page, '/late', pageMs, half)
+      await answersLate(page, '/late.js', script)
+      const { summary } = await isAskedAndSent(acting, [click('#go')])
+      assert.deepEqual((summary as { fields: Array<{ name: string }> }).fields.map(({ name }) => name), ['early', 'late'])
+    })
+  }
+})
+
+test('a call with some time left waits for the page that comes a moment after its last action', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(leads('/late', 300))
+  await answersLate(page, '/late', 1_000, SENDS)
+  await isAskedAndSent(acting, [click('#go')], { timeoutMs: 7_000 })
+})
+
+test('the last action waits for a page to which the tab goes on while the one before is loading', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(leads('/first', 50))
+  await answersLate(page, '/first', 0, '<script src="/on.js"></script>')
+  await page.route('**/on.js', async (route) => {
+    await sleep(300)
+    // In a script that holds up the page, the content of this page would only count as there when the next one is.
+    await route.fulfill({ contentType: 'text/javascript', body: `addEventListener('DOMContentLoaded', () => { location = '/late' })` })
+  })
+  await answersLate(page, '/late', 1_000, SENDS)
+  await isAskedAndSent(acting, [click('#go')])
+})
+
+test('a call with little time left does not wait for the answer to a form that the user has allowed', async (t) => {
+  const sending = (ms: number): string => scripted(`<form id="f" method="post" action="/slow?ms=${ms}"><input name="t" value="1"></form>${GO}`, onGo(`by('f').requestSubmit()`))
+  await t.test('at its end', async (t) => {
+    const acting = await start(t)
+    await acting.open(sending(5_000))
+    await isAskedAndSent(acting, [click('#go')], { timeoutMs: 5_000 })
+    assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+  })
+  await t.test('but between two actions it does', async (t) => {
+    // The second action needs its time too, so the page is watched only shortly after it.
+    const acting = await start(t, { submitMs: 50 })
+    await acting.open(sending(3_500))
+    const calling = acting.act([click('#go'), click('p')], { timeoutMs: 6_000 })
+    await acting.answer(await acting.question(), true)
+    assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [true, undefined])
+    assert.equal(acting.site.posts.length, 1)
+  })
 })
 
 test('a closed shadow root is found when the word for a form goes away with it', async (t) => {
