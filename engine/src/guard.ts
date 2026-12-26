@@ -326,11 +326,12 @@ export class Guard {
   }
 }
 
+/** The client of the MCP server knows the word "navigate". */
+export const UNREACHABLE =
+  'The engine can not reach a frame of this page any more, so it can not watch the forms in it. Load the page again with "navigate", then read the content.'
+
 function unreachable(): ApiError {
-  return new ApiError(
-    'frame_unreachable',
-    'The engine can not reach a frame of this page any more, so it can not watch the forms in it. Load the page again with "navigate", then read the content.',
-  )
+  return new ApiError('frame_unreachable', UNREACHABLE)
 }
 
 async function isForm(session: CDPSession, nodeId: number): Promise<boolean> {

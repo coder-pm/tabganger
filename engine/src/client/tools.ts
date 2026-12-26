@@ -7,7 +7,7 @@ import { FIRST_CALL_MS, whoListens } from './first-call.ts'
 import type { Call } from './http.ts'
 import { call } from './http.ts'
 import type { Visible } from './page-text.ts'
-import { pageParts, placeLines, result } from './page-text.ts'
+import { fitted, pageParts, placeLines, result } from './page-text.ts'
 import type { Connection } from './settings.ts'
 import { findEngine, SettingsError } from './settings.ts'
 import { ACTED, BROWSER, CONTENT, FAILURE, OPENED, PROFILES } from './shapes.ts'
@@ -56,9 +56,13 @@ export class Tools {
     const { profiles } = await this.#ask('profiles', PROFILES, { method: 'GET', path: '/v1/profiles', signal })
     if (profiles.length === 0) return 'There is no profile yet. Tell the user to type `profile create <name>` at the terminal of Tabganger.'
     return profiles
-      .map(({ name, status, askBeforeSubmit, headless = false }) => {
+      .map(({ id, name, status, askBeforeSubmit, headless = false }) => {
         const asks = askBeforeSubmit ? 'asks' : 'does not ask'
-        return `- ${this.#visible(JSON.stringify(name))}: ${status}, ${asks} before a form is sent${headless ? ', runs without a window' : ''}`
+        const quoted = JSON.stringify(name)
+        const shown = this.#visible(quoted)
+        // With a mark in it the name leads to no profile.
+        const byId = shown === quoted ? '' : ` (open it with the id ${id})`
+        return `- ${shown}${byId}: ${status}, ${asks} before a form is sent${headless ? ', runs without a window' : ''}`
       })
       .join('\n')
   }
@@ -88,7 +92,7 @@ export class Tools {
       kept.parts = pageParts(content, this.#visible)
       return this.#part(tab, kept, 1)
     }
-    const kept = this.#reads.get(tab)
+    const kept = this.#acting.includes(tab) ? undefined : this.#reads.get(tab)
     if (!kept || kept.parts.length === 0) throw new ToolError('The page may have changed. Read the tab again without `part`.')
     return this.#part(tab, kept, part)
   }
@@ -113,11 +117,13 @@ export class Tools {
     this.#acting.push(tab)
     const approval = this.#questionMinutes === null ? {} : { approvalTimeoutMs: questionTime(this.#questionMinutes) }
     const body = { actions, timeoutMs: this.#times.actMs, ...approval }
-    const acted = await this.#ask('act', ACTED, { method: 'POST', path: `/v1/tabs/${segment(tab)}/actions`, body, signal }, { tab, actions }).finally(
-      () => void this.#acting.splice(this.#acting.indexOf(tab), 1),
-    )
+    const acted = await this.#ask('act', ACTED, { method: 'POST', path: `/v1/tabs/${segment(tab)}/actions`, body, signal }, { tab, actions }).finally(() => {
+      this.#acting.splice(this.#acting.indexOf(tab), 1)
+      // One that began during the act can have the page from before it.
+      this.#reads.delete(tab)
+    })
     const { own, page } = actionLines(acted.results, actions, this.#visible)
-    return result(own, [...placeLines(acted, this.#visible), ...page])
+    return result(own, fitted([...placeLines(acted, this.#visible), ...page]))
   }
 
   async close({ tab }: { tab: string }, signal: AbortSignal): Promise<string> {

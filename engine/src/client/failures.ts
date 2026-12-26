@@ -4,7 +4,7 @@ import type { Action } from './action-schema.ts'
 import type { NoAnswer } from './http.ts'
 import { ANSWER_TIMEOUT, ANSWER_TOO_LARGE } from './http.ts'
 import type { Visible } from './page-text.ts'
-import { oneLine, result } from './page-text.ts'
+import { fitted, oneLine, result } from './page-text.ts'
 import type { Failure } from './shapes.ts'
 
 export type ToolName = 'profiles' | 'open' | 'read' | 'act' | 'close'
@@ -23,6 +23,14 @@ export const STILL_ACTING = 'A call of act on this tab is not over. It may be wa
 const PENDING = 'The user has not answered the question on this tab yet. Wait for that call to end.'
 const HELD = 'If it runs in a terminal window, its output may be held. Tell the user to run `tabganger doctor` here.'
 const PAGE_TOO_LARGE = "The content of this page is larger than 64 MB. These tools can't read it."
+
+/** What the engine says when the time of a call is over. */
+const DEADLINE = 'The call did not finish in time. Try again or send a larger timeoutMs.'
+/** The tools have no such time to send. What else the engine advises stays. */
+const WITHOUT_TIME: Record<string, string> = {
+  'Send a larger timeoutMs or split the text.': 'Split the text and send each piece in a call of its own. Send every piece after the first with `clear` false, or it replaces the one before.',
+  'Send a larger timeoutMs or a shorter wait.': 'Send a shorter wait.',
+}
 
 const TRY_AGAIN = 'The connection broke. Try again.'
 const BROKEN: Record<ToolName, string> = {
@@ -62,7 +70,7 @@ export function failed(tool: ToolName, failure: Failure, { actions, browser, vis
   const { own, page } = actionLines(isAct ? (failure.results ?? []) : [], actions, visible)
   const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutTab(failure)]
   const lines = [...own, texts.filter((text) => text !== '').join(' ')]
-  return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, page))
+  return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, fitted(page)))
 }
 
 function whichFailed({ index, results }: Failure): string {
@@ -76,10 +84,23 @@ function messageOf({ code, message, tabId, submitted = false }: Failure, visible
   if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return ''
   // It names a header. After a form it says that the form was sent.
   if (code === 'unauthorized' && !submitted) return ''
-  if (message.includes('timeoutMs')) return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
-  const shown = oneLine(message, MAX_MESSAGE, visible)
-  // The engine has an action for a file. These tools do not, because its path names a file of the other computer.
-  return message.includes('"upload"') ? `${shown} These tools have no action "upload". Tell the user that the page wants a file.` : shown
+  if (message === DEADLINE) return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
+  return [oneLine(withoutTime(message), MAX_MESSAGE, visible), insteadOf(code, message)].filter((text) => text !== '').join(' ')
+}
+
+/** A sentence ends with a full stop and a space. */
+function withoutTime(message: string): string {
+  const sentences = message.split(/(?<=\.) /).map((one) => (one.includes('timeoutMs') ? (WITHOUT_TIME[one] ?? '') : one))
+  return sentences.filter((one) => one !== '').join(' ')
+}
+
+/** What the agent can do when the message names something of the HTTP API that these tools do not have. */
+function insteadOf(code: string, message: string): string {
+  // Its path names a file of the other computer.
+  if (message.includes('"upload"')) return 'These tools have no action "upload". Tell the user that the page wants a file.'
+  if (message.includes('"navigate"')) return 'These tools have no "navigate". Use open with `tab` and the address of the page.'
+  if (code === 'too_large') return 'These tools have no body and no headers. Send less in one call.'
+  return ''
 }
 
 function sentenceFor({ code, submitted = false, headless = false }: Failure, browser: string): string {

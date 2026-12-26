@@ -34,6 +34,8 @@ export class McpClient {
   readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
   readonly version: Version
   readonly messages: Message[] = []
+  /** What the server said about itself in its answer to the first request. */
+  greeting: Record<string, unknown> = {}
   stdout = ''
   stderr = ''
   #lastId = 0
@@ -74,14 +76,14 @@ export class McpClient {
     return waitFor(`the answer to ${id}, stderr: ${this.stderr}`, () => this.messages.find((message) => message.id === id), 60_000)
   }
 
-  /** The first request of a client. Returns what the server says about itself. */
-  async greet(): Promise<Record<string, unknown>> {
+  /** The first request of a client. */
+  async greet(): Promise<void> {
     const isNew = this.version === '2026-07-28'
     const params = isNew ? {} : { protocolVersion: this.version, capabilities: {}, clientInfo: CLIENT }
     const { result } = await this.answer(this.send(isNew ? 'server/discover' : 'initialize', params))
     assert.ok(result)
     if (!isNew) this.#write({ method: 'notifications/initialized' })
-    return result
+    this.greeting = result
   }
 
   /** Calls a tool without waiting for it. */

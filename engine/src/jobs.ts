@@ -1,5 +1,8 @@
 import { ApiError } from './api/errors.ts'
 
+/** The client of the MCP server knows these words. */
+export const DEADLINE = 'The call did not finish in time. Try again or send a larger timeoutMs.'
+
 /** Settles like the work, or rejects with the reason of the signal if that comes first. */
 export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -50,9 +53,7 @@ export class Job {
   #start(): void {
     this.#end = performance.now() + this.#left
     this.#timer = setTimeout(() => {
-      this.#deadline.abort(
-        new ApiError('timeout', 'The call did not finish in time. Try again or send a larger timeoutMs.'),
-      )
+      this.#deadline.abort(new ApiError('timeout', DEADLINE))
     }, this.#left)
   }
 

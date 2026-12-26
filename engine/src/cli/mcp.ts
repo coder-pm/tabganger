@@ -20,6 +20,9 @@ export function runMcp(argv: string[], version: string): string | null {
       return `--question-wait must be a whole number of minutes from 1 to ${MAX_MINUTES}.`
     }
   }
+  // Without a listener the next line of the log would end the server when nobody reads stderr any more. Only that
+  // line is lost and the agent keeps its tools.
+  process.stderr.on('error', () => {})
   // Stdout is for the protocol. The library prints its own messages with console.
   globalThis.console = new Console(process.stderr, process.stderr)
   serveMcp({

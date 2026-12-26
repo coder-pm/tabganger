@@ -7,10 +7,12 @@ const GOES_ON = ' [this line goes on in the next part]'
 /** Without it the page could choose what stands at the start of a line. */
 const GOES_ON_FROM = '[this line goes on from the part before] '
 
-/** How many characters of a page one result of `read` holds at most. */
+/** How many characters of a page one result of `read` or `act` holds at most. */
 const PART_LENGTH = 20_000
 const MAX_ADDRESS = 2_000
 const MAX_TEXT = 500
+/** Kept for the line that says how many lines are left out. */
+const NOTE_ROOM = 100
 /** How many dialogs or downloads are listed. */
 const MAX_LISTED = 20
 
@@ -20,6 +22,20 @@ export function result(own: string[], page: string[]): string {
 
 export function placeLines({ url, title }: { url: string; title: string }, visible: Visible, of = ''): string[] {
   return [`Address${of}: ${oneLine(url, MAX_ADDRESS, visible)}`, `Title${of}: ${oneLine(title, MAX_TEXT, visible)}`]
+}
+
+/** The first of the lines below the page line, as many as fit into one result, and how many are left out. */
+export function fitted(page: string[]): string[] {
+  if (page.join('\n').length <= PART_LENGTH) return page
+  const kept: string[] = []
+  let room = PART_LENGTH - NOTE_ROOM
+  for (const line of page) {
+    room -= line.length + 1
+    if (room < 0) break
+    kept.push(line)
+  }
+  const left = page.length - kept.length
+  return [...kept, left === 1 ? '[1 more line is left out. It did not fit.]' : `[${left} more lines are left out. They did not fit.]`]
 }
 
 /** A line for each text, with what it is in front. */

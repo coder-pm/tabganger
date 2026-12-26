@@ -6,8 +6,11 @@ import { actionSchema } from '../../src/api/action-schema.ts'
 import { DEFAULT_PORT as ENGINE_PORT } from '../../src/args.ts'
 import { ACTION } from '../../src/client/action-schema.ts'
 import * as client from '../../src/client/defaults.ts'
+import { PROFILE_ID } from '../../src/client/shapes.ts'
 import { answerTime, TIMES } from '../../src/client/times.ts'
+import { randomId } from '../../src/ids.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
+import { isProfileId } from '../../src/names.ts'
 import { dataPaths, defaultDataDir } from '../../src/paths.ts'
 import { MIN_TOKEN_LENGTH as ENGINE_LENGTH } from '../../src/protocol.ts'
 
@@ -24,6 +27,21 @@ test('the client looks for the token where the engine keeps it', () => {
     }
   }
   assert.equal(client.defaultDataDir(), defaultDataDir())
+})
+
+test('the client and the engine take the same ids of a profile', () => {
+  for (const [id, isOne] of [
+    [randomId('p'), true],
+    ['p_q5dcztmv37sp', true],
+    ['p_q5dcztmv37s', false],
+    ['p_q5dcztmv37spa', false],
+    ['p_q5dcztmv37s1', false],
+    ['P_Q5DCZTMV37SP', false],
+    ['t_q5dcztmv37sp', false],
+    ['p_q5dcztmv37sp\n', false],
+  ] as const) {
+    assert.deepEqual([PROFILE_ID.test(id), isProfileId(id)], [isOne, isOne], id)
+  }
 })
 
 test('the client waits longer than the engine takes', () => {

@@ -27,6 +27,8 @@ import { within } from './time.ts'
 import { UploadFile } from './upload.ts'
 import { shownAddress } from './urls.ts'
 
+/** The client of the MCP server knows these words. */
+export const WAIT_TOO_LONG = 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.'
 const POLL_MS = 50
 /** The same for a text, for which the whole page is read. */
 const TEXT_POLL_MS = 250
@@ -503,7 +505,7 @@ export class Runner<T> {
     const { ms, text, ref, selector, state = 'visible' } = action
     const { job, limits } = this.#tools
     if (ms !== undefined) {
-      this.hand.needs(ms, 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.')
+      this.hand.needs(ms, WAIT_TOO_LONG)
       let end = performance.now() + ms
       for (let left = ms; left > 0; left = end - performance.now()) {
         end += await this.#passChallenge()

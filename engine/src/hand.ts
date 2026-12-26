@@ -21,6 +21,8 @@ import { within } from './time.ts'
 export const NEWS_MS = 250
 /** Kept from the time of a call, so that an action that fails can still say why. */
 export const SPARE_MS = 250
+/** The client of the MCP server knows these words. */
+export const TEXT_TOO_LONG = 'The text is too long for the time that is left. Send a larger timeoutMs or split the text. Nothing was typed.'
 const AIM_TRIES = 3
 /** The least time one key takes on its way to the page. */
 const KEY_COST_MS = 2
@@ -271,7 +273,7 @@ export class Hand {
   planText(text: string): number[] {
     const pauses = keyPauses([...text].length, this.#random).map((pause) => pause * this.#limits.pace)
     const needed = pauses.reduce((sum, pause) => sum + Math.max(pause, KEY_COST_MS), 0)
-    this.needs(needed, 'The text is too long for the time that is left. Send a larger timeoutMs or split the text. Nothing was typed.')
+    this.needs(needed, TEXT_TOO_LONG)
     return pauses
   }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { visible } from '../../src/cli/visible.ts'
-import { pageParts, placeLines, textLines } from '../../src/client/page-text.ts'
+import { fitted, pageParts, placeLines, textLines } from '../../src/client/page-text.ts'
 
 const PLACE = { url: 'https://forum.example/1', title: 'Knots' }
 const HEAD = 'Address: https://forum.example/1\nTitle: Knots\n'
@@ -65,4 +65,17 @@ test('only the first 20 of many texts are listed', () => {
   assert.deepEqual(textLines('Dialog', ['a\nb'], visible), ['Dialog: a⏎b'])
   const lines = textLines('Dialog', Array.from({ length: 23 }, (_, n) => String(n)), visible)
   assert.deepEqual([lines.length, lines[19], lines[20]], [21, 'Dialog: 19', 'Dialog: [3 more are left out]'])
+})
+
+test('lines that fit into one result stay and of others the first ones do', () => {
+  const fits = ['a'.repeat(9_999), 'b'.repeat(10_000)]
+  assert.deepEqual(fitted(fits), fits)
+  assert.deepEqual(fitted([]), [])
+  assert.deepEqual(fitted([...fits, '']), [fits[0], '[2 more lines are left out. They did not fit.]'])
+  assert.deepEqual(fitted(['a', 'b'.repeat(19_999)]), ['a', '[1 more line is left out. It did not fit.]'])
+  // A short line after the one that does not fit is left out too. Otherwise the list would have a hole.
+  assert.deepEqual(fitted(['a', 'b'.repeat(20_000), 'c']), ['a', '[2 more lines are left out. They did not fit.]'])
+  const many = fitted(Array.from({ length: 2_000 }, () => 'x'.repeat(100)))
+  assert.ok(many.join('\n').length <= 20_000)
+  assert.equal(many.at(-1), `[${2_001 - many.length} more lines are left out. They did not fit.]`)
 })

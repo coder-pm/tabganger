@@ -3,6 +3,7 @@ import * as z from 'zod'
 
 /** Such ids, codes and states stand in the server's own words, so nothing but the engine's own form is let in. */
 export const TAB_ID = /^t_[a-z2-7]{12}$/
+export const PROFILE_ID = /^p_[a-z2-7]{12}$/
 const CODE = /^[a-z_]{1,40}$/
 const PROFILE_STATUS = /^[a-z_]{1,20}$/
 /** The engine has two such words, `text` and `spacing`. */
@@ -23,7 +24,7 @@ const RESULT = z.object({
 export type ActionResult = z.infer<typeof RESULT>
 
 export const PROFILES = z.object({
-  profiles: z.array(z.object({ name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean(), headless: z.boolean().optional(), hasWindow: z.boolean().optional() })),
+  profiles: z.array(z.object({ id: z.string().regex(PROFILE_ID), name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean(), headless: z.boolean().optional(), hasWindow: z.boolean().optional() })),
 })
 export const OPENED = z.object({ tab: TAB })
 export const CONTENT = z.object({ ...PLACE, snapshot: z.string() })

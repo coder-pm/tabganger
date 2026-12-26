@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { TIMES } from '../../src/client/times.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { configureMessage, EngineProcess } from '../helpers/engine-process.ts'
@@ -289,4 +290,29 @@ test('errors of the engine name the tab, the action and what to do', async (t) =
     await client.fails('open', { profile: 'work', url: `${site.url}/` }),
     'This profile already has 20 open tabs. Close one and try again. Close a tab that you opened. If you know none, tell the user to type `profile close <name>` at the terminal of Tabganger.',
   )
+})
+
+test('a text that is too long for a call is refused with what to do and nothing is typed', async (t) => {
+  const setup = await setUp(t)
+  const { client } = setup
+  const tab = await setup.open(given('<textarea aria-label="Note"></textarea>'))
+  const type = (length: number): Promise<string> => client.fails('act', { tab, actions: [{ type: 'type', selector: 'textarea', text: 'x'.repeat(length) }] })
+  // The engine counts at least 2 ms for each key, whatever its pace is.
+  assert.equal(
+    await type(TIMES.actMs / 2 + 1),
+    `Action 1 failed. The text is too long for the time that is left. Split the text and send each piece in a call of its own. Send every piece after the first with \`clear\` false, or it replaces the one before. Nothing was typed. Tab ${tab} is still open.`,
+  )
+  assert.equal(await type(1_100_000), 'The body is larger than 1 MB. Send a smaller one. These tools have no body and no headers. Send less in one call.')
+  const page = await client.ok('read', { tab })
+  assert.match(page, /- textbox "Note"/)
+  assert.doesNotMatch(page, /x{10}/)
+})
+
+test('a profile whose name can not be sent as it is printed opens by its id', async (t) => {
+  const setup = await setUp(t)
+  const id = await setup.engine.create('a\u3164b')
+  assert.ok((await setup.client.ok('profiles')).split('\n').includes(`- "a[U+3164]b" (open it with the id ${id}): stopped, asks before a form is sent`))
+  const tab = tabIn(await setup.client.ok('open', { profile: id, url: `${setup.site.url}/` }))
+  assert.match(await setup.client.ok('profiles'), new RegExp(`the id ${id}\\): running, `))
+  assert.equal(await setup.client.ok('close', { tab }), 'Closed.')
 })
