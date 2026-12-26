@@ -243,7 +243,8 @@ export class Submits {
    * For the time in which the user solves a challenge. With `isUsers` the page belongs to the user, so the
    * guard comes out of all tabs of the call. It would hold the forms that the user sends. Else it goes back
    * in. The user is asked about what was held until now, except for the form of the challenge itself.
-   * Returns whether there was something.
+   * Returns whether the user was asked. The page can be another one after that, so the guard is still in then
+   * and only comes out when this is called again.
    */
   async handOver(isUsers: boolean, settle: () => Promise<void>): Promise<boolean> {
     if (!this.asks) return false
@@ -266,6 +267,8 @@ export class Submits {
       if (sent) this.#sentInWait = true
       if (asked) hasAsked = true
       if (!isUsers) return hasAsked
+      // The challenge can be over by now. The next look at the page decides whether the guard comes out.
+      if (hasAsked) return true
       this.#isOut = true
       const guards = [...this.#guards.values()]
       this.#guards.clear()

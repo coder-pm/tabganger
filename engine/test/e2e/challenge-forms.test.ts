@@ -451,6 +451,44 @@ test('the user is asked about a second held form of a new page also when a chall
   assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [3, ['other=buy', 'order=buy']])
 })
 
+test('a form that a script sends later in the call is held when a challenge has passed right after a question about another form', async (t) => {
+  // The engine waits this long after the click before it asks about what is held and gives the page away.
+  const acting = await start(t, { submitMs: 4_000, challengeLookMs: 300 })
+  const page = await acting.open(scripted(`${hidden('order')}${hidden('other')}${GO}`, onGo(GRID)))
+  const calling = acting.act([click('#go'), wait(5_000)])
+  await mark(acting)
+  await page.evaluate(SIGN)
+  await waitFor('the challenge that takes the page', () => acting.engine.state.attention[0]?.challenge === 'cloudflare')
+  await page.evaluate(`document.getElementById('order').requestSubmit()`)
+  const first = await acting.question()
+  // Only the form that the engine lets go runs this. The page is clear at the next look.
+  await page.evaluate(`document.getElementById('order').addEventListener('submit', () => {
+    ${UNSIGN}
+    document.getElementById('grid').remove()
+    setTimeout(() => document.getElementById('other').requestSubmit(), 1500)
+  })`)
+  await acting.answer(first, true)
+  const next = await waitFor('a second question or a second post', () => acting.questions[1] ?? (acting.site.posts.length > 1 ? 'sent' : null))
+  assert.ok(next !== 'sent', 'the second form went out and nobody was asked')
+  assert.deepEqual(acting.site.posts.map(({ body }) => body), ['order=buy'])
+  await acting.answer(next, true)
+  await calling
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [2, ['order=buy', 'other=buy']])
+})
+
+test('the user is asked once about a held form and then has the page when the challenge stays', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(scripted(`${hidden('order')}${FRAMED_SAVE}${GO}`, onGo(`${SIGN}; setTimeout(() => by('order').requestSubmit(), 300)`)))
+  const calling = acting.act([click('#go'), wait(1)])
+  await acting.answer(await acting.question(), true)
+  await mark(acting)
+  await page.click('#save')
+  await waitFor('the form of the user', () => acting.site.posts.length === 2)
+  await page.evaluate(UNSIGN)
+  assert.equal((await calling).results.length, 2)
+  assert.deepEqual([acting.questions.length, acting.site.posts.map(({ body }) => body)], [1, ['order=buy', 'a=v']])
+})
+
 for (const [what, order] of [['stays', FRAMED_ORDER], ['leaves', ORDER]] as const) {
   test(`a held form counts as sent when the page sends it during a picture task and ${what}`, async (t) => {
     const acting = await start(t)
