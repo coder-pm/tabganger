@@ -317,7 +317,8 @@ test('a frame has the hints of the window wherever it goes', async (t) => {
     const url = new URL(origin + given(`${SAYS}<p>${n}</p>`)).href
     await page.evaluate(`document.getElementById('frame').src = ${JSON.stringify(url)}`)
     const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === url))
-    const { page: said } = await saidIn(frame, 'page')
+    // While the frame moves to another process, the library can not reach it for a moment.
+    const { page: said } = await waitFor('what the frame says', () => saidIn(frame, 'page').catch(() => null))
     assert.deepEqual(said, expected, `move ${n} to ${origin}`)
   }
   assert.doesNotMatch(log(), / warn /)
