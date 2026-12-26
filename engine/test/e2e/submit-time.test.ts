@@ -127,6 +127,27 @@ test('the guard in a page that waits for the next one also stays for the time th
   assert.deepEqual(acting.site.posts, [])
 })
 
+test('a call with little time left does not wait for a second page after its last action', async (t) => {
+  const acting = await start(t)
+  await acting.open(scripted(GO, onGo(`setTimeout(() => { location = '/slow?ms=3000' }, 300)`)))
+  await acting.act([click('#go')], { timeoutMs: 3_000 })
+  assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+})
+
+test('a page that goes on to itself all the time is waited for only once after the last action', async (t) => {
+  const acting = await start(t)
+  for (const timeoutMs of [10_000, 60_000]) {
+    await t.test(`in a call of ${timeoutMs} ms`, async (t) => {
+      await acting.openNext(scripted(GO, onGo(`location = '/restless'`)))
+      const begin = performance.now()
+      await acting.act([click('#go')], { timeoutMs })
+      const took = performance.now() - begin
+      t.diagnostic(`${Math.round(took)} ms`)
+      assert.ok(took < 8_000, `${took} ms`)
+    })
+  }
+})
+
 test('a closed shadow root is found when the word for a form goes away with it', async (t) => {
   const acting = await start(t)
   const makeRoot = `const root = by('host').attachShadow({ mode: 'closed' }); root.innerHTML = ${JSON.stringify(FORM)}; setTimeout(() => root.querySelector('form').requestSubmit(), 600)`

@@ -202,6 +202,8 @@ export interface PageTools {
   confirm(id: number, press: number): boolean
   /** The same for a frame that only has some of the fields. */
   confirmCounted(count: CountOptions, hash: number | null, press: number): boolean
+  /** Whether this question is the open one of the document and its form is still in the page. */
+  asks(id: number): boolean
   /** Resolves to true when the page got what this question allowed and to false when that is over before. */
   passed(id: number): Promise<boolean>
   /** Whether that has happened by now. */
@@ -1317,6 +1319,10 @@ ${PAGE_PRESSES}
       if (hash === null || hash !== hashOf(JSON.stringify(entries.map(describeCounted)))) return entries.length === 0 && hash === null
       noteListed(entries, press)
       return true
+    },
+    asks(id) {
+      const question = questionOf(id)
+      return question !== null && isHere(question.one.form)
     },
     passed: (id) => questionOf(id)?.promise ?? false,
     hasPassed(id) {

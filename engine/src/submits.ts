@@ -23,6 +23,8 @@ import { innerFrame, wheelField } from './wheel-field.ts'
 const END_LIMIT_MS = 1_000
 /** How long a page may take at the end of a call to say whether it got the form. */
 const SENT_LIMIT_MS = 500
+/** The time between two looks for a held form in a wait and between two looks at the form of its question. */
+export const HELD_LOOK_MS = 500
 /** How long a page may take in a wait to say whether it holds a form. */
 const HOLDING_LIMIT_MS = 1_000
 /** The most fields of other frames in a question. */
@@ -62,6 +64,13 @@ interface Focused {
   hasField: boolean
   /** Of the main document, for a frame inside of the page. */
   documentId: number | null
+}
+
+/** Ends a question of a wait whose form is gone. The wait goes on, so no agent gets this error. */
+class TakenBack extends EndedError {
+  constructor() {
+    super('stale', 'approval_stale', STALE)
+  }
 }
 
 /** The question that is open now. */
@@ -481,8 +490,11 @@ export class Submits {
     this.#presses.began(press, this.#page.url(), [frame, ...beside.fields.keys()], beside.gone.keys())
   }
 
-  /** `gone`: the error when there is nothing to ask about any more. */
-  async #askAbout(frame: Frame, beside: Beside, gone = (): ApiError => this.stale()): Promise<Allowed> {
+  /**
+   * `gone`: the error when there is nothing to ask about any more. With `inWait` the question is taken back when its
+   * form goes away while the user is asked.
+   */
+  async #askAbout(frame: Frame, beside: Beside, gone = (): ApiError => this.stale(), inWait = false): Promise<Allowed> {
     const others = new Map([...beside.fields, ...beside.gone])
     const question = await this.#withElements(frame, beside.fields, (elements) => this.#read(frame, 'question', beside.count, elements))
     const before = await this.#addresses(frame)
@@ -499,6 +511,7 @@ export class Submits {
     if (!this.guards(frame.page())) throw this.stale()
     const asking = { page: frame.page(), end: new AbortController() }
     this.#asking = asking
+    if (inWait) void this.#watchForm(asking, frame, id)
     try {
       await this.#job.offTheClock(() => this.#ask(summary, url, asking.page, asking.end.signal))
     } catch (error) {
@@ -515,6 +528,17 @@ export class Submits {
     const passed = callPage(frame, 'passed', id).catch(() => null)
     void passed.then((has) => this.#noteSent(has))
     return { frame, id, passed, isPressed: false, addresses: before.join('\n'), beside, isHeld: false }
+  }
+
+  /** Takes the question back when the page does not hold its form any more. Never rejects. */
+  async #watchForm(asking: Asking, frame: Frame, id: number): Promise<void> {
+    while (this.#asking === asking) {
+      // Without a limit and not with `#read`: a frame that is slow now would get less time to take the answer. A page
+      // that says nothing can still hold the form.
+      const isAsking = await callPage(frame, 'asks', id).catch(() => null)
+      if (isAsking === false || frame.isDetached() || asking.page.isClosed()) return asking.end.abort(new TakenBack())
+      await sleep(HELD_LOOK_MS, undefined, { ref: false })
+    }
   }
 
   #noteSent(has: boolean | null): void {
@@ -596,10 +620,12 @@ export class Submits {
 
   /**
    * For an action that only waits. What it waits for can come after a form that is held, so the user is asked about
-   * each one now and not when the action ends. Returns whether somebody was asked or a challenge had to pass.
+   * one now and not when the action ends. The wait looks for what it waits for before it asks about the next one.
+   * `isOver` says whether the wait has what it waits for, when it waits for something on the page. Returns whether
+   * somebody was asked or a challenge had to pass.
    */
-  async whileWaiting(settle: () => Promise<void>): Promise<boolean> {
-    if (!this.asks || this.#isOut || this.#allowed) return false
+  async whileWaiting(settle: () => Promise<void>, isOver?: () => Promise<boolean>): Promise<boolean> {
+    if (!this.asks) return false
     let isHolding = false
     const looking = this.#holding().then((frame) => {
       isHolding = frame !== null
@@ -609,7 +635,10 @@ export class Submits {
     if (!isHolding) return false
     // The page can still be loading. The question shows it as it is after that.
     await settle()
-    const { asked, sent, waited } = await this.#askAboutHeld(settle, true)
+    // It can have come with the form, after the last look for it. After a yes the page would be gone, so the user is
+    // asked at the end of the action.
+    if (await isOver?.()) return false
+    const { asked, sent, waited } = await this.#askAboutHeld(settle, true, true)
     if (sent) this.#sentInWait = true
     return asked || waited
   }
@@ -617,9 +646,10 @@ export class Submits {
   /**
    * Asks the user about each submit that was held and lets it go out when the user allows it. Nobody is
    * asked about the form that a challenge sends by itself. With `handsOver` its page is given to the user.
-   * `waited` says whether it had to wait for the end of a challenge.
+   * With `inWait` it returns after one question and a form that is gone before its answer ends nothing. `waited` says
+   * whether it had to wait for the end of a challenge.
    */
-  async #askAboutHeld(settle: () => Promise<void>, handsOver: boolean): Promise<{ asked: boolean; sent: boolean; waited: boolean }> {
+  async #askAboutHeld(settle: () => Promise<void>, handsOver: boolean, inWait = false): Promise<{ asked: boolean; sent: boolean; waited: boolean }> {
     let [asked, sent, waited] = [false, false, false]
     for (;;) {
       const frame = await this.#holding()
@@ -631,10 +661,21 @@ export class Submits {
         continue
       }
       const next = await this.#read(frame, 'next')
-      if (next === 'lost') throw lost()
+      if (next === 'lost' && !inWait) throw lost()
+      // Back to the wait, which ends at its own time. A page that sends a form and takes it away all the time would
+      // keep this loop until the call runs out.
+      if (next === 'lost') return { asked, sent, waited }
       if (next !== 'held') continue
       asked = true
-      this.#allowed = { ...(await this.#askAbout(frame, await this.#countBeside(frame, this.#countOptions(frame.page()), false), lost)), isHeld: true }
+      try {
+        const beside = await this.#countBeside(frame, this.#countOptions(frame.page()), false)
+        this.#allowed = { ...(await this.#askAbout(frame, beside, inWait ? () => new TakenBack() : lost, inWait)), isHeld: true }
+      } catch (error) {
+        if (!(error instanceof TakenBack)) throw error
+        // The next page can still be loading.
+        await settle()
+        return { asked, sent, waited }
+      }
       let hasPassed = false
       if (handsOver) {
         this.#wasHanded = false
@@ -654,6 +695,8 @@ export class Submits {
       this.#allowed = null
       if (isSent) sent = this.#sent = true
       await settle()
+      // The page that came can have what the wait waits for and can be gone after the next question.
+      if (inWait) return { asked, sent, waited }
     }
   }
 

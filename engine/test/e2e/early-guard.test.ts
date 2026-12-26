@@ -6,6 +6,7 @@ import type { CDPSession, Frame } from 'patchright'
 import { EarlyGuard } from '../../src/early-guard.ts'
 import type { Limits } from '../../src/limits.ts'
 import { TOOLS_KEY } from '../../src/page-tools.ts'
+import { HELD_LOOK_MS } from '../../src/submits.ts'
 import type { Acting, ActionsAnswer } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
@@ -97,19 +98,30 @@ test('pages that follow each other quickly in one call and each send a form are 
   const acting = await start(t)
   for (const [what, url, more] of [['in the tab', null, ''], ['in the tab from site to site', null, '&sites'], ['in a frame of another site', otherSite(acting), '']] as const) {
     await t.test(what, async () => {
-      const [asked, posts, visits] = [acting.questions.length, acting.site.posts.length, acting.site.asked.length]
       const chain = `${url ?? ''}/submit/first/chain?n=1${more}`
       // Late enough for the wait to have begun, because the end of the click asks about what is held by then.
       const go = (where: string): string => given(`<button id="go">Go</button>${url ? `<iframe src="${url}/"></iframe>` : ''}<script>document.getElementById('go').onclick = () => setTimeout(() => { ${where} = '${chain}' }, 1500)</script>`)
-      await acting.open(go(url ? 'frames[0].location' : 'location'))
+      const page = await acting.openNext(go(url ? 'frames[0].location' : 'location'))
+      const [asked, posts, visits] = [acting.questions.length, acting.site.posts.length, acting.site.asked.length]
       const chained = (): number => acting.site.asked.slice(visits).filter((path) => path === '/submit/first/chain').length
       const denied = acting.fails(403, 'approval_denied', [click('#go'), url ? { type: 'wait', ms: 6_000 } : { type: 'wait', selector: '#end' }], { timeoutMs: 30_000 })
-      const question = await acting.question(asked)
-      assert.deepEqual([chained(), acting.site.posts.length], [CHAIN_END, posts])
+      // It is awaited below. Until then its failure belongs to nobody.
+      denied.catch(() => {})
+      await waitFor('all pages', () => chained() === CHAIN_END)
+      await waitFor('the last page', () => page.frames().some((frame) => frame.url().includes(`n=${CHAIN_END}`)))
+      const closed = (): string[] => acting.engine.messages.flatMap((message) => (message.type === 'approval.closed' ? [message.requestId] : []))
+      // One about a page before the last can still be open. It is taken back at the next look.
+      await sleep(HELD_LOOK_MS + 200)
+      const question = await waitFor('the open question', () => acting.questions.slice(asked).find(({ requestId }) => !closed().includes(requestId)))
+      assert.equal(acting.site.posts.length, posts)
       await acting.answer(question, false)
       await denied
       await sleep(100)
-      assert.equal(acting.site.posts.length, posts)
+      const questions = acting.questions.slice(asked)
+      t.diagnostic(`${questions.length} questions`)
+      assert.equal(questions.at(-1), question)
+      assert.deepEqual(questions.slice(0, -1).filter(({ requestId }) => !closed().includes(requestId)), [])
+      assert.deepEqual([chained(), acting.site.posts.length], [CHAIN_END, posts])
     })
   }
 })
