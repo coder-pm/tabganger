@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loggedAddress, parseWebUrl, sentToSignIn, shownAddress, siteOf } from '../../src/urls.ts'
+import { cutAddress, loggedAddress, parseWebUrl, sentToSignIn, shownAddress, siteOf } from '../../src/urls.ts'
 
 test('web addresses pass in the form the browser gets', () => {
   assert.equal(parseWebUrl('https://example.com'), 'https://example.com/')
@@ -43,6 +43,12 @@ for (const [requested, final] of [
   [`${site}/inbox`, 'https://accounts.example.com/start'],
   [`${site}/inbox`, 'https://login.example.org/'],
   [`${site}/inbox`, 'https://www.example.com/sso'],
+  [`${site}/inbox`, `${site}/sign-in`],
+  [`${site}/inbox`, `${site}/auth`],
+  [`${site}/inbox`, `${site}/authenticate`],
+  [`${site}/inbox`, 'https://signin.example.com/start'],
+  [`${site}/inbox`, 'https://auth.example.com/start'],
+  [`${site}/inbox`, 'https://sso.example.com/start'],
   ['https://accounts.example.com/settings', 'https://accounts.example.com/signin'],
   // A sign-in word in the middle of the requested path does not make it a sign-in page.
   [`${site}/auth/settings`, `${site}/login`],
@@ -61,6 +67,7 @@ for (const [requested, final] of [
   [`${site}/inbox`, 'https://mylogin.example.com/'],
   // Only the scheme, "www." or a last slash is different.
   ['http://example.com/auth', 'https://www.example.com/auth/'],
+  ['http://example.com/auth/settings', 'https://www.example.com/auth/settings/'],
   ['https://www.example.com/login', 'https://example.com/login'],
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
@@ -84,6 +91,18 @@ test('an address is shown without its query, and only its scheme when it is not 
     assert.equal(shownAddress(address), `${scheme} (not a web address)`)
   }
   assert.equal(shownAddress(''), '(not a web address)')
+})
+
+test('a long scheme is cut', () => {
+  const address = `${'x'.repeat(100)}:y`
+  assert.equal(shownAddress(address), `${'x'.repeat(50)} (not a web address)`)
+  assert.equal(loggedAddress(address), 'x'.repeat(50))
+})
+
+test('the longest host that can be reached stays whole with its port', () => {
+  const origin = `https://${'a.'.repeat(127)}:65535`
+  assert.equal(origin.length, 268)
+  assert.equal(cutAddress(`${origin}/${'x'.repeat(500)}`, 300), `${origin}/${'x'.repeat(31)}`)
 })
 
 for (const [address, logged] of [

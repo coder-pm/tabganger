@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
@@ -8,8 +9,10 @@ import type { DataPaths } from '../../src/paths.ts'
 import { dataPaths, outsideCacheFolder } from '../../src/paths.ts'
 import { ProfileStore } from '../../src/profiles.ts'
 import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
+import { captureLog } from '../helpers/log.ts'
 
 const GONE = 'p_aaaaaaaaaaaa'
+const OTHER = 'p_bbbbbbbbbbbb'
 
 function paths(t: TestContext): DataPaths {
   return dataPaths(tempDir(t))
@@ -57,6 +60,12 @@ test('a profile without the setting for the window has one and the setting is ke
   }
 })
 
+test('a profile that uses the keychain of the system keeps it', async (t) => {
+  const p = paths(t)
+  writeFileSync(p.profilesFile, JSON.stringify({ version: 1, profiles: [{ ...valid, keychain: 'system' }], deleting: [] }))
+  assert.equal((await ProfileStore.load(p)).get(GONE).keychain, 'system')
+})
+
 test('a name can be used once, whatever its case or form', async (t) => {
   const store = await ProfileStore.load(paths(t))
   const cafe = store.create('Caf\u00e9')
@@ -82,7 +91,9 @@ test('delete removes the folder and the profile', async (t) => {
   const p = paths(t)
   const store = await ProfileStore.load(p)
   const { id } = store.create('work')
-  writeFileSync(join(store.ensureFolder(id), 'Cookies'), 'x')
+  const folder = store.ensureFolder(id)
+  assert.equal(statSync(folder).mode & 0o777, 0o700)
+  writeFileSync(join(folder, 'Cookies'), 'x')
   store.startDelete(id)
   assert.deepEqual(onDisk(p), { version: 1, profiles: [], deleting: [id] })
   await store.finishDelete(id)
@@ -100,11 +111,56 @@ test('a delete that was interrupted is finished at the next load', async (t) => 
   assert.deepEqual(onDisk(p).deleting, [])
 })
 
-test('a folder that belongs to no profile is left alone', async (t) => {
+test('a delete that still fails does not end the start and its folder does not count as one of no profile', async (t) => {
+  const p = paths(t)
+  const locked = join(p.profilesDir, GONE, 'locked')
+  mkdirSync(locked, { recursive: true })
+  writeFileSync(join(locked, 'Cookies'), 'x')
+  chmodSync(locked, 0o500)
+  onCleanup(t, () => chmodSync(locked, 0o700))
+  writeFileSync(p.profilesFile, JSON.stringify({ version: 1, profiles: [], deleting: [GONE] }))
+  const written = captureLog(t)
+  await ProfileStore.load(p)
+  assert.match(written(), /interrupted delete still fails profileId=p_a{12}/)
+  assert.doesNotMatch(written(), /belong to no profile/)
+  assert.deepEqual(onDisk(p).deleting, [GONE])
+})
+
+test('a delete and a new profile keep the notes of the other deletes', async (t) => {
+  const p = paths(t)
+  const store = await ProfileStore.load(p)
+  const [first, second] = [store.create('work').id, store.create('lab-a').id]
+  store.startDelete(first)
+  store.startDelete(second)
+  store.create('lab-b')
+  assert.deepEqual(onDisk(p).deleting, [first, second])
+  await store.finishDelete(first)
+  assert.deepEqual(onDisk(p).deleting, [second])
+})
+
+test('a delete removes what the browser keeps outside of the profile folder', async (t) => {
+  const home = tempDir(t)
+  setEnvironment(t, { HOME: home, XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '' })
+  const data = process.platform === 'darwin' ? join(home, 'Library', 'Application Support') : join(home, '.config')
+  const p = dataPaths(join(data, 'Tabganger'))
+  mkdirSync(p.dataDir, { recursive: true })
+  const store = await ProfileStore.load(p)
+  const { id } = store.create('work')
+  const cache = outsideCacheFolder(store.ensureFolder(id)) ?? ''
+  assert.ok(cache.startsWith(home))
+  mkdirSync(cache, { recursive: true })
+  store.startDelete(id)
+  await store.finishDelete(id)
+  assert.equal(existsSync(cache), false)
+})
+
+test('a folder that belongs to no profile is left alone and counted in the log', async (t) => {
   const p = paths(t)
   mkdirSync(join(p.profilesDir, GONE), { recursive: true })
+  const written = captureLog(t)
   await ProfileStore.load(p)
   assert.equal(existsSync(join(p.profilesDir, GONE)), true)
+  assert.match(written(), /belong to no profile were left alone count=1\n/)
 })
 
 test('a delete can only reach folders directly inside profiles/', async (t) => {
@@ -127,6 +183,9 @@ const corrupt: Array<[string, string]> = [
   ['no list of deletes', JSON.stringify({ version: 1, profiles: [] })],
   ['an id that is a path', JSON.stringify({ version: 1, profiles: [], deleting: ['../..'] })],
   ['a profile without a keychain mode', JSON.stringify({ version: 1, profiles: [{ ...valid, keychain: undefined }], deleting: [] })],
+  ['a keychain mode that does not exist', JSON.stringify({ version: 1, profiles: [{ ...valid, keychain: 'x' }], deleting: [] })],
+  ['a profile whose id is a path', JSON.stringify({ version: 1, profiles: [{ ...valid, id: '../x' }], deleting: [] })],
+  ['a profile that does not say whether to ask before a submit', JSON.stringify({ version: 1, profiles: [{ ...valid, askBeforeSubmit: undefined }], deleting: [] })],
   ['a setting for the window that is a text', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: 'yes' }], deleting: [] })],
   ['a setting for the window that is null', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: null }], deleting: [] })],
   ['a name with a line break', JSON.stringify({ version: 1, profiles: [{ ...valid, name: 'wo\nrk' }], deleting: [] })],
@@ -134,9 +193,11 @@ const corrupt: Array<[string, string]> = [
   ['a date that is none', JSON.stringify({ version: 1, profiles: [{ ...valid, createdAt: 'nonsense 1' }], deleting: [] })],
   [
     'a profile named with the id of another',
-    JSON.stringify({ version: 1, profiles: [valid, { ...valid, id: 'p_bbbbbbbbbbbb', name: GONE }], deleting: [] }),
+    JSON.stringify({ version: 1, profiles: [valid, { ...valid, id: OTHER, name: GONE }], deleting: [] }),
   ],
   ['the same id twice', JSON.stringify({ version: 1, profiles: [valid, { ...valid, name: 'lab-a' }], deleting: [] })],
+  ['the same name twice', JSON.stringify({ version: 1, profiles: [valid, { ...valid, id: OTHER, name: 'WORK' }], deleting: [] })],
+  ['a profile that is being deleted too', JSON.stringify({ version: 1, profiles: [valid], deleting: [GONE] })],
 ]
 for (const [what, content] of corrupt) {
   test(`a profile list with ${what} is refused and left untouched`, async (t) => {
@@ -163,6 +224,22 @@ test('a failed write leaves the old list on disk and in memory', async (t) => {
   assert.equal(store.all().length, 1)
 })
 
+test('a new list is synced before it takes the place of the old one and its folder after that', async (t) => {
+  const p = paths(t)
+  const store = await ProfileStore.load(p)
+  const synced: string[] = []
+  const fsync = t.mock.method(fs, 'fsyncSync', (fd: number) => {
+    synced.push(`${fs.fstatSync(fd).isDirectory() ? 'folder' : 'file'}, list ${existsSync(p.profilesFile) ? 'there' : 'missing'}`)
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    fsync.mock.restore()
+    syncBuiltinESMExports()
+  })
+  store.create('work')
+  assert.deepEqual(synced, ['file, list missing', 'folder, list there'])
+})
+
 test('a profile list that can not be read is refused and left untouched', async (t) => {
   const p = paths(t)
   const content = JSON.stringify({ version: 1, profiles: [valid], deleting: [] })
@@ -185,11 +262,16 @@ test('a list is never written through a link', async (t) => {
 })
 
 test('the folder in which the browser keeps caches outside a profile is known', (t) => {
-  const [data, cache] =
-    process.platform === 'darwin'
-      ? [join(homedir(), 'Library', 'Application Support'), join(homedir(), 'Library', 'Caches')]
-      : ['/x/config', '/x/cache']
-  setEnvironment(t, { XDG_CONFIG_HOME: '/x/config', XDG_CACHE_HOME: '/x/cache' })
-  assert.equal(outsideCacheFolder(join(data, 'Tabganger', 'profiles', GONE)), join(cache, 'Tabganger', 'profiles', GONE))
-  for (const folder of [`/tmp/profiles/${GONE}`, data, `${data}-2/${GONE}`]) assert.equal(outsideCacheFolder(folder), null)
+  const mac = [join(homedir(), 'Library', 'Application Support'), join(homedir(), 'Library', 'Caches')] as const
+  for (const [config, cacheHome, linux] of [
+    ['/x/config', '/x/cache', ['/x/config', '/x/cache']],
+    // An empty variable counts as none.
+    ['', '', [join(homedir(), '.config'), join(homedir(), '.cache')]],
+  ] as const) {
+    const [data, cache] = process.platform === 'darwin' ? mac : linux
+    setEnvironment(t, { XDG_CONFIG_HOME: config, XDG_CACHE_HOME: cacheHome })
+    // The name of a folder can begin with two dots.
+    for (const name of ['Tabganger', '..x']) assert.equal(outsideCacheFolder(join(data, name, 'profiles', GONE)), join(cache, name, 'profiles', GONE))
+    for (const folder of [`/tmp/profiles/${GONE}`, data, `${data}-2/${GONE}`]) assert.equal(outsideCacheFolder(folder), null)
+  }
 })

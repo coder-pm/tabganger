@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Field } from '../../src/secrets.ts'
-import { hideSecrets, isSecret } from '../../src/secrets.ts'
+import { hideSecrets, isSecret, secretTexts } from '../../src/secrets.ts'
 import type { SnapshotNode } from '../../src/snapshot.ts'
 import { elementsOf, leaveOutFrames, snapshotText } from '../../src/snapshot.ts'
 
@@ -33,7 +33,7 @@ test('a secret field is known by its type, its autocomplete, its name or its id'
     ...['shipping', 'SHIPPING', 'spin', 'opinion', 'pinned', 'PINNED', 'Pinterest', 'account', 'postcode'].map((name) => ({ name })),
     { type: 'checkbox', isDotted: true },
     // What these have is not typed by anyone.
-    ...['hidden', 'submit', 'button', 'checkbox', 'radio', 'file'].map((type) => ({ type, name: 'token' })),
+    ...['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'].map((type) => ({ type, name: 'token' })),
   ]
   for (const one of open) assert.equal(isSecret(field(one)), false, JSON.stringify(one))
 })
@@ -84,6 +84,9 @@ test('a value is not shown when nobody saw its field', async () => {
   // The field was there right before the snapshot and is gone right after it.
   const text = snapshotText(await hideSecrets(PAGE, [user], [user, password]))
   assert.ok(!text.includes('pw:') && text.includes('ada'))
+  for (const role of ['textbox', 'searchbox', 'spinbutton', 'combobox', 'slider']) {
+    assert.deepEqual(await hideSecrets([{ role, ref: 'e1', text: '5' }], []), [{ role, ref: 'e1' }])
+  }
   // An input with another role.
   const odd: SnapshotNode[] = [{ role: 'group', ref: 'e5', text: 'pw-value' }]
   assert.equal(snapshotText(await hideSecrets(odd, [field({ ref: 'e5', type: 'password', value: '' })])), '- group [ref=e5]')
@@ -150,6 +153,20 @@ test('the chosen option of a list is not marked when there are too many secrets 
   const shown = await hideSecrets(nodes, [field({ ref: 'e1', type: 'select-one', name: 'pin', value: 'two' }), ...many])
   assert.ok(!snapshotText(shown).includes('selected'), snapshotText(shown))
   assert.ok(elementsOf(shown).every(({ selected }) => selected === undefined))
+})
+
+test('a secret list keeps all of its options and does not mark the chosen one', async () => {
+  const nodes: SnapshotNode[] = [
+    { role: 'combobox', ref: 'e1', children: [{ role: 'option', name: '01' }, { role: 'option', name: 'month-two', selected: true }] },
+    { role: 'paragraph', text: '01 and month-two' },
+  ]
+  const list = field({ ref: 'e1', type: 'select-one', autocomplete: 'cc-exp-month', value: 'month-two', parts: ['01', 'month-two'] })
+  assert.deepEqual(await hideSecrets(nodes, [list]), [
+    { role: 'combobox', ref: 'e1', children: [{ role: 'option', name: '01' }, { role: 'option', name: 'month-two' }] },
+    { role: 'paragraph', text: '01 and' },
+  ])
+  // The text of the page has no elements, so there every option counts.
+  assert.deepEqual(new Set(secretTexts([list])), new Set(['01', 'month-two']))
 })
 
 test('the host of an address stays and a name in front of it does not', async () => {
@@ -224,6 +241,14 @@ test('a hint and a date are cut after the secrets are out of them', async () => 
   // The part of a date that would be shown ends in the middle of the secret.
   const nodes: SnapshotNode[] = [{ role: 'button', hint }, { role: 'time', dates: [{ text: `${'x'.repeat(35)}pw-value-0123`, from: 'datetime' }] }]
   assert.deepEqual(await hideSecrets(nodes, [secret]), [{ role: 'button', hint: { text: 'x'.repeat(75), from: 'id' } }, { role: 'time' }])
+  assert.deepEqual(await hideSecrets([{ role: 'button', hint: { text: 'x'.repeat(200), from: 'id' } }], []), [{ role: 'button', hint: { text: 'x'.repeat(80), from: 'id' } }])
+})
+
+test('a date that shows a secret only in its other form is left out', async () => {
+  const nodes: SnapshotNode[] = [{ role: 'time', dates: [{ text: '2026-12-23T21:00:00Z', from: 'datetime' }] }]
+  const time = (await hideSecrets(nodes, []))[0]?.time
+  assert.ok(time)
+  assert.deepEqual(await hideSecrets(nodes, [field({ type: 'password', value: time, rendered: false })]), [{ role: 'time' }])
 })
 
 test('the value of an editable element is shown whole or not at all', async () => {

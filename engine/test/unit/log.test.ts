@@ -22,3 +22,9 @@ test('only lines from the chosen level on are written', (t) => {
   setLogLevel('error')
   assert.deepEqual(levels(), ['error three'])
 })
+
+test('a value with a space, a quote or a line break stays in its line and its field', (t) => {
+  const written = captureLog(t)
+  log.info('x', { a: 'b\n2026 error made up', c: '', d: 'e=f', g: 'h"i', j: 'k' })
+  assert.match(written(), /^\S+ info x a="b\\n2026 error made up" c="" d="e=f" g="h\\"i" j=k\n$/)
+})

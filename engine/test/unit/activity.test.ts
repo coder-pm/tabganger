@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { open } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -12,7 +13,7 @@ import { ActivityLog } from '../../src/activity.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { DataPaths } from '../../src/paths.ts'
 import { dataPaths } from '../../src/paths.ts'
-import { tempDir } from '../helpers/cleanup.ts'
+import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { FakeDriver } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
 import { captureLog } from '../helpers/log.ts'
@@ -133,6 +134,54 @@ test('the engine corrects the mode of the files at its start and does not touch 
   assert.match(log(), /the activity log can not be written/)
 })
 
+test('a folder in the place of the old file keeps its mode', async (t) => {
+  const { paths, activity } = setup(t)
+  mkdirSync(paths.oldActivityFile)
+  chmodSync(paths.oldActivityFile, 0o755)
+  activity.start()
+  await activity.stop()
+  assert.equal(modeOf(paths.oldActivityFile), 0o755)
+})
+
+test('the start goes on when the files can not be looked at or changed', async (t) => {
+  const log = captureLog(t)
+  const { paths, activity } = setup(t)
+  // The system refuses a name of this length.
+  const unseen = new ActivityLog({ ...paths, activityFile: join(paths.dataDir, 'x'.repeat(300)) }, 1_000)
+  unseen.start()
+  await unseen.stop()
+
+  writeFileSync(paths.activityFile, '')
+  chmodSync(paths.activityFile, 0o644)
+  const chmod = t.mock.method(fs, 'chmodSync', () => {
+    throw Object.assign(new Error('secret-marker'), { code: 'EPERM' })
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    chmod.mock.restore()
+    syncBuiltinESMExports()
+  })
+  activity.start()
+  activity.add(ENTRY)
+  await activity.stop()
+  assert.match(log(), /the permissions of the activity log were not changed error=Error code=EPERM/)
+  assert.ok(!log().includes('secret-marker'))
+  assert.equal(linesOf(paths.activityFile).length, 1)
+})
+
+test('a link that comes after the start is not followed', async (t) => {
+  const log = captureLog(t)
+  const { paths, activity } = setup(t)
+  const target = join(paths.dataDir, 'target')
+  writeFileSync(target, 'precious\n')
+  activity.start()
+  symlinkSync(target, paths.activityFile)
+  activity.add(ENTRY)
+  await activity.stop()
+  assert.equal(readFileSync(target, 'utf8'), 'precious\n')
+  assert.match(log(), /the activity log can not be written/)
+})
+
 const HALF = '{"time":"half'
 
 test('a half line gets its end before the next line and at the start', async (t) => {
@@ -170,6 +219,40 @@ test('a log that can not be put aside goes on in its file', async (t) => {
   assert.match(log(), /goes on in the same file/)
 })
 
+test('a log that was put aside in between reports the next time that it can not be', async (t) => {
+  const log = captureLog(t)
+  const { paths, activity } = setup(t, 1)
+  const warnings = (): number => log().split('goes on in the same file').length - 1
+  mkdirSync(paths.oldActivityFile)
+  activity.add(ENTRY)
+  activity.add(ENTRY)
+  await waitFor('the first warning', () => warnings() === 1)
+  rmdirSync(paths.oldActivityFile)
+  activity.add(ENTRY)
+  await waitFor('the old file', () => existsSync(paths.oldActivityFile))
+  rmSync(paths.oldActivityFile)
+  mkdirSync(paths.oldActivityFile)
+  activity.add(ENTRY)
+  await activity.stop()
+  assert.equal(warnings(), 2)
+})
+
+test('no write leaves a file open, also not one that fails', async (t) => {
+  captureLog(t)
+  const good = setup(t)
+  const bad = setup(t)
+  execFileSync('mkfifo', [bad.paths.activityFile])
+  const before = readdirSync('/dev/fd').length
+  for (let n = 0; n < 20; n++) {
+    good.activity.add(ENTRY)
+    bad.activity.add(ENTRY)
+  }
+  await good.activity.stop()
+  await bad.activity.stop()
+  assert.equal(linesOf(good.paths.activityFile).length, 20)
+  assert.ok(readdirSync('/dev/fd').length < before + 20)
+})
+
 test('a pipe in the place of the log is refused and holds nothing up', async (t) => {
   const log = captureLog(t)
   const dataDir = tempDir(t)
@@ -192,11 +275,16 @@ test('a pipe in the place of the log is refused and holds nothing up', async (t)
   assert.match(log(), /the activity log can not be written error=Error/)
 })
 
+/** The object that has the methods of every open file. */
+async function fileMethods(t: TestContext): Promise<FileHandle> {
+  const file = await open(join(tempDir(t), 'any'), 'w')
+  await file.close()
+  return Object.getPrototypeOf(file) as FileHandle
+}
+
 /** Holds every write until the function that comes back is called. */
 async function holdWrites(t: TestContext): Promise<() => void> {
-  const file = await open(join(tempDir(t), 'any'), 'w')
-  const prototype = Object.getPrototypeOf(file) as FileHandle
-  await file.close()
+  const prototype = await fileMethods(t)
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const { appendFile } = prototype
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -220,4 +308,24 @@ test('a disk that hangs holds up neither the end nor the memory', async (t) => {
   release()
   await waitFor('the lines', () => linesOf(paths.activityFile).length === 10_000)
   assert.equal(linesOf(paths.activityFile).at(-1)?.tabId, 't_9999')
+})
+
+test('lines that are left out are reported again after the log has caught up', async (t) => {
+  const log = captureLog(t)
+  const { activity } = setup(t)
+  let finished = 0
+  // Writes nothing, which is faster, and tells when the engine is done with a line.
+  t.mock.method(await fileMethods(t), 'appendFile', function (this: FileHandle) {
+    const close = this.close.bind(this)
+    this.close = async () => {
+      await close()
+      finished++
+    }
+    return Promise.resolve()
+  })
+  for (const round of [1, 2]) {
+    for (let n = 0; n < 10_100; n++) activity.add(ENTRY)
+    assert.equal(log().split('new lines are left out').length - 1, round)
+    await waitFor('the last line', () => finished === round * 10_000, 60_000)
+  }
 })

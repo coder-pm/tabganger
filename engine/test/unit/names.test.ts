@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { nameKey, parseName } from '../../src/names.ts'
+import { isProfileId, nameKey, parseName } from '../../src/names.ts'
 
 test('a name is stored trimmed and in composed form', () => {
   assert.deepEqual(parseName('  Cafe\u0301 '), { ok: true, name: 'Caf\u00e9' })
@@ -9,6 +9,8 @@ test('a name is stored trimmed and in composed form', () => {
 test('names that look the same have the same key', () => {
   assert.equal(nameKey('Cafe\u0301'), nameKey('CAF\u00c9'))
   assert.equal(nameKey('\uff37ork'), nameKey('work'))
+  // An unseen character between a letter and its accent.
+  assert.equal(nameKey('Cafe\u034f\u0301'), nameKey('Caf\u00e9'))
   assert.notEqual(nameKey('work'), nameKey('work 2'))
 })
 
@@ -59,3 +61,8 @@ for (const [what, name] of refused) {
     assert.equal(parseName(name).ok, false)
   })
 }
+
+test('an id has nothing in front of it', () => {
+  assert.equal(isProfileId('p_k3v5x2m4q7ab'), true)
+  for (const text of ['xp_k3v5x2m4q7ab', '../p_k3v5x2m4q7ab', '\np_k3v5x2m4q7ab']) assert.equal(isProfileId(text), false, text)
+})

@@ -41,9 +41,14 @@ test('only the right token in the header passes', async (t) => {
     `Bearer ${TOKEN.slice(0, -1)}`,
     `Bearer ${TOKEN.toUpperCase()}`,
     `Basic ${TOKEN}`,
+    `Basic Bearer ${TOKEN}`,
     TOKEN,
   ]) {
     await agent.fails(401, 'unauthorized', 'GET', '/status', { token: '', headers: { authorization } })
+  }
+  // The word in front of the token can have any case.
+  for (const word of ['bearer', 'BEARER']) {
+    assert.equal((await agent.call('GET', '/status', { token: '', headers: { authorization: `${word} ${TOKEN}` } })).status, 200)
   }
   for (const query of [`?token=${TOKEN}`, `?access_token=${TOKEN}`, `?authorization=Bearer%20${TOKEN}`]) {
     await agent.fails(401, 'unauthorized', 'GET', `/status${query}`, { token: '' })
@@ -89,7 +94,13 @@ test('a request for another host is refused, also with the token', async (t) => 
 
 test('a full address as the target counts as the host', async (t) => {
   const { agent, host } = await start(t)
-  for (const target of [`http://example.com:${agent.port}/v1/status`, `http://localhost:${agent.port}/v1/status`]) {
+  for (const target of [
+    `http://example.com:${agent.port}/v1/status`,
+    `http://localhost:${agent.port}/v1/status`,
+    // Only the start is the address of the API.
+    `http://127.0.0.1:${agent.port}.example.com/v1/status`,
+    `http://127.0.0.1:${agent.port}@example.com/v1/status`,
+  ]) {
     const answer = await sendRaw(agent.port, rawRequest(`GET ${target} HTTP/1.1`, [host, AUTHORIZATION]))
     assertError(answer, 403, 'forbidden')
   }

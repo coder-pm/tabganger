@@ -6,7 +6,11 @@ import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { ApiError, EndedError } from '../../src/api/errors.ts'
+import type { ApiHost } from '../../src/api/routes.ts'
+import { ApiServer } from '../../src/api/server.ts'
 import type { EngineConfig } from '../../src/engine.ts'
+import { EngineError } from '../../src/errors.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
 import { Agent, rawRequest, sendRaw } from '../helpers/api.ts'
@@ -31,6 +35,24 @@ async function setup(t: TestContext, config: Partial<EngineConfig> = {}): Promis
   const engine = await new TestEngine(t, driver, tempDir(t), config).start()
   return { engine, driver, agent: new Agent(engine.state.api.port) }
 }
+
+/** The API alone. Every call of a tab or a capture goes to `work` with its name and what it was handed. */
+async function serve(t: TestContext, work: (name: string, args: unknown[]) => Promise<unknown> = () => Promise.resolve(), limits = DEFAULT_LIMITS): Promise<{ api: ApiServer; agent: Agent }> {
+  const names = ['open', 'navigate', 'content', 'act', 'form', 'list', 'captureTab', 'captureUrl']
+  const tabs = Object.fromEntries(names.map((name) => [name, (...args: unknown[]) => work(name, args)]))
+  const host = { ...tabs, tabs, limits, status: () => ({}), findProfile: (name: string) => name, defaultProfile: () => 'default' }
+  const api = new ApiServer({ host: host as unknown as ApiHost, token: () => TOKEN, port: 0, limits })
+  await api.listen(0)
+  onCleanup(t, () => api.close())
+  return { api, agent: new Agent(api.view.port) }
+}
+
+const answers = (port: number): Promise<boolean> => new Agent(port).call('GET', '/status').then(() => true, () => false)
+const never = (): Promise<never> => new Promise(() => {})
+const WAIT = { actions: [{ type: 'wait', ms: 1 }] }
+
+const tokenChanged = (): EndedError => new EndedError('token_changed', 'unauthorized', 'The token for 127.0.0.1 was changed after 1.5 seconds. Nothing was sent. Try again.')
+const engineStops = (): EndedError => new EndedError('shutdown', 'shutting_down', 'The engine stops. Start it again.')
 
 type Closed = Extract<EngineMessage, { type: 'approval.closed' }>
 
@@ -189,6 +211,33 @@ test('the limits are the ones in the documentation', () => {
   )
 })
 
+test('optional fields that are left out have the values in the documentation', async (t) => {
+  let called: unknown[] = []
+  const { agent } = await serve(t, (name, args) => {
+    called = [name, ...args]
+    return Promise.reject(new ApiError('tab_not_found', 'No tab.'))
+  })
+  const url = 'http://127.0.0.1/'
+  const visit = { url, allowLogin: false, timeoutMs: 30_000, challengeMs: 120_000 }
+  const work = { timeoutMs: 60_000, challengeMs: 120_000, approvalMs: undefined }
+  const fields = [{ ref: 'e1', value: 'x' }]
+  const cases: Array<[string, string, object | undefined, unknown[]]> = [
+    ['POST', '/profiles/p/tabs', { url }, ['open', 'p', visit]],
+    ['POST', '/tabs/t/navigate', { url }, ['navigate', 't', visit]],
+    ['GET', '/tabs/t/content', undefined, ['content', 't', 120_000, 'relative']],
+    ['POST', '/tabs/t/actions', WAIT, ['act', 't', WAIT.actions, work]],
+    ['POST', '/tabs/t/form', { fields }, ['form', 't', { fields, submit: false }, work]],
+    ['POST', '/tabs/t/form', { fields, approvalTimeoutMs: 5_000 }, ['form', 't', { fields, submit: false }, { ...work, approvalMs: 5_000 }]],
+    ['POST', '/tabs/t/capture', { format: 'png' }, ['captureTab', 't', { format: 'png', fullPage: true }, false, { timeoutMs: 60_000, challengeMs: 120_000 }]],
+    ['POST', '/capture', { url, format: 'pdf' }, ['captureUrl', 'default', { ...visit, timeoutMs: 60_000 }, { format: 'pdf', paper: 'a4', media: 'screen' }, false]],
+  ]
+  for (const [method, path, body, expected] of cases) {
+    await agent.fails(404, 'tab_not_found', method, path, { body })
+    // Behind these come the signal of the client and what the call notes.
+    assert.deepEqual(called.slice(0, expected.length), expected)
+  }
+})
+
 test('a body with a wrong or an unknown field is refused and changes nothing', async (t) => {
   const { engine, agent, driver } = await setup(t, { approve: 'allow' })
   const id = await engine.create('work')
@@ -215,8 +264,10 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
     ['POST', `/profiles/${id}/tabs`, { url, timeoutMs: 300_001 }],
     ['POST', `/profiles/${id}/tabs`, { url, allowLogin: 'true' }],
     ['POST', `/profiles/${id}/tabs`, { url, challengeTimeoutMs: 600_001 }],
+    ['POST', `/profiles/${id}/tabs`, { url, challengeTimeoutMs: -1 }],
     ['POST', `/profiles/${id}/tabs`, { url, 'secret-marker': 1 }],
     ['POST', '/tabs/t_example/navigate', { url, wait: true }],
+    ['POST', '/tabs/t_example/actions', { actions: [{ type: 'upload', ref: 'e1', path: 7 }] }],
     ['POST', '/tabs/t_example/capture', {}],
     ['POST', '/tabs/t_example/capture', { format: 'jpeg' }],
     ['POST', '/tabs/t_example/capture', { format: 'PNG' }],
@@ -257,7 +308,33 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
   }
 })
 
-test('the time for questions and the form of the links are checked', async (t) => {
+test('a wrong form is refused with the position of its field', async (t) => {
+  const { agent } = await setup(t)
+  const good = { ref: 'e1', value: 'x' }
+  const cases: Array<[object, RegExp, number?]> = [
+    [{}, /"fields" is missing/],
+    [{ fields: [] }, /fewer than 1/],
+    [{ fields: Array(101).fill(good) }, /more than 100/],
+    [{ fields: [good, 'secret-marker'] }, /must be a JSON object/, 1],
+    [{ fields: [good, { ref: 'e1' }] }, /"value" is missing/, 1],
+    [{ fields: [good, { ref: 'e1', value: 7 }] }, /"value" must be string,boolean/, 1],
+    [{ fields: [good, { ...good, 'secret-marker': 1 }] }, /a field this call does not take/, 1],
+    [{ fields: [good, { value: 'x' }] }, /either "ref" or "selector"/, 1],
+    [{ fields: [good], submit: 'yes' }, /"submit" must be boolean,object/],
+    [{ fields: [good], submit: {} }, /button in "submit"/],
+    [{ fields: [good], submit: { ref: 'e1', 'secret-marker': 1 } }, /a field this call does not take/],
+  ]
+  for (const [body, reason, position] of cases) {
+    const { message, index } = await agent.fails(400, 'bad_request', 'POST', '/tabs/t_example/form', { body })
+    const what = JSON.stringify(body).slice(0, 200)
+    assert.match(message, reason, what)
+    assert.equal(index, position, what)
+    assert.ok(!message.includes('secret-marker'))
+  }
+  await agent.fails(404, 'tab_not_found', 'POST', '/tabs/t_example/form', { body: { fields: Array(100).fill(good), submit: { ref: 'e1' } } })
+})
+
+test('the time for questions and the values of a query are checked', async (t) => {
   const { agent } = await setup(t)
   const calls: Array<[string, object]> = [
     ['/tabs/t_example/actions', { actions: [{ type: 'wait', ms: 1 }] }],
@@ -270,10 +347,17 @@ test('the time for questions and the form of the links are checked', async (t) =
     }
     for (const approvalTimeoutMs of [1_000, 1_500_000]) await agent.fails(404, 'tab_not_found', 'POST', path, { body: { ...body, approvalTimeoutMs } })
   }
-  for (const query of ['links=other', 'links=', 'links=FULL', 'links=full&links=full']) {
-    await agent.fails(400, 'bad_request', 'GET', `/tabs/t_example/content?${query}`)
+  for (const query of ['links=other', 'links=', 'links=FULL', 'links=full&links=full', 'secret-marker=1']) {
+    const { message } = await agent.fails(400, 'bad_request', 'GET', `/tabs/t_example/content?${query}`)
+    assert.match(message, /^The query has a value/, query)
   }
-  for (const links of ['full', 'relative']) await agent.fails(404, 'tab_not_found', 'GET', `/tabs/t_example/content?links=${links}`)
+  for (const time of ['600001', '-1', '1.5', '']) {
+    const { message } = await agent.fails(400, 'bad_request', 'GET', `/tabs/t_example/content?challengeTimeoutMs=${time}`)
+    assert.match(message, /"challengeTimeoutMs" must be a whole number from 0 to 600000/, time)
+  }
+  for (const query of ['links=full', 'links=relative', 'challengeTimeoutMs=0', 'challengeTimeoutMs=600000']) {
+    await agent.fails(404, 'tab_not_found', 'GET', `/tabs/t_example/content?${query}`)
+  }
 })
 
 test('a capture that names no profile needs a default one', async (t) => {
@@ -432,6 +516,13 @@ test('the text of an unknown error reaches neither the agent nor the log', async
   for (const { message } of [opened, moved]) assert.match(message, /went wrong in the engine/)
   assert.match(log(), /an API call failed/)
   assert.ok(!log().includes('secret-marker'), log())
+})
+
+test('an error whose code the API does not have is internal', async (t) => {
+  captureLog(t)
+  const { agent } = await serve(t, () => Promise.reject(new EngineError('approval_not_found', 'secret-marker')))
+  const { message } = await agent.fails(500, 'internal', 'GET', '/profiles/p/tabs')
+  assert.match(message, /went wrong in the engine/)
 })
 
 test('a page that never holds still is answered with its last known title and status', async (t) => {
@@ -649,6 +740,87 @@ for (const approve of ['allow', 'deny'] as const) {
   })
 }
 
+// Calls that end early
+
+test('a client that goes away ends the work of each call', async (t) => {
+  const callers: AbortSignal[] = []
+  const { agent } = await serve(t, (_name, args) => {
+    callers.push(args.find((value) => value instanceof AbortSignal) as AbortSignal)
+    return never()
+  })
+  const url = 'http://127.0.0.1/'
+  for (const [method, path, body] of [
+    ['POST', '/profiles/p/tabs', { url }],
+    ['POST', '/tabs/t/navigate', { url }],
+    ['GET', '/tabs/t/content', undefined],
+    ['POST', '/tabs/t/actions', WAIT],
+    ['POST', '/tabs/t/form', { fields: [{ ref: 'e1', value: 'x' }] }],
+    ['POST', '/tabs/t/capture', { format: 'png' }],
+    ['POST', '/capture', { url, format: 'png' }],
+  ] as const) {
+    const count = callers.length
+    const client = new AbortController()
+    const calling = agent.call(method, path, { body, signal: client.signal })
+    await waitFor(`the call of ${path}`, () => callers.length > count)
+    client.abort()
+    await assert.rejects(calling, { name: 'AbortError' })
+    await waitFor(`the end of ${path}`, () => callers.at(-1)?.aborted, 5_000)
+  }
+})
+
+test('a file that comes after its client has left is closed', async (t) => {
+  const arrival = Promise.withResolvers<unknown>()
+  let caller: AbortSignal | undefined
+  const { agent } = await serve(t, (_name, args) => {
+    caller = args.at(-1) as AbortSignal
+    return arrival.promise
+  })
+  const client = new AbortController()
+  const calling = agent.call('POST', '/tabs/t/capture', { body: { format: 'png' }, signal: client.signal })
+  await waitFor('the call', () => caller)
+  client.abort()
+  await assert.rejects(calling, { name: 'AbortError' })
+  await waitFor('the end of the call', () => caller?.aborted)
+  let closes = 0
+  arrival.resolve({ file: { close: () => Promise.resolve(closes++) } })
+  await waitFor('the close', () => closes === 1, 5_000)
+})
+
+test('a call that is ended says whether it had sent a form and what the page did', async (t) => {
+  const happened = { dialogs: [{ type: 'alert', message: 'Careful' }] }
+  let isRunning = false
+  const { api, agent } = await serve(t, (_name, args) => {
+    Object.assign(args.at(-1) as object, { mayHaveSent: () => true, happened: () => happened })
+    isRunning = true
+    return never()
+  })
+  const calling = agent.fails(401, 'unauthorized', 'POST', '/tabs/t/actions', { body: WAIT })
+  await waitFor('the call', () => isRunning)
+  api.endCalls(tokenChanged())
+  const failure = await calling
+  assert.deepEqual([failure.submitted, failure.happened], [true, happened])
+  // A full stop in an address or a number ends no sentence. What comes after the first one could make an agent send the form again.
+  assert.equal(
+    failure.message,
+    'The token for 127.0.0.1 was changed after 1.5 seconds. This call had sent a form before that. Read the content of the page before you do anything else.',
+  )
+})
+
+test('a call that is ended has a moment for its own error', async (t) => {
+  const work = Promise.withResolvers<never>()
+  let isRunning = false
+  const { api, agent } = await serve(t, () => {
+    isRunning = true
+    return work.promise
+  })
+  const calling = agent.fails(404, 'tab_not_found', 'POST', '/tabs/t/actions', { body: WAIT })
+  await waitFor('the call', () => isRunning)
+  api.endCalls(tokenChanged())
+  await sleep(100)
+  work.reject(new ApiError('tab_not_found', 'No tab.', { index: 0, results: [] }))
+  assert.equal((await calling).index, 0)
+})
+
 // Token, port and settings
 
 test('a changed token locks the old one out and ends what was asked with it', async (t) => {
@@ -732,6 +904,50 @@ test('a port that is taken leaves the engine running and can be changed or tried
   assert.equal((await new Agent(port).call('GET', '/status')).status, 200)
 })
 
+test('moves to other ports run one after another and none runs after the stop', async (t) => {
+  const { api } = await serve(t)
+  const ports = [pickPort(), pickPort(), pickPort()] as const
+  await Promise.all(ports.map((port) => api.listen(port)))
+  assert.deepEqual(api.view, { listening: true, port: ports[2], error: null })
+  assert.deepEqual([await answers(ports[0]), await answers(ports[1]), await answers(ports[2])], [false, false, true])
+
+  // The engine stops while a move is under way.
+  const late = pickPort()
+  const moving = api.listen(late)
+  await api.close()
+  await moving
+  assert.equal(api.view.listening, false)
+  assert.equal(await answers(late), false)
+  api.refuseAll(engineStops())
+  await api.listen(late)
+  assert.equal(api.view.listening, false)
+  assert.equal(await answers(late), false)
+})
+
+test('the same port again is no move and closes no connection', async (t) => {
+  const list = Promise.withResolvers<unknown[]>()
+  let isRunning = false
+  const { api, agent } = await serve(t, () => {
+    isRunning = true
+    return list.promise
+  })
+  const calling = agent.call('GET', '/profiles/p/tabs')
+  await waitFor('the call', () => isRunning)
+  await api.listen(agent.port)
+  list.resolve([])
+  const { status, headers } = await calling
+  assert.deepEqual([status, headers.get('connection')], [200, 'keep-alive'])
+})
+
+test('the code of the system for a port that is taken is kept', async (t) => {
+  captureLog(t)
+  const { api } = await serve(t)
+  const other = (await serve(t)).api
+  assert.equal(other.listenError, null)
+  await other.listen(api.view.port)
+  assert.equal(other.listenError, 'EADDRINUSE')
+})
+
 test('a default profile has to exist and a refused update changes nothing', async (t) => {
   const { engine, agent } = await setup(t)
   const update = { type: 'settings.update', token: NEW_TOKEN, defaultProfile: 'p_aaaaaaaaaaaa' } as const
@@ -782,6 +998,36 @@ test('a call that arrives while the engine stops is refused', async (t) => {
   assert.match(text, /^HTTP\/1\.1 503 [^]*"shutting_down"/)
   assert.equal(await stopping, true)
   assert.deepEqual(engine.state.profiles, [])
+})
+
+test('a list of tabs gets its answer when the engine stops', async (t) => {
+  let isRunning = false
+  const { api, agent } = await serve(t, () => {
+    isRunning = true
+    return never()
+  })
+  const calling = agent.call('GET', '/profiles/p/tabs', { signal: AbortSignal.timeout(5_000) })
+  await waitFor('the call', () => isRunning)
+  api.refuseAll(engineStops())
+  assert.equal((await calling).status, 503)
+})
+
+test('a caller without the token is not told that the engine stops', async (t) => {
+  const { api, agent } = await serve(t)
+  api.refuseAll(engineStops())
+  await agent.fails(401, 'unauthorized', 'GET', '/status', { token: '' })
+  await agent.fails(503, 'shutting_down', 'GET', '/status')
+})
+
+test('a refused body is not waited for once the engine stops', async (t) => {
+  // A long wait for the body, so that a slow machine is not taken for one.
+  const { api, agent } = await serve(t, undefined, { ...DEFAULT_LIMITS, refusedBodyMs: 30_000 })
+  api.refuseAll(engineStops())
+  const started = performance.now()
+  // The rest of the body never comes.
+  const head = `POST /v1/profiles HTTP/1.1\r\nHost: 127.0.0.1:${agent.port}\r\nContent-Type: application/json\r\nContent-Length: 5\r\n\r\n`
+  assert.equal((await sendRaw(agent.port, `${head}{`)).status, 401)
+  assert.ok(performance.now() - started < 10_000)
 })
 
 test('the log has method, route, status and time of a call and nothing it carried', async (t) => {
