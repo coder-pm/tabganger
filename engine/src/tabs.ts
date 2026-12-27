@@ -783,7 +783,7 @@ export class Tabs {
 
   /**
    * Takes the guard of an earlier call out of a page that comes back. The browser keeps pages for the way
-   * back as they were and a page can hide from the guard that it leaves.
+   * back as they were, and the guard does not go out by itself when its page is hidden.
    */
   #freePage({ page, submits, wasGuarded }: Tab, frame: Frame): void {
     if (wasGuarded && !submits?.guards(page, frame === page.mainFrame())) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])

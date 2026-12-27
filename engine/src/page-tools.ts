@@ -713,9 +713,18 @@ export const PAGE_TOOLS = String.raw`(() => {
   const targetOf = (form, button) => (sets(button, 'formaction') ? button.formAction : actionOf(form))
   const methodOf = (form, button) => (sets(button, 'formmethod') ? button.formMethod : formMethodOf(form)).toUpperCase()
 
+  /** The default of the page for forms without a target. The browser takes only its own element, also when the page has one of the same name in an image. */
+  const baseTarget = () => {
+    const base = [...all(document, 'base[target]')].find((node) => isA(node, 'base'))
+    return base ? attribute(base, 'target') : ''
+  }
+  /** The window that the form goes to. For the browser an empty target of the form or of the button is none. */
+  const windowOf = (form, button) => {
+    const target = (sets(button, 'formtarget') ? button.formTarget : formTargetOf(form)) || baseTarget() || '_self'
+    return /^_(self|blank|parent|top)$/i.test(target) ? target.toLowerCase() : target
+  }
   /** Also a part of what is sent, but not of the question. */
-  const wayOf = (form, button) =>
-    form && [sets(button, 'formenctype') ? button.formEnctype : formEnctypeOf(form), sets(button, 'formtarget') ? button.formTarget : formTargetOf(form)]
+  const wayOf = (form, button) => form && [sets(button, 'formenctype') ? button.formEnctype : formEnctypeOf(form), windowOf(form, button)]
 
   const oneLine = (text) => text.replace(/\s+/g, ' ').trim()
   const attribute = (node, name) => attributeOf(node, name) ?? ''
@@ -846,8 +855,13 @@ ${PAGE_PRESSES}
   let parked = null
   const roots = new Set()
   const seen = new WeakSet()
-  /** Takes the listeners on the way of the last submit away. */
-  let clearWay = () => {}
+  /** The submit events that are on their way, each with what takes its listeners off. A handler of one form can send another one. */
+  const ways = new Map()
+  /** Takes the listeners of all of them off. */
+  const clearWay = () => {
+    for (const clear of ways.values()) clear()
+    ways.clear()
+  }
 
   const stop = (event) => {
     event.preventDefault()
@@ -919,27 +933,33 @@ ${PAGE_PRESSES}
       const isEnd = event.cancelBubble || (event.currentTarget === way.at(-1) && event.eventPhase !== Event.CAPTURING_PHASE)
       if (!isEnd) {
         // To stay behind a handler that the page has just added.
-        clearWay()
+        each(ignore)
         each(listen)
         return
       }
+      // A page can send the same event once more, which says nothing about the form that went.
+      each(ignore)
+      ways.delete(event)
       if (isDialog ? closes() : isAsAllowed()) return
       stop(event)
       if (isDialog) hold(form, submitter)
       else question.changed = true
     }
     const each = (work) => way.forEach((node) => [true, false].forEach((capture) => work(node, 'submit', after, capture)))
-    clearWay()
+    // What is left of an event whose way is over.
+    for (const [past, clear] of ways) {
+      if (past.eventPhase !== Event.NONE) continue
+      clear()
+      ways.delete(past)
+    }
     each(listen)
-    clearWay = () => each(ignore)
+    ways.set(event, () => each(ignore))
   }
   /** For a call that asks nobody. */
   const onSeen = (event) => reached(event.composedPath()[0])
   /** Repeated all the time, because frames are written anew and shadow roots come and go. */
   const arm = (forms) => {
     listen(window, 'submit', onSubmit)
-    // A page that the browser keeps for the way back would come back with the guard in it.
-    listen(window, 'pagehide', takeOut)
     // The event of a form in a shadow root does not come out of it.
     const trees = new Set([document, ...roots, ...forms.map(rootOf).filter(hostOf)])
     let known = 0
@@ -982,10 +1002,14 @@ ${PAGE_PRESSES}
     parked.resolve(false)
     parked = null
   }
-  /** The watch over the form of a call stays when the guard comes back later. */
+  /**
+   * Not at the event pagehide: a page that goes can still send a form after it, into another frame or window, and one that
+   * the browser keeps can send when it comes back. The engine takes the guard out of a page that comes back later.
+   *
+   * The watch over the form of a call stays when the guard comes back later.
+   */
   const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
-    ignore(window, 'pagehide', takeOut)
     for (const root of roots) ignore(root, 'submit', onSubmit)
     roots.clear()
     held = []

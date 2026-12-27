@@ -7,6 +7,7 @@ import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { SummaryField } from '../../src/submit-summary.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
@@ -33,6 +34,31 @@ async function asksFirst(acting: Acting, actions: object[]): Promise<ApprovalReq
   assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 1, posts])
   return question
 }
+
+/** Clicks Save, makes the change while the user is asked and allows the form. */
+async function allowed(acting: Acting, change = ''): Promise<{ status: number; code: string | undefined; submitted: boolean | undefined; asked: number; posts: string[]; newPages: number }> {
+  const { page } = acting
+  const [asked, posts, pages] = [acting.questions.length, acting.site.posts.length, page.context().pages().length]
+  const save = { type: 'click', ref: await acting.ref('button', 'Save') }
+  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [save] } })
+  const question = await acting.question(asked)
+  if (change !== '') await page.evaluate(change)
+  await acting.answer(question, true)
+  const { status, body } = await call
+  if (status === 200) await waitFor('the post', () => acting.site.posts.length > posts)
+  await sleep(300)
+  const { error, results } = body as { error?: { code: string }; results?: Array<{ submitted?: boolean }> }
+  return {
+    status,
+    code: error?.code,
+    submitted: results?.[0]?.submitted,
+    asked: acting.questions.length - asked,
+    posts: acting.site.posts.slice(posts).map((post) => post.body),
+    newPages: page.context().pages().length - pages,
+  }
+}
+const STALE = { status: 409, code: 'approval_stale', submitted: undefined, asked: 1, posts: [], newPages: 0 }
+const SENT = { status: 200, code: undefined, submitted: true, asked: 1, posts: ['t=1&act=save'], newPages: 0 }
 
 test('a call that ends early still stops what the page sends a moment later', async (t) => {
   const acting = await start(t)
@@ -164,6 +190,94 @@ test('a page can not change a form after the user allowed it', async (t) => {
   assert.deepEqual([acting.site.posts, acting.site.asked.filter((path) => path.startsWith('/posted'))], [[], []])
 })
 
+test('a form is checked after its handlers also when one of them sends a dialog form', async (t) => {
+  const acting = await start(t)
+  const html = `${FORM}<form id="c" method="dialog"></form><form id="d" method="dialog"></form>`
+  const send = `by('c').requestSubmit()`
+  const change = `by('t').value = 'mallory'`
+  const handler = (script: string): string => `by('f').addEventListener('submit', () => { ${script} });`
+  for (const [what, script, expected] of [
+    ['before the change', handler(`${send}; ${change}`), STALE],
+    ['after the change', handler(`${change}; ${send}`), STALE],
+    ['and the change comes in the last handler', `${handler(send)} addEventListener('submit', (event) => { if (event.target === by('f')) ${change} })`, STALE],
+    ['whose handler sends one more', `by('c').addEventListener('submit', () => by('d').requestSubmit()); ${handler(`${send}; ${change}`)}`, STALE],
+    ['whose event is stopped at once', `by('c').addEventListener('submit', (event) => event.stopImmediatePropagation()); ${handler(`${send}; ${change}`)}`, STALE],
+    ['and nothing changes', handler(send), SENT],
+    ['twice and nothing changes', handler(`${send}; ${send}`), SENT],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(scripted(html, script))
+      assert.deepEqual(await allowed(acting), expected)
+    })
+  }
+})
+
+test('a submit event that the page fires once more does not change the answer about its form', async (t) => {
+  const acting = await start(t)
+  // The message of the click handler arrives after the form went and before the engine hears of it.
+  await acting.open(
+    scripted(
+      FORM,
+      `let sent; by('f').addEventListener('submit', (event) => { sent ??= event }); const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { by('t').value = 'mallory'; by('f').dispatchEvent(sent) }; by('s').onclick = () => port2.postMessage(null)`,
+    ),
+  )
+  assert.deepEqual(await allowed(acting), SENT)
+})
+
+/** A script that adds this to the page. */
+const adds = (html: string, to = 'document.head'): string => `${to}.insertAdjacentHTML('beforeend', ${JSON.stringify(html)})`
+const NEW_TAB = '<base target="_blank">'
+const FRAMED = `<iframe id="i" srcdoc="${FORM.replaceAll('"', '&quot;')}"></iframe>`
+
+test('a form that would go to another window than before the question is not sent', async (t) => {
+  const acting = await start(t)
+  for (const [what, html, change] of [
+    ['a new default target', FORM, adds(NEW_TAB)],
+    ['a default target that is taken away', NEW_TAB + FORM, `document.querySelector('base').remove()`],
+    ['a new default target and a button with an empty one', FORM.replace('id="s"', 'id="s" formtarget=""'), adds(NEW_TAB)],
+    ['a new default target and a form with an empty one', FORM.replace('id="f"', 'id="f" target=""'), adds(NEW_TAB)],
+    ['a new default target behind an element of that name in an image', `<svg><base target="_self"></base></svg>${FORM}`, adds(NEW_TAB, 'document.body')],
+    ['a new default target in the frame of the form', FRAMED, adds('<base target="_top">', `document.getElementById('i').contentDocument.head`)],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(given(html))
+      assert.deepEqual(await allowed(acting, change), STALE)
+    })
+  }
+  await t.test('a new default target from the submit handler', async () => {
+    await acting.openNext(scripted(FORM, `by('f').addEventListener('submit', () => { ${adds(NEW_TAB)} })`))
+    assert.deepEqual(await allowed(acting), STALE)
+  })
+})
+
+test('a form that goes to the same window as before the question is sent', async (t) => {
+  const acting = await start(t)
+  const inPage = (page: Page): string => page.url()
+  const inFrame = (page: Page): string | undefined => page.frames()[1]?.url()
+  for (const [what, html, change, where] of [
+    ['a default target that says what counts without one', FORM, adds('<base target="_self">'), inPage],
+    ['a new default target and a form with its own', `${FORM.replace('id="f"', 'id="f" target="x"')}<iframe name="x"></iframe>`, adds(NEW_TAB), inFrame],
+    ['a base without a target', FORM, adds('<base href="/">'), inPage],
+    ['a base in a shadow root', `${FORM}<div id="h"></div>`, `document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '${NEW_TAB}'`, inPage],
+    ['a new default target in the page around the frame of the form', FRAMED, adds(NEW_TAB), inFrame],
+  ] as const) {
+    await t.test(what, async () => {
+      const page = await acting.openNext(given(html))
+      assert.deepEqual(await allowed(acting, change), SENT)
+      await waitFor('the answer in the right window', () => where(page)?.endsWith('/posted'))
+    })
+  }
+  await t.test('a default target that was there from the start', async () => {
+    await acting.openNext(given(NEW_TAB + FORM))
+    assert.deepEqual(await allowed(acting), { ...SENT, newPages: 1 })
+    await waitFor('the answer in the new tab', () => acting.page.url().endsWith('/posted'))
+  })
+  await t.test('a default target that is written in other letters', async () => {
+    await acting.openNext(given(NEW_TAB + FORM))
+    assert.deepEqual(await allowed(acting, `document.querySelector('base').target = '_BLANK'`), { ...SENT, newPages: 1 })
+  })
+})
+
 test('a form that the page sends again a moment after Allow is a new question', async (t) => {
   const acting = await start(t)
   await acting.open(scripted(`${FORM.replace('<form', '<form target="x"')}<iframe name="x"></iframe>${GO}`, `${onGo(`by('f').requestSubmit()`)} by('f').onsubmit = () => { setTimeout(() => by('f').requestSubmit(by('s')), 300) }`))
@@ -223,6 +337,50 @@ test('the guard comes back when a page loses it in the middle of an action', asy
     await denied
     assert.equal(acting.site.posts.length, posts)
   })
+})
+
+test('a page or a frame that goes for good can not send a form on its way out', async (t) => {
+  const acting = await start(t)
+  // The browser fires visibilitychange after pagehide.
+  const leaving = (target: string): string =>
+    `<iframe id="i" srcdoc="<form method=post action=/posted target=${target}><input name=x value=1></form><script>addEventListener('visibilitychange', () => { parent.document.title = 'left'; document.forms[0].requestSubmit() })</script>"></iframe><iframe name="other"></iframe>${GO}`
+  for (const [what, target, script] of [
+    ['a frame that is taken out and sends into another frame', 'other', `by('i').remove()`],
+    ['a frame that is taken out and sends into the page', '_top', `by('i').remove()`],
+    ['a frame that gets another page', 'other', `by('i').removeAttribute('srcdoc'); by('i').src = '/text?n=1'`],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      const page = await acting.openNext(scripted(leaving(target), onGo(script)))
+      await acting.act([click('#go'), wait(800)])
+      assert.deepEqual([await page.title(), acting.site.posts.slice(posts), acting.questions], ['left', [], []])
+    })
+  }
+  await t.test('a page that sends into a tab that it opened', async () => {
+    const posts = acting.site.posts.length
+    const page = await acting.openNext(
+      scripted(
+        `${FORM.replace('id="f"', 'id="f" target="w"')}${GO}<a id="link" href="/text?n=2">Leave</a>`,
+        `${onGo(`open('/text?n=1', 'w')`)} let isLeaving = false; addEventListener('pagehide', () => { isLeaving = true }); addEventListener('visibilitychange', () => { if (!isLeaving) return; localStorage.left = 'yes'; by('f').requestSubmit(by('s')) })`,
+      ),
+    )
+    const { url } = await acting.act([click('#go'), click('#link'), wait(800)])
+    assert.match(url, /n=2$/)
+    assert.deepEqual([await page.evaluate('localStorage.left'), acting.site.posts.slice(posts), acting.questions], ['yes', [], []])
+  })
+})
+
+test('a form is held in a page that leaves and comes back in one call', async (t) => {
+  const acting = await start(t)
+  const next = scripted(GO, onGo('history.back()'))
+  await acting.open(scripted(`${FORM}<a id="link" href="${next.replaceAll('"', '&quot;')}">Next</a>`, `addEventListener('pageshow', (event) => { if (event.persisted) by('f').requestSubmit(by('s')) })`))
+  await asksFirst(acting, [click('#link'), click('#go'), wait(1_000)])
+})
+
+test('a form is held after a script says that the page goes', async (t) => {
+  const acting = await start(t)
+  await acting.open(scripted(FORM + GO, onGo(`dispatchEvent(new Event('pagehide')); by('f').requestSubmit(by('s'))`)))
+  await asksFirst(acting, [click('#go')])
 })
 
 test('a page that said it would leave and stayed is still guarded later in the call', async (t) => {
