@@ -40,6 +40,7 @@ export class Happenings<T> {
   #next: Request | null = null
   #arrived = false
   #cameAt = -Infinity
+  #stoppedAt = -Infinity
   /** How many pages have come. */
   #pages = 0
   #navigations = 0
@@ -77,6 +78,11 @@ export class Happenings<T> {
   /** When a page has come last, on the clock of `performance.now()`. */
   get cameAt(): number {
     return this.#cameAt
+  }
+
+  /** When the way to another page has ended last without a page, on the same clock. */
+  get stoppedAt(): number {
+    return this.#stoppedAt
   }
 
   /** How often a frame has gone to another page or another place of its page. */
@@ -146,7 +152,9 @@ export class Happenings<T> {
   }
 
   readonly #failed = (request: Request): void => {
-    if (request === this.#next) this.#next = null
+    if (request !== this.#next) return
+    this.#next = null
+    this.#stoppedAt = performance.now()
   }
 
   readonly #navigated = (frame: Frame): void => {

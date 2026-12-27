@@ -445,6 +445,7 @@ export class Tabs {
             waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
             cameAt: () => happenings.cameAt,
+            stoppedAt: () => happenings.stoppedAt,
             passChallenge: (about) => this.#passIn(about, tab, visitor),
           })
           const visitor: Visitor = {

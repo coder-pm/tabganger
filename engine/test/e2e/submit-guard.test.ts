@@ -235,6 +235,8 @@ test('the guard is gone after every end of a call', async (t) => {
     await acting.act([click('#link')])
     const protocol = await page.context().newCDPSession(page)
     await protocol.send('Page.stopLoading')
+    // The guard stays for a moment after a way has ended without a page.
+    await sleep(500)
     await userSends(acting, page)
   })
   await t.test('a tab that was closed', async () => {

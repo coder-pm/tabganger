@@ -118,6 +118,8 @@ interface Options {
   isLeaving: () => boolean
   /** When the tab got its last new page, on the clock of `performance.now()`. Without it, that is never. */
   cameAt?: () => number
+  /** When the way of the tab to another page ended last without a page, on the same clock. Without it, that is never. */
+  stoppedAt?: () => number
   /** Hands this page to the user when it shows a challenge. Resolves to true when it had to wait for the end of it. */
   passChallenge: (page: Page) => Promise<boolean>
 }
@@ -143,6 +145,7 @@ export class Submits {
   readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
   readonly #cameAt: () => number
+  readonly #stoppedAt: () => number
   readonly #passChallenge: Options['passChallenge']
   /** For the tab of the call and the tabs that it has opened. */
   readonly #guards = new Map<Page, Guard>()
@@ -194,7 +197,7 @@ export class Submits {
   #hasWarned = false
   #over = false
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, cameAt = () => -Infinity, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, cameAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -210,6 +213,7 @@ export class Submits {
     this.#waitMs = waitMs
     this.#isLeaving = isLeaving
     this.#cameAt = cameAt
+    this.#stoppedAt = stoppedAt
     this.#passChallenge = passChallenge
     if (asks) this.#guard(page)
     // The call ends a moment after its signal. Nobody can be asked about a form of a page that comes in between.
@@ -803,9 +807,12 @@ export class Submits {
     return this.asks ? Math.max(0, this.#lastInput + this.#submitMs - performance.now()) : 0
   }
 
-  /** Whether the guard has to stay after the call, for a page that is on its way or that has only just come. */
+  /**
+   * Whether the guard has to stay after the call, for a page that is on its way, that has only just come or whose way
+   * has only just ended.
+   */
   get stays(): boolean {
-    return this.asks && !this.#over && this.#openPages().some((page) => this.#leaves(page) || this.#hasJustCome(page))
+    return this.asks && !this.#over && this.#openPages().some((page) => this.#leaves(page) || this.#hasJustCome(page) || this.#hasJustStopped(page))
   }
 
   #openPages(): Page[] {
@@ -815,6 +822,14 @@ export class Submits {
   /** What a page sends by itself often goes out a moment after it has come. */
   #hasJustCome(page: Page): boolean {
     return performance.now() - (this.#watched.get(page)?.cameAt ?? this.#cameAt()) < this.#submitMs
+  }
+
+  /**
+   * A page that changes its mind about where it goes ends one way and begins the next. The browser tells the end
+   * first, so a way that has only just ended can still have one behind it.
+   */
+  #hasJustStopped(page: Page): boolean {
+    return performance.now() - (this.#watched.get(page)?.stoppedAt ?? this.#stoppedAt()) < this.#submitMs
   }
 
   /**

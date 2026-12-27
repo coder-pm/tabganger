@@ -379,6 +379,38 @@ test('a page that comes shortly before the guard has to go gets its whole half s
   assert.deepEqual([acting.site.posts, acting.questions], [[], []])
 })
 
+test('the guard stays when a tab changes its way after the call', async (t) => {
+  const again = `location = '/last'`
+  // In the rows with a pause it is at least a second away from the time that the guard stays after the end of a way.
+  const rows: Array<[string, { script: string; submitMs?: number; isSent?: boolean }]> = [
+    ['it stops and goes on a moment later', { script: `stop(); setTimeout(() => { ${again} }, 1500)` }],
+    ['it goes to another page at once', { script: again }],
+    ['a script clicks a link', { script: `document.getElementById('link').click()` }],
+    ['it changes its way 20 times', { script: `let n = 0; const id = setInterval(() => { if (++n <= 20) location = '/silent?' + n; else { clearInterval(id); ${again} } }, 100)` }],
+    ['it stops and goes on when the guard is out', { script: `stop(); setTimeout(() => { ${again} }, 3000)`, submitMs: 1_000, isSent: true }],
+  ]
+  for (const [what, { script, submitMs = 3_000, isSent = false }] of rows) {
+    await t.test(what, async (t) => {
+      const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
+      // Nobody can run a script in a page that waits for the next one, so the page asks when to go on.
+      const page = await acting.open(scripted(`${GO}<a id="link" href="/last">Last</a>`, onGo(`location = '/silent'; fetch('/ended').then(() => { ${script} })`)))
+      const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+      await page.route('**/ended', async (route) => {
+        await ended
+        await route.fulfill({ body: '' })
+      })
+      await answersLate(page, '/last', 1_000, SENDS)
+      await endsOnTheWay(acting)
+      const answered = page.waitForResponse('**/last')
+      end()
+      await answered
+      // Longer than the guard stays, because a form that it has held must not go out after it either.
+      await sleep(submitMs + 1_500)
+      assert.deepEqual([acting.site.posts.length, acting.questions.length, new URL(page.url()).pathname], isSent ? [1, 0, '/posted'] : [0, 0, '/last'])
+    })
+  }
+})
+
 test('the next call waits for the guard of the one before and then asks about the form of the page', async (t) => {
   const acting = await start(t, SHORT)
   const page = await acting.open(leads('/late', 0))
@@ -453,6 +485,26 @@ test('a page to which another one comes while its content is waited for gets no 
   const took = performance.now() - began
   t.diagnostic(`${Math.round(took)} ms`)
   assert.ok(took < 6_000, `${took} ms`)
+})
+
+test('a restless tab is watched for a moment after its half second', async (t) => {
+  // The first page leaves a second after it counts as quiet and its content is still held up then. The second one
+  // leaves 1.5 s after its half second and 1.5 s before the watch is over.
+  const acting = await start(t, { reactMs: 3_000, arriveMs: 10_000 })
+  const page = await acting.open(leads('/first', 50))
+  await answersLate(page, '/first', 0, `<script>setTimeout(() => { location = '/second' }, 4000)</script><script src="/silent"></script>`)
+  await answersLate(page, '/second', 0, `<script>setTimeout(() => { location = '/third' }, 2000)</script>`)
+  await answersLate(page, '/third', 0, SENDS)
+  const answered = page.waitForResponse('**/third')
+  const calling = acting.act([click('#go')])
+  const question = await Promise.race([acting.question().catch(() => null), calling.then(() => null)])
+  if (question) await acting.answer(question, true)
+  const { results } = await calling
+  await answered
+  await sleep(1_500)
+  t.diagnostic(question ? 'asked' : 'not asked')
+  assert.equal(results[0]?.submitted, question ? true : undefined)
+  assert.deepEqual([acting.site.posts.length, acting.questions.length], question ? [1, 1] : [0, 0])
 })
 
 test('a page whose content comes right after the first wait and that then goes on to a page with a form gets a second wait', async (t) => {

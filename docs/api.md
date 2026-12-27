@@ -439,7 +439,7 @@ After an action the engine waits up to 5 seconds for a page or a tab that it ope
 
 The answer has `arriving: true` when the call ended while the tab was on its way to another page. `url` and `title` are then those of the page before. Otherwise `arriving` is not there. It speaks of a move that began in the same call. A later call on a tab that is still on its way gets the old address without it. An answer with an error has no `arriving`. A tab that the call opened and that is still on its way has no such sign either. Its entry in `openedTabs` has the address that it had at that moment.
 
-In a profile that asks before a form is sent, the engine keeps stopping forms in the tab until half a second after the page has come. That lasts 5.5 seconds at most or about 4 seconds longer when the page does not answer. A form that the page sends by itself in that time is not sent and nobody is asked. A press of the user in that tab is stopped in that time too. `about:blank` and a page that the browser has kept for the way back do not get the half second after they have come.
+In a profile that asks before a form is sent, the engine keeps stopping forms in the tab until half a second after the page has come. When the way to that page ends without a page, the engine keeps stopping them for half a second more, because a page that changes its mind begins its next way a moment later. That lasts 5.5 seconds at most or about 4 seconds longer when the page does not answer. A form that the page sends by itself in that time is not sent and nobody is asked. A press of the user in that tab is stopped in that time too. In the page before, while the next page has not come, the engine can't reach the page and a press can stay stopped for much longer, about 5 minutes at most with the default values. See [What is not caught](#what-is-not-caught). `about:blank` and a page that the browser has kept for the way back do not get the half second after they have come.
 
 The next call on the tab waits until the engine is done with that, so for up to 5.5 seconds or about 4 seconds longer when the page does not answer. The wait counts towards its `timeoutMs`. With less than 10 seconds the call can end in 504 `timeout`.
 
@@ -657,6 +657,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. The same goes for the first page of another site in a frame.
 - a call begins while the tab is on its way to another page and that page sends its form while it loads
 - a page that arrives more than 5 seconds after the call has ended sends its own form, or one that arrives earlier sends it more than half a second after it came
+- the tab leaves for another page only after the call has ended and that page sends its own form
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open

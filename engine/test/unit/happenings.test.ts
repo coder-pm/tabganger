@@ -35,6 +35,31 @@ test('a page that changes its own address is still on its way until the answer t
   assert.ok(happenings.cameAt >= before && happenings.cameAt <= performance.now())
 })
 
+test('the end of a way without a page is noted and no other end of a request is', () => {
+  const main = {}
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
+  const happenings = new Happenings(page as unknown as Page, () => false)
+  const way = { isNavigationRequest: () => true, frame: () => main, existingResponse: () => ({}) }
+  const image = { ...way, isNavigationRequest: () => false }
+  page.emit('request', way)
+  page.emit('request', image)
+  page.emit('requestfailed', image)
+  assert.deepEqual([happenings.leaving, happenings.stoppedAt], [true, -Infinity])
+  page.emit('framenavigated', main)
+  assert.deepEqual([happenings.leaving, happenings.stoppedAt], [false, -Infinity])
+  const next = { ...way }
+  page.emit('request', next)
+  const before = performance.now()
+  page.emit('requestfailed', next)
+  const { stoppedAt } = happenings
+  assert.equal(happenings.leaving, false)
+  assert.ok(stoppedAt >= before && stoppedAt <= performance.now())
+  page.emit('request', way)
+  page.emit('requestfailed', image)
+  page.emit('framenavigated', main)
+  assert.equal(happenings.stoppedAt, stoppedAt)
+})
+
 test('a wait says whether another page came while the content of the first one was waited for', async () => {
   const main = {}
   let response: object | null = {}
