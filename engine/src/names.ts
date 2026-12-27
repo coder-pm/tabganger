@@ -18,7 +18,8 @@ export function isProfileId(value: string): boolean {
 
 /** The form in which two names are compared. Used for uniqueness and for lookups by name. */
 export function nameKey(name: string): string {
-  return name.replace(UNSEEN, '').normalize('NFKC').toLowerCase()
+  // The small form of a letter with an accent can be two characters that make up one, so it is composed again.
+  return name.replace(UNSEEN, '').normalize('NFKC').toLowerCase().normalize('NFKC')
 }
 
 /** Returns the name as it is stored, or the reason it is refused. */

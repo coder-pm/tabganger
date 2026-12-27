@@ -49,6 +49,8 @@ export interface BrowserSession {
   onPopup(listener: (opener: Page | null, popup: Page) => void): void
   /** Whether this agent's tab has opened a tab that the listener has not heard of yet. */
   isOpening(page: Page): boolean
+  /** Whether `close` was called, by the engine or by the session itself. */
+  readonly isClosing: boolean
   /** Resolves when the browser process is gone. Safe to call more than once. */
   close(): Promise<void>
   /** Ends the browser at once with SIGKILL. Fresh cookies are lost, so this is the last resort. */

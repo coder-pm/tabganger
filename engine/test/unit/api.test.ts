@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { open, writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { basename, join } from 'node:path'
@@ -937,6 +938,52 @@ test('the same port again is no move and closes no connection', async (t) => {
   list.resolve([])
   const { status, headers } = await calling
   assert.deepEqual([status, headers.get('connection')], [200, 'keep-alive'])
+})
+
+test('bytes that are not HTTP do not get into a file that is being sent', async (t) => {
+  const log = captureLog(t)
+  const path = join(tempDir(t), 'capture')
+  // More than the buffers of a connection hold.
+  const content = Buffer.alloc(60_000_000, '0123456789')
+  await writeFile(path, content)
+  const { agent } = await serve(t, async () => ({ file: await open(path), format: 'png', size: content.length, truncated: false, savedAs: null }))
+  const body = '{"format":"png"}'
+  const socket = connect({ port: agent.port, host: '127.0.0.1' })
+  socket.on('error', () => {})
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  const head = ['POST /v1/tabs/t/capture HTTP/1.1', `Host: 127.0.0.1:${agent.port}`, `Authorization: Bearer ${TOKEN}`, 'Content-Type: application/json', `Content-Length: ${body.length}`]
+  socket.write([...head, '', body].join('\r\n'))
+  // The start of the file is there and nobody reads on.
+  await new Promise((resolve) => socket.once('readable', resolve))
+  socket.write('this is not HTTP\r\n\r\n')
+  await waitFor('the log', () => log().includes('not valid HTTP'))
+  const chunks: Buffer[] = []
+  socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+  await closed
+  const all = Buffer.concat(chunks)
+  const start = all.indexOf('\r\n\r\n') + 4
+  assert.match(all.subarray(0, start).toString(), /^HTTP\/1\.1 200 /)
+  const got = all.subarray(start)
+  assert.ok(got.length > 0 && got.length < content.length, String(got.length))
+  assert.ok(got.equals(content.subarray(0, got.length)), 'another text is in the file')
+})
+
+test('a call whose own body is not valid HTTP gets its answer', async (t) => {
+  const log = captureLog(t)
+  const { agent } = await serve(t)
+  const socket = connect({ port: agent.port, host: '127.0.0.1' })
+  socket.on('error', () => {})
+  let answer = ''
+  socket.setEncoding('utf8').on('data', (chunk: string) => (answer += chunk))
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  const head = ['POST /v1/profiles HTTP/1.1', `Host: 127.0.0.1:${agent.port}`, `Authorization: Bearer ${TOKEN}`, 'Content-Type: application/json', 'Transfer-Encoding: chunked']
+  socket.write([...head, '', ''].join('\r\n'))
+  // The call has passed the gate and waits for its body.
+  await sleep(100)
+  socket.write('no size\r\n')
+  await closed
+  assert.match(answer, /^HTTP\/1\.1 400 [^]*"bad_request"/)
+  assert.ok(log().includes('not valid HTTP'))
 })
 
 test('the code of the system for a port that is taken is kept', async (t) => {

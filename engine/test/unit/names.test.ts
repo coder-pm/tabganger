@@ -14,6 +14,28 @@ test('names that look the same have the same key', () => {
   assert.notEqual(nameKey('work'), nameKey('work 2'))
 })
 
+// The small form of these capitals is two characters that make up one.
+for (const [small, capital] of [['\u1e97', 'T\u0308'], ['\u1e96', 'H\u0331'], ['\u01f0', 'J\u030c']] as const) {
+  test(`${small} and its capital have the same key`, () => assert.equal(nameKey(small), nameKey(capital)))
+}
+
+// A capital that has another small form is left out, such as the SS of a German sharp s.
+test('no character makes another name by its case alone, and the key of a key is the key', () => {
+  const wrong: string[] = []
+  for (let code = 0; code < 0x110000; code++) {
+    const name = String.fromCodePoint(code)
+    if (!name.isWellFormed()) continue
+    const key = nameKey(name)
+    if (nameKey(key) !== key) wrong.push(`key of ${code.toString(16)}`)
+    const capital = name.toUpperCase()
+    const others = [name.toLowerCase(), ...(capital.toLowerCase().normalize('NFC') === name ? [capital] : [])].filter((other) => other !== name)
+    if (others.length === 0 || !parseName(name).ok) continue
+    if (others.some((other) => parseName(other).ok && nameKey(other) !== key)) wrong.push(`case of ${code.toString(16)}`)
+  }
+  // The Greek lunate sigma and its capital still have two keys: NFKC turns one into a final sigma and the other into a plain one.
+  assert.deepEqual(wrong, ['case of 3f2', 'case of 3f9'])
+})
+
 for (const [what, unseen] of [
   ['a variation selector', '\ufe0f'],
   ['a Hangul filler', '\u3164'],

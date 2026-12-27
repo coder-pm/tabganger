@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
+import type { TestContext } from 'node:test'
 import { test } from 'node:test'
-import { readOrCreateToken } from '../../src/token-file.ts'
+import { promisify } from 'node:util'
+import { createToken, readOrCreateToken, TEMPORARY } from '../../src/token-file.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
+
+/** For a process of its own. Prints the token, or the code of the error. */
+const SCRIPT = `const { readOrCreateToken } = await import(${JSON.stringify(new URL('../../src/token-file.ts', import.meta.url).href)})
+  try { console.log(readOrCreateToken(process.argv[1])) } catch (error) { console.log(error.code) }`
+const LIMITS = { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' } as const
+
+/** Lets a function of the file system fail until it is given back. */
+function failing(t: TestContext, name: 'linkSync' | 'writeFileSync', code: string): () => void {
+  const mocked = t.mock.method(fs, name, () => {
+    throw Object.assign(new Error(code), { code })
+  })
+  syncBuiltinESMExports()
+  const restore = (): void => {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+  onCleanup(t, restore)
+  return restore
+}
 
 const refused = (error: unknown): boolean => {
   assert.equal((error as { code: string }).code, 'token_file_invalid')
@@ -69,10 +91,7 @@ test('a pipe in the place of the token file is refused at once', (t) => {
   const file = join(tempDir(t), 'token')
   execFileSync('mkfifo', ['-m', '600', file])
   // In a process of its own, because opening a pipe can hold the whole process.
-  const module = new URL('../../src/token-file.ts', import.meta.url).href
-  const script = `const { readOrCreateToken } = await import(${JSON.stringify(module)})
-    try { readOrCreateToken(process.argv[1]) } catch (error) { console.log(error.code) }`
-  const output = execFileSync(process.execPath, ['--input-type=module', '--eval', script, file], { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' })
+  const output = execFileSync(process.execPath, ['--input-type=module', '--eval', SCRIPT, file], LIMITS)
   assert.equal(output.trim(), 'token_file_invalid')
 })
 
@@ -99,4 +118,90 @@ test('reading a token leaves no file open', (t) => {
   const before = readdirSync('/dev/fd').length
   for (let n = 0; n < 20; n++) readOrCreateToken(file)
   assert.equal(readdirSync('/dev/fd').length, before)
+})
+
+test('a token file that another start has made in the meantime is read and stays as it is', (t) => {
+  const folder = tempDir(t)
+  const file = join(folder, 'token')
+  writeFileSync(file, `${TOKEN}\n`, { mode: 0o600 })
+  assert.equal(createToken(file), TOKEN)
+  assert.equal(readFileSync(file, 'utf8'), `${TOKEN}\n`)
+  assert.deepEqual(readdirSync(folder), ['token'])
+  // It has to pass the same checks as any other.
+  chmodSync(file, 0o644)
+  assert.throws(() => createToken(file), /its permissions must be 0600/)
+})
+
+test('a new token file is alone in its folder', (t) => {
+  const folder = tempDir(t)
+  readOrCreateToken(join(folder, 'token'))
+  assert.deepEqual(readdirSync(folder), ['token'])
+})
+
+test('the file that is written first has the name that the check of the data folder lets pass', (t) => {
+  const file = join(tempDir(t), 'token')
+  const link = fs.linkSync
+  const written: string[] = []
+  const linking = t.mock.method(fs, 'linkSync', (...args: Parameters<typeof link>) => {
+    written.push(String(args[0]))
+    link(...args)
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    linking.mock.restore()
+    syncBuiltinESMExports()
+  })
+  readOrCreateToken(file)
+  assert.equal(written.length, 1)
+  assert.ok(written[0]?.startsWith(file) && TEMPORARY.test(written[0].slice(file.length)), written[0])
+})
+
+test('a disk that takes no byte leaves no token file, and the next start makes one', (t) => {
+  const folder = tempDir(t)
+  const file = join(folder, 'token')
+  // Files of this process can't grow. Without the trap the signal for that would end it.
+  const limited = `trap '' XFSZ; ulimit -f 0 || exit 99; exec "$0" --input-type=module --eval "$1" "$2"`
+  const { error, status, stdout } = spawnSync('bash', ['-c', limited, process.execPath, SCRIPT, file], LIMITS)
+  if (error && 'code' in error && error.code === 'ENOENT') return t.skip('this computer has no bash')
+  if (status === 99) return t.skip('bash has no limit for the size of files here')
+  assert.equal(stdout, 'token_file_invalid\n')
+  assert.deepEqual(readdirSync(folder), [])
+  assert.equal(readOrCreateToken(file), readFileSync(file, 'utf8').trim())
+})
+
+test('a file system without hard links gets a token file too, and none when the write fails', (t) => {
+  const folder = tempDir(t)
+  const file = join(folder, 'token')
+  failing(t, 'linkSync', 'EPERM')
+  // Only the write into the file itself fails, not the one beside it.
+  const write = fs.writeFileSync
+  let writes = 0
+  const second = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    if (++writes === 2) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    write(...args)
+  })
+  syncBuiltinESMExports()
+  assert.throws(() => readOrCreateToken(file), /does not exist and could not be created/)
+  assert.equal(writes, 2)
+  assert.deepEqual(readdirSync(folder), [])
+  second.mock.restore()
+  syncBuiltinESMExports()
+
+  const token = readOrCreateToken(file)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(file, 'utf8'), `${token}\n`)
+  assert.equal(createToken(file), token)
+  assert.deepEqual(readdirSync(folder), ['token'])
+})
+
+test('two processes that start at once get the same token', async (t) => {
+  const folder = tempDir(t)
+  for (let n = 0; n < 20; n++) {
+    const file = join(folder, String(n), 'token')
+    const start = (): Promise<{ stdout: string }> => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', SCRIPT, file], LIMITS)
+    const [one, two] = await Promise.all([start(), start()])
+    assert.ok(existsSync(file))
+    const token = readFileSync(file, 'utf8')
+    assert.deepEqual([one.stdout, two.stdout], [token, token], `round ${n}`)
+  }
 })

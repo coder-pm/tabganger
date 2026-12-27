@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { checkDataFolder } from '../../src/data-folder.ts'
+import { dataPaths } from '../../src/paths.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { FakeDriver } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
@@ -46,6 +49,57 @@ test('files that can be there before the first start do not make a folder foreig
   mkdirSync(join(dataDir, 'browsers'))
   await new TestEngine(t, new FakeDriver(), dataDir, { tokenFile: join(dataDir, 'my-token') }).start()
 })
+
+/** A folder with a token file in it, and a link to the folder. */
+function linked(t: TestContext): { real: string; link: string } {
+  const root = tempDir(t)
+  const [real, link] = [join(root, 'real'), join(root, 'link')]
+  mkdirSync(real)
+  symlinkSync(real, link)
+  writeFileSync(join(real, 'my-token'), 'x')
+  return { real, link }
+}
+
+for (const [what, folder, token] of [
+  ['the folder is given as a link and the token file is not', 'link', 'real'],
+  ['the token file is given through a link and the folder is not', 'real', 'link'],
+] as const) {
+  test(`a token file in the data folder is known when ${what}`, (t) => {
+    const given = linked(t)
+    const check = (): void => checkDataFolder(dataPaths(given[folder]), join(given[token], 'my-token'))
+    check()
+    writeFileSync(join(given.real, 'notes.txt'), 'x')
+    assert.throws(check, /holds other files/)
+  })
+
+  test(`a link among the engine's own files is refused when ${what}`, (t) => {
+    const given = linked(t)
+    symlinkSync(join(given.real, 'my-token'), join(given.real, 'profiles.json'))
+    assert.throws(() => checkDataFolder(dataPaths(given[folder]), join(given[token], 'my-token')), /has a symbolic link named profiles\.json\./)
+  })
+}
+
+test('a link to the token file does not stand for the token file', (t) => {
+  const { real } = linked(t)
+  symlinkSync(join(real, 'my-token'), join(real, 'other'))
+  assert.throws(() => checkDataFolder(dataPaths(real), join(real, 'my-token')), /holds other files/)
+})
+
+test('a token file that another start is writing at this moment does not make a folder foreign', (t) => {
+  const { real, link } = linked(t)
+  writeFileSync(join(real, 'api-token.0123456789abcdef.tmp'), 'x')
+  writeFileSync(join(real, 'my-token.fedcba9876543210.tmp'), 'x')
+  checkDataFolder(dataPaths(real), join(real, 'my-token'))
+  checkDataFolder(dataPaths(link), join(real, 'my-token'))
+})
+
+for (const name of ['api-token.0123456789abcdef.tmp2', 'api-token.0123456789ABCDEF.tmp', 'api-token.0123456789abcde.tmp', 'api-token.tmp', 'notes.0123456789abcdef.tmp', 'x-api-token.0123456789abcdef.tmp']) {
+  test(`${name} is no token file that is being written`, (t) => {
+    const dataDir = tempDir(t)
+    writeFileSync(join(dataDir, name), 'x')
+    assert.throws(() => checkDataFolder(dataPaths(dataDir)), /holds other files/)
+  })
+}
 
 const FOLDERS = ['profiles', 'tmp', 'browsers']
 const FILES = ['managed', 'engine.pid', 'engine.lock.db', 'profiles.json', 'profiles.json.tmp', 'activity.log', 'activity.log.1']

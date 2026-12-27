@@ -73,6 +73,9 @@ test('a name can be used once, whatever its case or form', async (t) => {
   assert.throws(() => store.create('CAFE\u0301'), code('name_taken'))
   assert.throws(() => store.rename(work.id, 'caf\u00e9'), code('name_taken'))
   assert.throws(() => store.create('wo\u200brk'), code('name_invalid'))
+  // The small form of this capital is two characters that make up one.
+  store.create('\u1e97')
+  assert.throws(() => store.create('T\u0308'), code('name_taken'))
   // Its own name in another case is free.
   assert.equal(store.rename(cafe.id, 'CAF\u00c9').name, 'CAF\u00c9')
 })

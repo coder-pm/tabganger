@@ -35,8 +35,8 @@ export class ApiServer {
   readonly #host: ApiHost
   readonly #token: () => string
   readonly #limits: Limits
-  /** One for each call that passed the gate and has no answer yet. */
-  readonly #calls = new Set<AbortController>()
+  /** One for each call that passed the gate and has no answer yet, with its request. */
+  readonly #calls = new Map<AbortController, IncomingMessage>()
   /** Servers that still answer. All but the current one take no new connections. */
   readonly #servers = new Set<FastifyInstance>()
   #current: FastifyInstance | null = null
@@ -72,7 +72,7 @@ export class ApiServer {
 
   /** Ends every call that has no answer yet. */
   endCalls(reason: EndedError): void {
-    for (const call of this.#calls) call.abort(reason)
+    for (const call of this.#calls.keys()) call.abort(reason)
   }
 
   /** Answers every open call and every new one with the reason. */
@@ -169,7 +169,7 @@ export class ApiServer {
         prepare(request, reply)
         void refuse(request, reply, gate(request) ?? frameworkError(error))
       },
-      clientErrorHandler: answerBrokenRequest,
+      clientErrorHandler: (error, socket) => answerBrokenRequest(error, socket, this.#hasCallOn(socket)),
     })
     server.removeContentTypeParser('text/plain')
     // Node would refuse an Expect header it does not know by itself.
@@ -187,7 +187,7 @@ export class ApiServer {
       prepare(request, reply)
       const refusal = closing.has(request.raw.socket) ? connectionCloses() : (gate(request) ?? this.#closed)
       if (refusal) return done(refusal)
-      request.caller = this.#openCall(reply.raw)
+      request.caller = this.#openCall(request.raw, reply.raw)
       if (waiting.delete(reply.raw)) reply.raw.writeContinue()
       done()
     })
@@ -215,9 +215,14 @@ export class ApiServer {
     return server
   }
 
-  #openCall(response: ServerResponse): AbortSignal {
+  /** Whether a call that was read to its end waits for its answer on this connection. A fault in its own body is not behind it. */
+  #hasCallOn(socket: Duplex): boolean {
+    return [...this.#calls.values()].some((request) => request.socket === socket && request.complete)
+  }
+
+  #openCall(request: IncomingMessage, response: ServerResponse): AbortSignal {
     const call = new AbortController()
-    this.#calls.add(call)
+    this.#calls.set(call, request)
     // The close of the request fires in normal operation too. Only this one tells that the client
     // went away before it had its answer.
     response.once('close', () => {
@@ -343,8 +348,12 @@ function describeProblem([problem]: NonNullable<FastifyError['validation']>): Ap
   return new ApiError('bad_request', `The field "${field}" ${problem?.message}. Correct it and try again.`)
 }
 
-/** Bytes that are not an HTTP request. There is no request to check, so the answer says nothing else. */
-function answerBrokenRequest(error: Error & { code?: string }, socket: Duplex): void {
+/**
+ * Bytes that are not an HTTP request. There is no request to check, so the answer says nothing else. Behind a
+ * call that waits for its answer the client would take it for the answer of that call or for a part of its file,
+ * so the connection ends without one.
+ */
+function answerBrokenRequest(error: Error & { code?: string }, socket: Duplex, isBehindCall: boolean): void {
   if (error.code === 'ECONNRESET' || !socket.writable) {
     socket.destroy()
     return
@@ -362,6 +371,10 @@ function answerBrokenRequest(error: Error & { code?: string }, socket: Duplex): 
   }
   const lines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`)
   log.warn('a request that is not valid HTTP was refused', { status: refusal.status })
+  if (isBehindCall) {
+    socket.destroy()
+    return
+  }
   socket.end(
     [`HTTP/1.1 ${refusal.status} ${STATUS_CODES[refusal.status]}`, ...lines, '', body].join('\r\n'),
     () => socket.destroy(),

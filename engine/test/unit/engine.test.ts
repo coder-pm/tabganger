@@ -253,6 +253,37 @@ test('a browser that ended right after its launch is not shown as running', asyn
   assert.ok(!engine.states.some((state) => state.profiles[0]?.status === 'running'))
 })
 
+const ENDED = 'the browser of a profile ended and the engine had not closed it'
+
+test('a browser that ends by itself leaves one line in the log', async (t) => {
+  const { engine, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const log = captureLog(t)
+  driver.sessions[0]?.end()
+  assert.equal(engine.profile(profileId)?.status, 'stopped')
+  const lines = log().split('\n').filter((line) => line.includes(ENDED))
+  assert.equal(lines.length, 1, log())
+  assert.ok(lines[0]?.endsWith(` info ${ENDED} profileId=${profileId} pid=4242`), lines[0])
+})
+
+for (const [how, end] of [
+  ['the user closes the profile', ({ engine }, profileId) => engine.ok({ type: 'profile.close', profileId })],
+  ['the profile is deleted', ({ engine }, profileId) => engine.ok({ type: 'profiles.delete', profileId })],
+  ['the engine stops', ({ engine }) => engine.engine.stop()],
+  ['the session closes it', ({ driver }) => driver.sessions[0]?.close()],
+] as Array<[string, (setup: Setup, profileId: string) => Promise<unknown> | undefined]>) {
+  test(`the log does not call it an end from outside when ${how}`, async (t) => {
+    const all = await setup(t)
+    const profileId = await all.engine.create('work')
+    await all.engine.ok({ type: 'profile.open', profileId })
+    const log = captureLog(t)
+    await end(all, profileId)
+    assert.equal(all.driver.sessions[0]?.closes, 1)
+    assert.ok(!log().includes(ENDED), log())
+  })
+}
+
 test('a profile can not be opened before the browser is downloaded', async (t) => {
   const driver = new FakeDriver()
   driver.installed = false

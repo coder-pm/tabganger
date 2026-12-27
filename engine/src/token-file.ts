@@ -1,18 +1,33 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname } from 'node:path'
 import { FatalError } from './errors.ts'
 import { MIN_TOKEN_LENGTH } from './protocol.ts'
 
 /** Reads the token of standalone mode. Creates the file with a fresh token if it is missing. */
 export function readOrCreateToken(file: string): string {
+  return readToken(file, true)
+}
+
+function readToken(file: string, creates: boolean): string {
   let fd: number
   try {
     // Refuses a symlink: whoever placed it would choose which file is read. Without O_NONBLOCK
     // opening a named pipe would hang.
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return createToken(file)
+    if (creates && (error as NodeJS.ErrnoException).code === 'ENOENT') return createToken(file)
     throw invalid(file, 'it must be a regular file that you can read')
   }
   try {
@@ -30,21 +45,62 @@ export function readOrCreateToken(file: string): string {
   }
 }
 
-function createToken(file: string): string {
+/** Makes the file with a fresh token. When another start was faster, its file is read and stays. */
+export function createToken(file: string): string {
   const token = randomBytes(32).toString('base64url')
+  let isMade: boolean
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    const fd = openSync(file, 'wx', 0o600)
-    try {
-      fchmodSync(fd, 0o600)
-      writeFileSync(fd, `${token}\n`)
-    } finally {
-      closeSync(fd)
-    }
+    isMade = putFile(file, `${token}\n`)
   } catch {
     throw invalid(file, 'it does not exist and could not be created')
   }
-  return token
+  return isMade ? token : readToken(file, false)
+}
+
+/** What the name of the file that is written first has behind the name of the token file. */
+export const TEMPORARY = /^\.[0-9a-f]{16}\.tmp$/
+
+/** Puts a whole file in place, so that nobody reads half of it. Returns false when one is there already. */
+function putFile(file: string, content: string): boolean {
+  const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    writeNew(temporary, content)
+    try {
+      // Unlike a rename this never takes the place of a file.
+      linkSync(temporary, file)
+      return true
+    } catch (error) {
+      if (isThere(error)) return false
+    }
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+  // The file system has no hard links.
+  try {
+    writeNew(file, content)
+    return true
+  } catch (error) {
+    if (isThere(error)) return false
+    throw error
+  }
+}
+
+function writeNew(file: string, content: string): void {
+  const fd = openSync(file, 'wx', 0o600)
+  try {
+    fchmodSync(fd, 0o600)
+    writeFileSync(fd, content)
+  } catch (error) {
+    rmSync(file, { force: true })
+    throw error
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function isThere(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === 'EEXIST'
 }
 
 function invalid(file: string, reason: string): FatalError {

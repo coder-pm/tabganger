@@ -124,6 +124,25 @@ test('a client that disconnects and a user who is late, in the real process', as
   await waitFor('the log', () => engine.stderr.includes('status=499'))
 })
 
+test('bytes that are not HTTP behind an open call end the connection without an answer', async (t) => {
+  const { engine, agent } = await start(t)
+  await engine.create('work')
+  const socket = connect({ port: agent.port, host: '127.0.0.1' })
+  socket.on('error', () => {})
+  let answer = ''
+  socket.setEncoding('utf8').on('data', (chunk: string) => (answer += chunk))
+  const closed = new Promise((resolve) => socket.once('close', resolve))
+  socket.write(`DELETE /v1/profiles/work HTTP/1.1\r\nHost: 127.0.0.1:${agent.port}\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n`)
+  await waitFor('the question', () => engine.messages.find((message) => message.type === 'approval.request'))
+  socket.write('this is not HTTP\r\n\r\n')
+  await closed
+  assert.equal(answer, '')
+  await waitFor('the end of the question', () => engine.messages.find((message) => message.type === 'approval.closed' && message.reason === 'client_gone'))
+  await waitFor('the log', () => engine.stderr.includes('not valid HTTP'))
+  const { status, body } = await agent.call('GET', '/status')
+  assert.deepEqual([status, (body as { profiles: number }).profiles], [200, 1])
+})
+
 test('an Allow after the computer has slept past the end of the question does nothing, in the real process', async (t) => {
   const engine = new EngineProcess(t, { script: join(import.meta.dirname, '../helpers/sleeping-engine.ts') })
   await engine.configure(tempDir(t))

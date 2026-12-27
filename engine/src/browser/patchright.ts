@@ -403,6 +403,10 @@ export class PatchrightSession implements BrowserSession {
     return [...this.#arriving.values()].includes(page)
   }
 
+  get isClosing(): boolean {
+    return this.#closing !== null
+  }
+
   close(): Promise<void> {
     this.#closing ??= this.#close()
     return this.#closing

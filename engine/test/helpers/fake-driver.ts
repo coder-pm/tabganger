@@ -63,6 +63,10 @@ export class FakeSession implements BrowserSession {
     return false
   }
 
+  get isClosing(): boolean {
+    return this.closes > 0
+  }
+
   close(): Promise<void> {
     this.closes++
     if (this.stuck) return new Promise((resolve) => this.onClosed(resolve))

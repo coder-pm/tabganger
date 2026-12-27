@@ -9,6 +9,7 @@ import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { EngineProcess } from '../helpers/engine-process.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
 import { startLiveEngine } from '../helpers/in-process.ts'
+import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { firstTab } from '../helpers/user.ts'
 import { browsersIn, isAlive, processesWith, waitFor } from '../helpers/wait.ts'
@@ -21,6 +22,9 @@ function filesWith(folder: string, text: string): string[] {
     .map((entry) => join(entry.parentPath, entry.name))
     .filter((file) => readFileSync(file).includes(text))
 }
+
+/** What the log says about a browser that the engine did not close. */
+const ENDED = 'the browser of a profile ended and the engine had not closed it'
 
 /** On macOS a browser always goes on without a window. Here it needs a switch that the engine never gives it. */
 async function keepWithoutWindow(t: TestContext): Promise<void> {
@@ -212,9 +216,27 @@ test('a browser that is killed from outside leaves the profile stopped', async (
   await engine.ok({ type: 'profile.open', profileId })
   const { pid } = engine.profile(profileId) ?? {}
   assert.ok(pid)
+  const log = captureLog(t)
   process.kill(pid, 'SIGKILL')
   await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
   assert.equal(isAlive(pid), false)
+  const lines = log().split('\n').filter((line) => line.includes(ENDED))
+  assert.equal(lines.length, 1, log())
+  assert.ok(lines[0]?.endsWith(` info ${ENDED} profileId=${profileId} pid=${pid}`), lines[0])
+})
+
+test('a browser that the engine closes is not logged as one that ended by itself', async (t) => {
+  const engine = await startLiveEngine(t, tempDir(t))
+  await keepWithoutWindow(t)
+  const profileId = await engine.create('work')
+  const log = captureLog(t)
+  await engine.ok({ type: 'profile.open', profileId })
+  await engine.ok({ type: 'profile.close', profileId })
+  // Without its last tab it goes on, so the session closes it.
+  await engine.ok({ type: 'profile.open', profileId })
+  await firstTab(engine.context(profileId)).close()
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+  assert.ok(!log().includes(ENDED), log())
 })
 
 test('a dialog in a tab of the user waits for the user', async (t) => {

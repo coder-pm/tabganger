@@ -30,14 +30,17 @@ export function parseWebUrl(input: string): string {
 /**
  * Whether a site answered a visit by sending the tab to a page to sign in. A rule of thumb. A visit
  * to a page that is itself a sign-in page is what the agent asked for. Its path ends in a sign-in
- * word: /login is such a page and /auth/settings is not.
+ * word: /login is such a page and /auth/settings is not. A sign-in word that the visit had at the same place
+ * of its path was asked for too and does not count.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
   const to = URL.parse(final)
   if (!to || place(from) === place(to)) return false
-  if (isSignInWord(segments(from).at(-1))) return false
-  return segments(to).some(isSignInWord) || (hasSignInHost(to) && !hasSignInHost(from))
+  const asked = segments(from)
+  if (isSignInWord(asked.at(-1))) return false
+  const isSent = segments(to).some((segment, n) => isSignInWord(segment) && segment.toLowerCase() !== asked[n]?.toLowerCase())
+  return isSent || (hasSignInHost(to) && !hasSignInHost(from))
 }
 
 /** The address without what sites change in every redirect: scheme, "www." and a last slash. */

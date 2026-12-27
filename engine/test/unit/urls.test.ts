@@ -54,6 +54,10 @@ for (const [requested, final] of [
   [`${site}/auth/settings`, `${site}/login`],
   [`${site}/auth/settings`, `${site}/signin?next=/auth/settings`],
   [`${site}/sso/start`, `${site}/login`],
+  [`${site}/auth/settings`, `${site}/auth/login`],
+  [`${site}/account`, `${site}/auth/account`],
+  // The word is at another place.
+  [`${site}/app/auth/x`, `${site}/auth/x`],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -69,6 +73,11 @@ for (const [requested, final] of [
   ['http://example.com/auth', 'https://www.example.com/auth/'],
   ['http://example.com/auth/settings', 'https://www.example.com/auth/settings/'],
   ['https://www.example.com/login', 'https://example.com/login'],
+  // The sign-in word was asked for at the same place.
+  [`${site}/auth/settings?tab=1`, `${site}/auth/settings`],
+  [`${site}/auth/settings`, `${site}/auth/settings#top`],
+  [`${site}/sso/apps`, `${site}/sso/apps/list`],
+  [`${site}/Auth/settings?tab=1`, `${site}/auth/settings`],
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
   [`${site}/login`, `${site}/en/login`],

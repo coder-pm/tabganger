@@ -655,6 +655,12 @@ export class Engine implements ApiHost {
         slot.ended = new Promise((resolve) => {
           session.onClosed(() => {
             slot.session = null
+            if (!session.isClosing && !slot.deleting && !this.#stopping) {
+              log.info('the browser of a profile ended and the engine had not closed it', {
+                profileId: slot.profileId,
+                ...(session.pid === null ? {} : { pid: session.pid }),
+              })
+            }
             this.tabs.endProfile(slot.profileId)
             this.#setStatus(slot, 'stopped')
             resolve()
