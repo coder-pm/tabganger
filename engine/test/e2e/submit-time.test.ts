@@ -411,6 +411,61 @@ test('the guard stays when a tab changes its way after the call', async (t) => {
   }
 })
 
+test('the half second of a page that comes after the call begins when its content is there', async (t) => {
+  const submitMs = 1_000
+  const busy = 'const busy = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };'
+  // Two tasks that wait already when the answer of the next page is there. The browser tells of that page after the first.
+  const works = `${busy} const { port1, port2 } = new MessageChannel(); let n = 0; port1.onmessage = () => busy(n++ === 0 ? 1000 : ${submitMs + 1_500}); setTimeout(() => { port2.postMessage(0); port2.postMessage(0) }, 50)`
+  const rows: Array<[string, { script: string; last: string; slowMs?: number }]> = [
+    ['work of the page before runs first', { script: `location = '/last'; ${works}`, last: sendsAfter(100) }],
+    ['a script of the page takes long to come', { script: `location = '/last'`, last: `<script src="/slow.js"></script>${SENDS}`, slowMs: submitMs + 1_500 }],
+  ]
+  for (const [what, { script, last, slowMs }] of rows) {
+    await t.test(what, async (t) => {
+      const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
+      const page = await acting.open(scripted(GO, onGo(`location = '/silent'; fetch('/ended').then(() => { ${script} })`)))
+      const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+      await page.route('**/ended', async (route) => {
+        await ended
+        await route.fulfill({ body: '' })
+      })
+      if (slowMs) await answersLate(page, '/slow.js', slowMs)
+      await answersLate(page, '/last', 300, last)
+      await endsOnTheWay(acting)
+      const answered = page.waitForResponse('**/last')
+      end()
+      await answered
+      await page.waitForEvent('domcontentloaded')
+      await sleep(submitMs + 1_500)
+      assert.deepEqual([acting.site.posts.length, acting.questions.length, new URL(page.url()).pathname], [0, 0, '/last'])
+    })
+  }
+})
+
+test('a page that still loads and goes to an address without a page keeps the guard for half a second more', async (t) => {
+  const submitMs = 1_000
+  const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
+  const page = await acting.open(scripted(GO, onGo(`location = '/silent'; fetch('/ended').then(() => { location = '/last' })`)))
+  const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+  await page.route('**/ended', async (route) => {
+    await ended
+    await route.fulfill({ body: '' })
+  })
+  await page.route('**/nothing', (route) => route.fulfill({ status: 204 }))
+  // Its answer never comes, so the content of the page is not there when the way to the other address ends.
+  await page.route('**/never.js', () => {})
+  const forms = `${FORM}<form method="post" action="/posted"><input name="late" value="1"></form>`
+  const script = `location = '/nothing'; [100, 2500].forEach((ms, n) => setTimeout(() => document.forms[n].requestSubmit(), ms))`
+  await answersLate(page, '/last', 300, `${forms}<script>${script}</script><script src="/never.js"></script>`)
+  await endsOnTheWay(acting)
+  const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/nothing'))
+  end()
+  await failed
+  await sleep(4_000)
+  // The second form takes the tab to the answer of the site.
+  assert.deepEqual([acting.site.posts.map(({ body }) => body), acting.questions.length, new URL(page.url()).pathname], [['late=1'], 0, '/posted'])
+})
+
 test('the next call waits for the guard of the one before and then asks about the form of the page', async (t) => {
   const acting = await start(t, SHORT)
   const page = await acting.open(leads('/late', 0))
@@ -593,4 +648,47 @@ test('a page that comes after the call in a tab that the call has opened sends n
   await isAt(page, '/late')
   await sleep(1_500)
   assert.deepEqual([acting.site.posts, acting.questions], [[], []])
+})
+
+test('the half second of a page that comes after the call in a tab that the call has opened begins when its content is there', async (t) => {
+  const submitMs = 1_000
+  const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
+  const opener = await acting.open(scripted(GO, onGo(`open(${JSON.stringify(given('Opened'))}, '_blank', 'noopener')`)))
+  const calling = acting.act([click('#go'), { type: 'wait', selector: '#ready' }])
+  await acting.otherTabs(1)
+  const { page } = acting
+  assert.notEqual(page, opener)
+  const { promise: released, resolve: release } = Promise.withResolvers<void>()
+  await page.route('**/late', async (route) => {
+    await released
+    await route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><script src="/slow.js"></script>${SENDS}` })
+  })
+  await answersLate(page, '/slow.js', submitMs + 1_500)
+  const leaving = page.waitForRequest('**/late')
+  await page.evaluate(`void setTimeout(() => { location = '/late' })`)
+  await leaving
+  await opener.evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>')`)
+  await calling
+  const loaded = page.waitForEvent('domcontentloaded')
+  release()
+  await loaded
+  await sleep(submitMs + 1_500)
+  assert.deepEqual([acting.site.posts.length, acting.questions.length, new URL(page.url()).pathname], [0, 0, '/late'])
+})
+
+test('the guard does not stay longer when the client of a call goes away while a page loads', async (t) => {
+  // The call still waits for the content of the page when its client goes. The form comes between the moment at which the
+  // guard leaves and the one at which it would leave if its time began only after that wait.
+  const acting = await start(t, { arriveMs: 7_000, readyMs: 8_000, stayMs: 6_000 })
+  const page = await acting.open(leads('/late', 0))
+  await page.route('**/never.js', () => {})
+  await answersLate(page, '/late', 0, `${sendsAfter(10_500)}<script src="/never.js"></script>`)
+  const client = new AbortController()
+  const gone = assert.rejects(acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [click('#go')] }, signal: client.signal }))
+  await isAt(page, '/late')
+  await sleep(500)
+  client.abort()
+  await gone
+  await sleep(11_000)
+  assert.deepEqual([acting.site.posts.length, acting.questions.length], [1, 0])
 })

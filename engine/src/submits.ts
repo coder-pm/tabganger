@@ -116,8 +116,11 @@ interface Options {
   waitMs: () => number
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
-  /** When the tab got its last new page, on the clock of `performance.now()`. Without it, that is never. */
-  cameAt?: () => number
+  /**
+   * When the content of the last new page of the tab was there, on the clock of `performance.now()`. Infinity while it
+   * is not. Without it, no page has come.
+   */
+  loadedAt?: () => number
   /** When the way of the tab to another page ended last without a page, on the same clock. Without it, that is never. */
   stoppedAt?: () => number
   /** Hands this page to the user when it shows a challenge. Resolves to true when it had to wait for the end of it. */
@@ -144,7 +147,7 @@ export class Submits {
   readonly #answerMs: number | null
   readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
-  readonly #cameAt: () => number
+  readonly #loadedAt: () => number
   readonly #stoppedAt: () => number
   readonly #passChallenge: Options['passChallenge']
   /** For the tab of the call and the tabs that it has opened. */
@@ -195,11 +198,13 @@ export class Submits {
   #hasLost = false
   /** The log knows that new documents get the guard late in this call. */
   #hasWarned = false
+  /** When the signal of the call fired, for example because its client went away. What is left of its work can take longer. */
+  #abortedAt = Infinity
   #over = false
   /** When this call began. */
   readonly #since = Date.now()
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, cameAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, loadedAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -214,12 +219,19 @@ export class Submits {
     this.#answerMs = this.#leftMs = answerMs
     this.#waitMs = waitMs
     this.#isLeaving = isLeaving
-    this.#cameAt = cameAt
+    this.#loadedAt = loadedAt
     this.#stoppedAt = stoppedAt
     this.#passChallenge = passChallenge
     if (asks) this.#guard(page)
     // The call ends a moment after its signal. Nobody can be asked about a form of a page that comes in between.
-    job.signal.addEventListener('abort', () => void (this.#isOut && this.#endAllEarly()), { once: true })
+    job.signal.addEventListener(
+      'abort',
+      () => {
+        this.#abortedAt = performance.now()
+        if (this.#isOut) this.#endAllEarly()
+      },
+      { once: true },
+    )
   }
 
   #guard(page: Page): void {
@@ -821,9 +833,12 @@ export class Submits {
     return [...this.#guards.keys()].filter((page) => !page.isClosed())
   }
 
-  /** What a page sends by itself often goes out a moment after it has come. */
+  /**
+   * What a page sends by itself often goes out a moment after it has come. The moment begins when its content is
+   * there, because until then its own scripts may not have run.
+   */
   #hasJustCome(page: Page): boolean {
-    return performance.now() - (this.#watched.get(page)?.cameAt ?? this.#cameAt()) < this.#submitMs
+    return performance.now() - (this.#watched.get(page)?.loadedAt ?? this.#loadedAt()) < this.#submitMs
   }
 
   /**
@@ -835,14 +850,15 @@ export class Submits {
   }
 
   /**
-   * Waits while the guard has to stay. A page that comes before `stayMs` is over gets its whole `submitMs`. Nothing
-   * here is a step of the call: its signal can fire when the client goes away right after the answer, and the guard
-   * stays then too.
+   * Waits while the guard has to stay. A page that comes before `stayMs` is over keeps it until `submitMs` after its
+   * content is there, but no longer than `submitMs` after that limit. `stayMs` counts from the signal of the call
+   * when that fired before, so that the work that was left then does not add to it. Nothing here is a step of the
+   * call: its signal can fire when the client goes away right after the answer, and the guard stays then too.
    */
   async #stay(): Promise<void> {
     if (!this.stays) return
     let lookedAt = performance.now()
-    const limit = lookedAt + this.#stayMs
+    const limit = Math.min(lookedAt, this.#abortedAt) + this.#stayMs
     const isInTime = (now: number): boolean => now < limit || (now < limit + this.#submitMs && this.#openPages().some((page) => this.#hasJustCome(page)))
     while (this.stays && isInTime(performance.now())) {
       await sleep(STAY_STEP_MS)

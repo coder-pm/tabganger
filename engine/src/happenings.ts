@@ -39,7 +39,7 @@ export class Happenings<T> {
   /** The request for the page that comes next. */
   #next: Request | null = null
   #arrived = false
-  #cameAt = -Infinity
+  #loadedAt = -Infinity
   #stoppedAt = -Infinity
   /** How many pages have come. */
   #pages = 0
@@ -55,6 +55,7 @@ export class Happenings<T> {
     page.on('request', this.#requested)
     page.on('requestfailed', this.#failed)
     page.on('framenavigated', this.#navigated)
+    page.on('domcontentloaded', this.#parsed)
   }
 
   stop(): void {
@@ -63,6 +64,7 @@ export class Happenings<T> {
     this.#page.off('request', this.#requested)
     this.#page.off('requestfailed', this.#failed)
     this.#page.off('framenavigated', this.#navigated)
+    this.#page.off('domcontentloaded', this.#parsed)
   }
 
   /** The tab is on its way to another page. */
@@ -75,9 +77,12 @@ export class Happenings<T> {
     return this.#arrived
   }
 
-  /** When a page has come last, on the clock of `performance.now()`. */
-  get cameAt(): number {
-    return this.#cameAt
+  /**
+   * When the content of the page that came last was there, on the clock of `performance.now()`. Infinity while it is
+   * not: the browser tells of a page before the page can run, and work that the page before had waiting comes first.
+   */
+  get loadedAt(): number {
+    return this.#loadedAt
   }
 
   /** When the way to another page has ended last without a page, on the same clock. */
@@ -155,6 +160,8 @@ export class Happenings<T> {
     if (request !== this.#next) return
     this.#next = null
     this.#stoppedAt = performance.now()
+    // A way that ends without a page also ends the loading of the page that is there. Its content is as far as it gets.
+    this.#parsed()
   }
 
   readonly #navigated = (frame: Frame): void => {
@@ -165,8 +172,12 @@ export class Happenings<T> {
     if (this.#next.existingResponse() === null) return
     this.#arrived = true
     this.#pages++
-    this.#cameAt = performance.now()
+    this.#loadedAt = Infinity
     this.#next = null
+  }
+
+  readonly #parsed = (): void => {
+    if (this.#loadedAt === Infinity) this.#loadedAt = performance.now()
   }
 }
 

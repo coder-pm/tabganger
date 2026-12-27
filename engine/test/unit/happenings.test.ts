@@ -24,15 +24,60 @@ test('a page that changes its own address is still on its way until the answer t
   const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
   const happenings = new Happenings(page as unknown as Page, () => false)
   let response: object | null = null
-  const state = (): unknown[] => [happenings.leaving, happenings.arrived, happenings.cameAt > -Infinity, happenings.navigations]
+  const state = (): unknown[] => [happenings.leaving, happenings.arrived, happenings.loadedAt === Infinity, happenings.navigations]
   page.emit('request', { isNavigationRequest: () => true, frame: () => main, existingResponse: () => response })
   page.emit('framenavigated', main)
   assert.deepEqual(state(), [true, false, false, 1])
   response = {}
-  const before = performance.now()
   page.emit('framenavigated', main)
   assert.deepEqual(state(), [false, true, true, 2])
-  assert.ok(happenings.cameAt >= before && happenings.cameAt <= performance.now())
+})
+
+test('the content of a page that has come is noted once', () => {
+  const main = {}
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
+  const happenings = new Happenings(page as unknown as Page, () => false)
+  const comes = (): void => {
+    page.emit('request', { isNavigationRequest: () => true, frame: () => main, existingResponse: () => ({}) })
+    page.emit('framenavigated', main)
+  }
+  assert.equal(happenings.loadedAt, -Infinity)
+  page.emit('domcontentloaded')
+  assert.equal(happenings.loadedAt, -Infinity)
+  comes()
+  assert.equal(happenings.loadedAt, Infinity)
+  const before = performance.now()
+  page.emit('domcontentloaded')
+  const { loadedAt } = happenings
+  assert.ok(loadedAt >= before && loadedAt <= performance.now())
+  page.emit('domcontentloaded')
+  assert.equal(happenings.loadedAt, loadedAt)
+  comes()
+  assert.equal(happenings.loadedAt, Infinity)
+  happenings.stop()
+  page.emit('domcontentloaded')
+  assert.equal(happenings.loadedAt, Infinity)
+})
+
+test('a way that ends without a page ends the loading of the page that is there', () => {
+  const main = {}
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
+  const happenings = new Happenings(page as unknown as Page, () => false)
+  const fails = (): void => {
+    const next = { isNavigationRequest: () => true, frame: () => main, existingResponse: () => null }
+    page.emit('request', next)
+    page.emit('requestfailed', next)
+  }
+  // No page has come yet.
+  fails()
+  assert.equal(happenings.loadedAt, -Infinity)
+  page.emit('request', { isNavigationRequest: () => true, frame: () => main, existingResponse: () => ({}) })
+  page.emit('framenavigated', main)
+  assert.equal(happenings.loadedAt, Infinity)
+  const before = performance.now()
+  fails()
+  const { loadedAt, stoppedAt } = happenings
+  for (const at of [loadedAt, stoppedAt]) assert.ok(at >= before && at <= performance.now())
 })
 
 test('the end of a way without a page is noted and no other end of a request is', () => {
