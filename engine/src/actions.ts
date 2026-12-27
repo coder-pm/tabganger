@@ -18,7 +18,7 @@ import type { Job, Step } from './jobs.ts'
 import { parseKey, textEndKey } from './keys.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
-import { callPage } from './page-call.ts'
+import { callPage, PAGE_KEEPS_CHANGING } from './page-call.ts'
 import type { Difference } from './page-tools.ts'
 import type { Pointer } from './pointer.ts'
 import { mayTestValue } from './selectors.ts'
@@ -177,13 +177,17 @@ export async function runActions<T extends object>(actions: Action[], tools: Act
   return results
 }
 
-/** What the library says when the document of an element went away during a call. A frame can do that at any time. */
+/**
+ * What the library says when the document of an element went away during a call. A frame can do that at any time. The
+ * last one is the engine's own.
+ */
 const DOCUMENT_GONE = [
   'Target page, context or browser has been closed',
   'Execution context was destroyed',
   'Cannot find context with specified id',
   'Frame was detached',
   'Frame has been detached',
+  PAGE_KEEPS_CHANGING,
 ]
 
 /** The browser library's own errors quote selectors and texts, so none of them goes any further. */

@@ -55,8 +55,9 @@ export async function runForm<T extends object>(call: FormCall, tools: ActionToo
     if (result.submitted) tools.note('form.submit')
     return result
   } catch (error) {
-    tools.note(part, error)
-    throw error
+    const failure = await known(error, 'form', tools.step)
+    tools.note(part, failure)
+    throw failure
   }
 }
 

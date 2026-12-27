@@ -5,6 +5,8 @@ import type { PageTools } from './page-tools.ts'
 import { PAGE_TOOLS, TOOLS_KEY } from './page-tools.ts'
 
 const TRIES = 3
+/** The error when the page was another one at each try. */
+export const PAGE_KEEPS_CHANGING = 'the page changes all the time'
 
 type Name = keyof PageTools
 type Result<N extends Name> = Awaited<ReturnType<PageTools[N]>>
@@ -31,7 +33,7 @@ export async function callPage<N extends Name>(frame: Frame, name: N, ...args: P
     if (answer) return answer.value as Result<N>
     await install(frame)
   }
-  throw new Error('the page changes all the time')
+  throw new Error(PAGE_KEEPS_CHANGING)
 }
 
 /** Calls one of the functions if the page has them. Puts nothing into it. */

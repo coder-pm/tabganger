@@ -100,12 +100,13 @@ export class Guard {
     await Promise.all(
       this.#page.frames().map(async (frame) => {
         // The same in each frame. Both together have one limit there, so that a frame that hangs costs it once.
-        const armed = frame === main ? this.#armFrame(frame) : this.#early.ready(SEARCH_LIMIT_MS, frame).then(() => isPartOfService(frame) || this.#armFrame(frame))
+        const armed = frame === main ? this.#armFrame(frame) : this.#early.ready(SEARCH_LIMIT_MS, frame).then(() => (isPartOfService(frame) ? null : this.#armFrame(frame)))
         // While the page leaves, it does not answer and still has the guard.
         if (!(await this.#waits.answers(frame, armed, { isLeaving }))) return
-        if (await armed) return
+        const failure = await armed
+        if (failure === null) return
         // Nothing may be done beside a frame without the guard.
-        throw frame === main ? new Error('the page did not take the guard') : unreachable()
+        throw frame === main ? failure : unreachable()
       }),
     )
     // Those that are under way may have begun too early.
@@ -181,27 +182,30 @@ export class Guard {
     this.#search()
   }
 
-  /** Never rejects. Returns false when the frame is there and has no guard. */
-  async #armFrame(frame: Frame): Promise<boolean> {
+  /** Never rejects. Returns the error of the last try when the frame is there and has no guard. */
+  async #armFrame(frame: Frame): Promise<Error | null> {
     this.#arming.add(frame)
+    let failure: Error | null = null
     try {
       for (let n = 0; n < TRIES; n++) {
         // A frame that answers after the call must not get a guard that nobody takes away.
-        if (this.#over) return true
+        if (this.#over) return null
         try {
           if (!this.#forms.has(frame)) this.#forms.set(frame, 0)
           this.#forms.set(frame, await callPage(frame, 'arm', this.call, this.#until(), [], this.#since))
-          return true
-        } catch {
+          return null
+        } catch (error) {
+          // The library throws nothing else.
+          failure = error as Error
           // The frame is changing, so it is asked again, or it is gone.
           if (frame.isDetached() || this.#page.isClosed()) {
             this.#forms.delete(frame)
             this.#drop(frame)
-            return true
+            return null
           }
         }
       }
-      return false
+      return failure
     } finally {
       this.#arming.delete(frame)
     }

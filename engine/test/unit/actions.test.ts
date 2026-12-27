@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import type { ActionTools } from '../../src/actions.ts'
 import { known } from '../../src/actions.ts'
 import { ApiError } from '../../src/api/errors.ts'
+import { runForm } from '../../src/form.ts'
 import type { Step } from '../../src/jobs.ts'
+import { PAGE_KEEPS_CHANGING } from '../../src/page-call.ts'
 import type { Failure } from '../helpers/api.ts'
 import { Agent } from '../helpers/api.ts'
 import { tempDir } from '../helpers/cleanup.ts'
@@ -116,6 +119,7 @@ const GONE = [
   'Protocol error (Runtime.callFunctionOn): Cannot find context with specified id',
   'elementHandle.evaluate: Frame was detached',
   'frame.frameElement: Frame has been detached.',
+  PAGE_KEEPS_CHANGING,
 ]
 
 test('an error of the library about a document that is gone is page_changed while the tab is open', async (t) => {
@@ -127,6 +131,17 @@ test('an error of the library about a document that is gone is page_changed whil
     assert.match(text, /^The action could not be finished\..*Read the content again/)
   }
   assert.equal(log(), '')
+})
+
+test('a document that goes away in the look for a challenge before a form is page_changed too', async () => {
+  const notes: unknown[] = []
+  const step: Step = (work) => work()
+  const passChallenge = (): Promise<never> => Promise.reject(new Error(GONE[1]))
+  const tools = { step, passChallenge, note: (...what: unknown[]) => void notes.push(what) } as unknown as ActionTools<object>
+  const error: unknown = await runForm({ fields: [], submit: false }, tools).catch((error: unknown) => error)
+  assert.ok(error instanceof ApiError)
+  assert.equal(error.code, 'page_changed')
+  assert.deepEqual(notes, [['form.fill', error]])
 })
 
 test('every other error of the library is internal and leaves a line without its text', async (t) => {

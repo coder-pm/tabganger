@@ -8,6 +8,7 @@ import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { ActionsAnswer } from '../../src/tabs.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { assertError } from '../helpers/api.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -442,6 +443,23 @@ test('the half second of a page that comes after the call begins when its conten
   }
 })
 
+test('the guard leaves half a second after the content of a page that came after the call', async (t) => {
+  // The form comes 1.5 s after the guard has left and long before the time at which it leaves in any case.
+  const acting = await start(t, { ...SHORT, submitMs: 1_000, stayMs: 10_000 })
+  const page = await acting.open(leads('/late', 0))
+  const { promise: released, resolve: release } = Promise.withResolvers<void>()
+  await page.route('**/late', async (route) => {
+    await released
+    await route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>${sendsAfter(2_500)}` })
+  })
+  await endsOnTheWay(acting)
+  const loaded = page.waitForEvent('domcontentloaded')
+  release()
+  await loaded
+  await sleep(4_000)
+  assert.deepEqual([acting.site.posts.length, acting.questions.length], [1, 0])
+})
+
 test('a page that still loads and goes to an address without a page keeps the guard for half a second more', async (t) => {
   const submitMs = 1_000
   const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
@@ -486,6 +504,29 @@ test('a next call with less time than the guard stays ends with a timeout and le
   await endsOnTheWay(acting)
   await acting.fails(504, 'timeout', [wait(1)], { timeoutMs: 1_000 })
   assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+})
+
+test('the next call on a tab that goes on to itself without end gets page_changed', async (t) => {
+  const log = captureLog(t)
+  // The guard of a call stays only shortly, so the next one begins soon.
+  const acting = await start(t, { stayMs: 500 })
+  // The first script of the page loads it again, so no document of it stays long enough to take the guard.
+  const again = given(`<script>location = location.href.replace(/&n=.*/, '') + '&n=' + Math.random()</script>`)
+  await acting.open(scripted(GO, onGo(`location = ${JSON.stringify(again)}`)))
+  await acting.act([click('#go')])
+  const calls: string[] = []
+  // A call that finds the tab on its way needs no guard in the page and ends well. Then the next one is looked at.
+  const refused = await waitFor('a call that the page does not let begin', async () => {
+    const began = performance.now()
+    const answer = await acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [wait(1)], timeoutMs: 30_000 } })
+    calls.push(`${answer.status} after ${Math.round(performance.now() - began)} ms`)
+    return answer.status === 200 ? null : answer
+  }, 60_000)
+  t.diagnostic(calls.join(', '))
+  assertError(refused, 409, 'page_changed')
+  assert.equal((refused.body as { error: { tabId?: string } }).error.tabId, acting.tabId)
+  assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+  assert.ok(!log().includes('an action failed'))
 })
 
 test('a call in a profile that does not ask says that the tab is on its way and the next one does not wait', async (t) => {
@@ -550,16 +591,7 @@ test('a restless tab is watched for a moment after its half second', async (t) =
   await answersLate(page, '/first', 0, `<script>setTimeout(() => { location = '/second' }, 4000)</script><script src="/silent"></script>`)
   await answersLate(page, '/second', 0, `<script>setTimeout(() => { location = '/third' }, 2000)</script>`)
   await answersLate(page, '/third', 0, SENDS)
-  const answered = page.waitForResponse('**/third')
-  const calling = acting.act([click('#go')])
-  const question = await Promise.race([acting.question().catch(() => null), calling.then(() => null)])
-  if (question) await acting.answer(question, true)
-  const { results } = await calling
-  await answered
-  await sleep(1_500)
-  t.diagnostic(question ? 'asked' : 'not asked')
-  assert.equal(results[0]?.submitted, question ? true : undefined)
-  assert.deepEqual([acting.site.posts.length, acting.questions.length], question ? [1, 1] : [0, 0])
+  await isAskedAndSent(acting, [click('#go')])
 })
 
 test('a page whose content comes right after the first wait and that then goes on to a page with a form gets a second wait', async (t) => {
@@ -674,6 +706,41 @@ test('the half second of a page that comes after the call in a tab that the call
   await loaded
   await sleep(submitMs + 1_500)
   assert.deepEqual([acting.site.posts.length, acting.questions.length, new URL(page.url()).pathname], [0, 0, '/late'])
+})
+
+test('the guard stays when a tab that the call has opened stops its way and goes on after the call', async (t) => {
+  // The way ends 500 ms before the call has watched its page for long enough. The next one begins 500 ms after the answer,
+  // so about 3 s before the guard may leave.
+  const submitMs = 4_000
+  const acting = await start(t, { ...SHORT, submitMs, stayMs: 10_000 })
+  const opener = await acting.open(scripted(GO, onGo(`open(${JSON.stringify(given('Opened'))})`)))
+  const calling = acting.act([click('#go'), { type: 'wait', selector: '#ready' }])
+  await acting.otherTabs(1)
+  const { page } = acting
+  assert.notEqual(page, opener)
+  const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+  await page.route('**/ended', async (route) => {
+    await ended
+    await route.fulfill({ body: '' })
+  })
+  await answersLate(page, '/last', 1_000, SENDS)
+  const leaving = page.waitForRequest('**/silent')
+  await page.evaluate(`void setTimeout(() => { location = '/silent'; fetch('/ended').then(() => stop()) })`)
+  await leaving
+  await opener.evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>')`)
+  await sleep(submitMs - 500)
+  const stopped = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/silent'))
+  end()
+  await stopped
+  const stoppedAt = performance.now()
+  await calling
+  t.diagnostic(`the call ended ${Math.round(performance.now() - stoppedAt)} ms after the way`)
+  await sleep(500)
+  await page.evaluate(`void setTimeout(() => { location = '/last' })`)
+  await isAt(page, '/last')
+  // Longer than the guard stays, because a form that it has held must not go out after it either.
+  await sleep(submitMs + 1_500)
+  assert.deepEqual([acting.site.posts.length, acting.questions.length, new URL(page.url()).pathname], [0, 0, '/last'])
 })
 
 test('the guard does not stay longer when the client of a call goes away while a page loads', async (t) => {

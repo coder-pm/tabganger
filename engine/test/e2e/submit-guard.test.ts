@@ -229,16 +229,6 @@ test('the guard is gone after every end of a call', async (t) => {
     assert.equal(await page.evaluate('globalThis.kept'), true)
     await userSends(acting, page)
   })
-  await t.test('a page that leaves when the call ends and stays after all', async () => {
-    const page = await acting.open('/submit')
-    await page.evaluate(`document.getElementById('link').href = '/silent'`)
-    await acting.act([click('#link')])
-    const protocol = await page.context().newCDPSession(page)
-    await protocol.send('Page.stopLoading')
-    // The guard stays for a moment after a way has ended without a page.
-    await sleep(500)
-    await userSends(acting, page)
-  })
   await t.test('a tab that was closed', async () => {
     const page = await acting.open('/submit')
     const [other] = page.context().pages()
@@ -249,6 +239,25 @@ test('the guard is gone after every end of a call', async (t) => {
     assert.ok(other)
     await userSends(acting, other)
   })
+})
+
+test('the guard is gone a moment after a page that leaves when the call ends stays after all', async (t) => {
+  const submitMs = 1_500
+  const acting = await startActing(t, { readyMs: 500, submitMs })
+  const page = await acting.open('/submit')
+  await page.evaluate(`document.getElementById('link').href = '/silent'`)
+  await acting.act([click('#link')])
+  const protocol = await page.context().newCDPSession(page)
+  await protocol.send('Page.stopLoading')
+  const stopped = performance.now()
+  await sleep(300)
+  await page.click('#save')
+  t.diagnostic(`pressed ${Math.round(performance.now() - stopped)} ms after the end of the way`)
+  await sleep(stopped + submitMs + 1_000 - performance.now())
+  assert.deepEqual([acting.site.posts, acting.questions], [[], []])
+  await page.click('#save')
+  await waitFor('the post of the second press', () => acting.site.posts.length === 1, 2_000)
+  await userSends(acting, page)
 })
 
 const GO = '<button id="go" type="button">Go</button>'
