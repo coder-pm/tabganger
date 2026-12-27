@@ -770,6 +770,61 @@ test('a page that comes while the engine looks at a challenge keeps the guard', 
   assert.deepEqual([looks, acting.questions.length, paths(acting)], [2, 1, ['/posted']])
 })
 
+test('a new page sends its form when the client has left during a challenge', async (t) => {
+  const acting = await start(t, { challengeLookMs: 1_000, challengeGraceMs: 8_000 })
+  const page = await acting.open(leadsTo(STAYS))
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  let isOut = false
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    const answer = await evaluate(work, argument)
+    if (Array.isArray(argument) && argument[1] === 'disarm' && isAtChallenge(page)) isOut = true
+    return answer
+  }) as Frame['evaluate']
+  const client = new AbortController()
+  const body = { actions: [click('#go'), wait(12_000)] }
+  const left = assert.rejects(acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal }), { name: 'AbortError' })
+  await waitFor('the guard to leave', () => isOut)
+  // Right after a look, so that the call still waits for the next one when the page comes.
+  await sleep(100)
+  client.abort()
+  await left
+  // The engine hears of it a moment later.
+  await sleep(100)
+  await page.goto(acting.site.url + given(`${FRAMED_ORDER}<script>setTimeout(() => ${send('order')}, 200)</script>`))
+  await waitFor('the post', () => acting.site.posts.length > 0)
+  assert.deepEqual([acting.questions, paths(acting)], [[], ['/posted']])
+})
+
+test('a page sends its form again after a call whose client left as the guard was leaving', async (t) => {
+  const acting = await start(t, { challengeLookMs: 1_000, challengeGraceMs: 8_000 })
+  const page = await acting.open(leadsTo(`${given(`${FRAMED_ORDER}<script>${SIGN}</script>`)}&challenge`))
+  const main = page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  const client = new AbortController()
+  let isLeaving = false
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    if (!isLeaving && Array.isArray(argument) && argument[1] === 'disarm' && isAtChallenge(page)) {
+      isLeaving = true
+      // The guard stays where a form is held in this moment.
+      await evaluate(send('order'))
+      client.abort()
+      await sleep(30)
+    }
+    return evaluate(work, argument)
+  }) as Frame['evaluate']
+  const body = { actions: [click('#go'), wait(12_000)] }
+  await assert.rejects(acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal }), { name: 'AbortError' })
+  assert.ok(isLeaving)
+  // The call ends with its next look at the latest.
+  await sleep(1_500)
+  // The form that was held then is gone with the call.
+  assert.deepEqual([acting.questions, paths(acting)], [[], []])
+  await evaluate(send('order'))
+  await waitFor('the post', () => acting.site.posts.length > 0, 5_000)
+  assert.deepEqual([acting.questions, paths(acting)], [[], ['/posted']])
+})
+
 test('a page that comes while the guard leaves has it in its frames too', async (t) => {
   const acting = await start(t, RARE)
   const page = await acting.open(leadsTo(STAYS))

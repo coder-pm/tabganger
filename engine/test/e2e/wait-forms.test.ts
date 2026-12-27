@@ -396,6 +396,30 @@ test('a wait goes on when a form is gone before the user could be asked', async 
     await acting.act([GO, WAIT], { timeoutMs: 20_000 })
     assert.ok(isBusy)
   })
+  await t.test('the page has taken its slow frame away', async () => {
+    const page = await acting.openNext(onGo('', `<iframe src="${otherSite(acting)}${given(FORM)}"></iframe>`))
+    const frame = page.frames()[1]
+    assert.ok(frame)
+    const evaluate = frame.evaluate.bind(frame) as Evaluate
+    let looks = 0
+    let isBusy = false
+    frame.evaluate = (async (work: unknown, argument?: unknown) => {
+      const name: unknown = Array.isArray(argument) ? argument[1] : null
+      // The first look is the one at the end of the click.
+      if (name === 'holds' && ++looks === 2) await evaluate('document.forms[0].requestSubmit()')
+      const answer = await evaluate(work, argument)
+      if (name === 'next' && !isBusy) {
+        isBusy = true
+        // The engine waits 2 seconds for the frame. The page takes it away before that.
+        await page.evaluate(`void setTimeout(() => { document.querySelector('iframe').remove(); document.body.append('Arrived') }, 1500)`)
+        // Not awaited: the browser has it before the next call of the engine.
+        evaluate('for (const end = Date.now() + 4000; Date.now() < end;);').catch(() => {})
+      }
+      return answer
+    }) as Frame['evaluate']
+    await acting.act([GO, WAIT], { timeoutMs: 12_000 })
+    assert.ok(isBusy)
+  })
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
 })
 
@@ -427,6 +451,39 @@ test('a wait ends with an error when the frame of a form does not say in time wh
         return answer
       }) as Frame['evaluate']
       await acting.fails(409, 'approval_stale', [GO, wait], { timeoutMs: 12_000 })
+      assert.ok(isBusy)
+      assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+    })
+  }
+})
+
+test('a wait ends with an error when the main page of an opened tab does not answer in time about a form', async (t) => {
+  const acting = await start(t)
+  const inFrame = given(`<iframe src="${otherSite(acting)}${given(FORM)}"></iframe>`)
+  const rows: Array<[string, string, string]> = [
+    ['the page has the form and its address does not come', given(FORM), 'question'],
+    ['a frame of the page has the form and the address of the page does not come', inFrame, 'question'],
+    ['the page has the form and its secret fields do not come', given(FORM), 'address'],
+  ]
+  for (const [what, address, last] of rows) {
+    await t.test(what, async (t) => {
+      const page = await acting.openNext(onGo(`open(${JSON.stringify(address)})`))
+      const failed = acting.fails(409, 'approval_stale', [GO, { type: 'wait', text: 'Never' }], { timeoutMs: 12_000 })
+      const tab = await waitFor('the tab', () => page.context().pages().find((one) => one !== page && one.url() === acting.site.url + address))
+      t.after(() => tab.close())
+      const frame = await waitFor('the frame of the form', () => tab.frames()[address === inFrame ? 1 : 0])
+      await frame.waitForSelector('form', { state: 'attached' })
+      // Until the click is over, so that the form is held in the wait.
+      await sleep(1_500)
+      let isBusy = false
+      watchCalls(frame, (name) => {
+        if (name !== last || isBusy) return
+        isBusy = true
+        // Not awaited: the browser has it before the next call of the engine.
+        tab.evaluate('for (const end = Date.now() + 2600; Date.now() < end;);').catch(() => {})
+      })
+      await frame.evaluate('document.forms[0].requestSubmit()')
+      await failed
       assert.ok(isBusy)
       assert.deepEqual([acting.questions, acting.site.posts], [[], []])
     })

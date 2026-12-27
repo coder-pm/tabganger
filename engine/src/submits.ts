@@ -199,6 +199,8 @@ export class Submits {
     this.#isLeaving = isLeaving
     this.#passChallenge = passChallenge
     if (asks) this.#guard(page)
+    // The call ends a moment after its signal. Nobody can be asked about a form of a page that comes in between.
+    job.signal.addEventListener('abort', () => void (this.#isOut && this.#endAllEarly()), { once: true })
   }
 
   #guard(page: Page): void {
@@ -220,7 +222,7 @@ export class Submits {
   /** A tab of the call has a new page. */
   #came(): void {
     this.#arrivals++
-    if (this.#isOut && !this.#over) this.#guardAgain()
+    if (this.#isOut && !this.#over && !this.#job.signal.aborted) this.#guardAgain()
   }
 
   #warn(): void {
@@ -232,6 +234,11 @@ export class Submits {
     const early = this.#early.get(page)
     this.#early.delete(page)
     await early?.end()
+  }
+
+  /** No new document gets the guard from now on. The pages stay known, so that the end of the call takes the guard out of them. */
+  #endAllEarly(): void {
+    for (const early of this.#early.values()) void early.end()
   }
 
   /**
@@ -561,8 +568,9 @@ export class Submits {
     const question = await this.#withElements(frame, beside.fields, (elements) => this.#readInTime(late, frame, 'question', beside.count, elements))
     // A frame that has said that the form is gone may be late with the rest.
     const before = await this.#addresses(frame, question ? late : undefined)
-    const secrets = await this.#secrets(frame.page())
-    if (!question || !before || !secrets) throw inWait && isLate ? lost() : gone()
+    const secrets = await this.#secrets(frame.page(), question && before ? late : undefined)
+    // One that was late can be gone by now, and its form with it.
+    if (!question || !before || !secrets) throw inWait && isLate && !this.#isGoing(frame) ? lost() : gone()
     const [page, inside] = before
     const { id, facts, hash } = question
     const { summary, url } = await submitSummary(withFields(facts, others, secrets), page, inside, new Slices(this.#step))
@@ -887,18 +895,22 @@ export class Submits {
     return this.#watched.get(page)?.leaving ?? this.#isLeaving()
   }
 
-  /** The values of the secret fields in all frames of the page. Null when the page itself does not answer. */
-  async #secrets(page: Page): Promise<string[] | null> {
+  /**
+   * The values of the secret fields in all frames of the page. Null when the page itself does not answer. `late` is
+   * called for the page itself.
+   */
+  async #secrets(page: Page, late?: () => void): Promise<string[] | null> {
+    const main = page.mainFrame()
     const frames = page.frames().filter((frame) => !isPartOfService(frame))
-    const answers = await Promise.all(frames.map((frame) => this.#read(frame, 'secrets')))
-    if (!answers[frames.indexOf(page.mainFrame())]) return null
+    const answers = await Promise.all(frames.map((frame) => this.#readInTime(frame === main ? late : undefined, frame, 'secrets')))
+    if (!answers[frames.indexOf(main)]) return null
     return answers.flatMap((secrets) => secrets ?? [])
   }
 
-  /** The addresses of the page and of the frame as they are right now. `late` is called for a frame inside of the page. */
+  /** The addresses of the page and of the frame as they are right now. `late` is called for each of the two. */
   async #addresses(frame: Frame, late?: () => void): Promise<[string, string] | null> {
     const main = frame.page().mainFrame()
-    const page = await this.#read(main, 'address')
+    const page = await this.#readInTime(late, main, 'address')
     const inside = frame === main ? page : await this.#readInTime(late, frame, 'address')
     return page === null || inside === null ? null : [page, inside]
   }

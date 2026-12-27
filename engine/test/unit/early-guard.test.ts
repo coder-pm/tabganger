@@ -274,16 +274,17 @@ test('a frame gets no session while the script is only for the page and gets one
   page.frames = () => [main, inside]
   early.use(1)
   await early.ready(1_000)
+  log.length = 0
   early.narrow()
   await early.ready(1_000)
-  log.length = 0
+  assert.deepEqual(log.splice(0).filter((line) => /add|detach/.test(line)), ['s2 detach', 's1 add 1 page only'])
   page.emit('framenavigated', inside)
   await early.ready(1_000)
   assert.deepEqual(log, [])
   early.use(2)
   await early.ready(1_000)
-  // Both have their sessions from before.
-  assert.deepEqual(log.filter((line) => /new|add/.test(line)), ['s1 add 2', 's2 add 2'])
+  // The page has its session from before.
+  assert.deepEqual(log.filter((line) => /new|add/.test(line)), ['s1 add 2', 's3 new', 's3 add 2'])
 })
 
 test('the session of a frame that ends while the script is only for the page is opened with the next guard', async () => {

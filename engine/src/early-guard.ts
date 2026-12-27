@@ -116,6 +116,8 @@ export class EarlyGuard {
   narrow(): void {
     if (this.#call === null || this.#over) return
     this.#isNarrow = true
+    // Each new page would leave the sessions of its frames open. `use` opens those that are missing.
+    for (const place of this.#places) if (place.frame !== this.#page.mainFrame() && this.#places.delete(place)) void takeAway(place)
     this.#registerAgain()
   }
 
