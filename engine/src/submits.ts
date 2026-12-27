@@ -196,6 +196,8 @@ export class Submits {
   /** The log knows that new documents get the guard late in this call. */
   #hasWarned = false
   #over = false
+  /** When this call began. */
+  readonly #since = Date.now()
 
   constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, cameAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
     this.asks = asks
@@ -231,7 +233,7 @@ export class Submits {
     const isLeaving = (): boolean => this.#leaves(page)
     const early = this.#early.get(page) ?? new EarlyGuard({ page, leaseMs: this.#leaseMs, isLeaving, warn: () => this.#warn(), came: () => this.#came() })
     this.#early.set(page, early)
-    const guard = new Guard({ page, isLeaving, until, waits: this.waits, early, lost })
+    const guard = new Guard({ page, isLeaving, until, waits: this.waits, early, lost, since: this.#since })
     this.#guards.set(page, guard)
     early.use(guard.call)
   }

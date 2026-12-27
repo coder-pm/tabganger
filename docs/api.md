@@ -680,6 +680,8 @@ A page can also change what is sent after the user allowed it. The engine checks
 
 When a frame does not answer at the end of a call, the engine can't take its guard out at once. It does so when the frame answers again. Until then the frame can hold a form that the user sends by hand. That ends by itself after the time that the call had left when the frame was last reached, plus 120 seconds or what was left of `approvalTimeoutMs`, plus 8 seconds and what was left of `challengeTimeoutMs`, plus half a second. With the default values this is about 5 minutes at most. With the largest values it is about 40 minutes. The tab stays open.
 
+A page that the browser kept for the way back and that was left during a call still has the guard when it is shown again after that call. The engine takes it out a moment later, after about 50 ms. A form that is sent in that moment is not sent.
+
 The mouse does not wait for a frame of another site that hangs. A turn of the wheel over such a frame does, so the action `scroll` can run out of time there.
 
 A form with a field that has the name of a built-in function, such as `getAttribute` or `parentNode`, can make actions and the content fail. Nothing is sent then without a question and no secret is shown.

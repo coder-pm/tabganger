@@ -211,9 +211,10 @@ export interface PageTools {
   /**
    * Puts the guard in for the call with this number, unless that call is over. It holds forms until this
    * moment and does nothing after it. Also guards the shadow roots of the forms. Returns how many forms
-   * it knows of.
+   * it knows of. `since` is the moment at which the call of the API began. What was in the page before it, an answer
+   * of the user or a form that was held, is dropped. A form that a kept page sends when it comes back is newer.
    */
-  arm(call: number, until: number, forms?: unknown[]): number
+  arm(call: number, until: number, forms?: unknown[], since?: number): number
   /** Ends what this question allowed. Returns whether it was stopped, because the page had changed it. */
   settle(id: number): boolean
   /**
@@ -845,7 +846,7 @@ ${PAGE_PRESSES}
   let frame = null
   /** A new page begins at another number, so that a question about the one before means nothing here. */
   let questions = Math.floor(Math.random() * 2 ** 50)
-  /** The question that counts: { id, one, shown, promise, resolve, went, changed }. */
+  /** The question that counts: { id, at, one, shown, promise, resolve, went, changed }. */
   let current = null
   /** The submit that may pass once. */
   let allowed = null
@@ -868,8 +869,10 @@ ${PAGE_PRESSES}
     event.stopImmediatePropagation()
   }
   const hold = (form, submitter) => {
-    const one = { form, button: submitter, submitter, field: null, sends: true, state: JSON.stringify(stateOf(submitter)) }
-    if (!held.some((other) => same(one, other))) held.push(one)
+    const one = { form, button: submitter, submitter, field: null, sends: true, state: JSON.stringify(stateOf(submitter)), at: Date.now() }
+    const known = held.find((other) => same(one, other))
+    if (known) known.at = one.at
+    else held.push(one)
   }
   const questionOf = (id) => (current?.id === id ? current : null)
   /** Ends the question and what it allowed. */
@@ -878,6 +881,25 @@ ${PAGE_PRESSES}
     clearWay()
     current?.resolve(current.went && !current.changed)
     current = null
+  }
+  /**
+   * When the browser has hidden the page for the last time, on the clock of the page. The browser notes it
+   * without an event, so a page that keeps the event pagehide from the guard can't keep this from it. The list of the
+   * browser ends after some entries, an observer gets them all.
+   */
+  let hiddenAt = -Infinity
+  /** When the user said yes, on the same clock. */
+  let allowedAt = 0
+  const noteHidden = (entries) => {
+    for (const { name, startTime } of entries) if (name === 'hidden') hiddenAt = Math.max(hiddenAt, startTime)
+  }
+  const hidings = PerformanceObserver.supportedEntryTypes.includes('visibility-state') ? new PerformanceObserver((list) => noteHidden(list.getEntries())) : null
+  hidings?.observe({ type: 'visibility-state', buffered: true })
+  /** A yes is over once the page has been away, also when the guard did not get the event pagehide. */
+  const endIfLeft = () => {
+    // The observer is told later than a listener of the page runs.
+    if (hidings) noteHidden(hidings.takeRecords())
+    if (allowed && allowedAt <= hiddenAt) closeQuestion()
   }
   /** Runs right after what goes on now. A page that is about to leave still gets to it. */
   const soon = (work) => {
@@ -896,6 +918,7 @@ ${PAGE_PRESSES}
     // An event that a script has made can pass both the window and a shadow root.
     if (seen.has(event) || Date.now() > until) return
     seen.add(event)
+    endIfLeft()
     const way = event.composedPath()
     const [form] = way
     if (!isForm(form)) {
@@ -957,9 +980,20 @@ ${PAGE_PRESSES}
   }
   /** For a call that asks nobody. */
   const onSeen = (event) => reached(event.composedPath()[0])
+  /**
+   * The page goes, for good or into the store of the browser. The guard stays in, see takeOut. What it held and what
+   * the user allowed end here, as they do at the end of a call that can still reach its page.
+   */
+  const onHide = (event) => {
+    // A script of the page can make this event.
+    if (!event.isTrusted) return
+    held = []
+    closeQuestion()
+  }
   /** Repeated all the time, because frames are written anew and shadow roots come and go. */
   const arm = (forms) => {
     listen(window, 'submit', onSubmit)
+    listen(window, 'pagehide', onHide)
     // The event of a form in a shadow root does not come out of it.
     const trees = new Set([document, ...roots, ...forms.map(rootOf).filter(hostOf)])
     let known = 0
@@ -1010,6 +1044,7 @@ ${PAGE_PRESSES}
    */
   const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
+    ignore(window, 'pagehide', onHide)
     for (const root of roots) ignore(root, 'submit', onSubmit)
     roots.clear()
     held = []
@@ -1048,6 +1083,7 @@ ${PAGE_PRESSES}
   const isAsShown = ({ one, shown }) => isThere(one) && shown === everything(one)
   const isAsHeld = ({ state, submitter }) => state === undefined || state === JSON.stringify(stateOf(submitter))
   const answer = (one) => {
+    endIfLeft()
     // A form with the method "dialog" closes its dialog and sends nothing.
     found = one?.form && one.sends && methodOf(one.form, one.submitter) === 'DIALOG' ? null : one
     return { kind: found ? 'submit' : 'other', allowed: Boolean(found && allowed && same(found, allowed)), sends: Boolean(found?.sends) }
@@ -1301,7 +1337,7 @@ ${PAGE_PRESSES}
       const list = listOf(one)
       const facts = describeAll(one, list)
       const shown = everything(one, facts)
-      current = { id: ++questions, one, shown, ...Promise.withResolvers(), went: false, changed: false }
+      current = { id: ++questions, at: Date.now(), one, shown, ...Promise.withResolvers(), went: false, changed: false }
       const secrets = new Set()
       for (const [n, field] of facts.fields.entries()) {
         if (secrets.size > ${MAX_SECRETS}) break
@@ -1330,6 +1366,7 @@ ${PAGE_PRESSES}
       if (!question || !isAsShown(question) || !isAsHeld(question.one)) return false
       const { one } = question
       allowed = { ...one, sent: sentBy(one), letters: new Set([...letters, ...lettersIn(countedFor(one))]), beside: besideForm(one) }
+      allowedAt = performance.now()
       return true
     },
     confirm(id, press) {
@@ -1353,8 +1390,12 @@ ${PAGE_PRESSES}
       const { went, changed } = questionOf(id) ?? {}
       return Boolean(went && !changed)
     },
-    arm(call, time, forms = []) {
+    arm(call, time, forms = [], since = 0) {
       if (call <= ended || call < owner) return 0
+      // A page that the browser kept can come back with what an earlier call has left in it.
+      held = held.filter((one) => one.at >= since)
+      if (current && current.at < since) closeQuestion()
+      endIfLeft()
       owner = call
       until = time
       return arm(forms)
@@ -1382,7 +1423,7 @@ ${PAGE_PRESSES}
       unwatchParked()
       if (went) return 'sent'
       if (!holds || !isHere(one.form)) return 'gone'
-      if (!held.some((other) => same(one, other))) held.unshift(one)
+      if (!held.some((other) => same(one, other))) held.unshift({ ...one, at: Date.now() })
       return 'held'
     },
     holds: () => held.length > 0,

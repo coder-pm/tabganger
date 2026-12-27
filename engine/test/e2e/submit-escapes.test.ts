@@ -237,6 +237,7 @@ test('a form that would go to another window than before the question is not sen
     ['a new default target and a button with an empty one', FORM.replace('id="s"', 'id="s" formtarget=""'), adds(NEW_TAB)],
     ['a new default target and a form with an empty one', FORM.replace('id="f"', 'id="f" target=""'), adds(NEW_TAB)],
     ['a new default target behind an element of that name in an image', `<svg><base target="_self"></base></svg>${FORM}`, adds(NEW_TAB, 'document.body')],
+    ['a new default target in front of the one that counted', `<base target="_self">${FORM}`, `document.head.insertAdjacentHTML('afterbegin', '${NEW_TAB}')`],
     ['a new default target in the frame of the form', FRAMED, adds('<base target="_top">', `document.getElementById('i').contentDocument.head`)],
   ] as const) {
     await t.test(what, async () => {
@@ -258,6 +259,7 @@ test('a form that goes to the same window as before the question is sent', async
     ['a default target that says what counts without one', FORM, adds('<base target="_self">'), inPage],
     ['a new default target and a form with its own', `${FORM.replace('id="f"', 'id="f" target="x"')}<iframe name="x"></iframe>`, adds(NEW_TAB), inFrame],
     ['a base without a target', FORM, adds('<base href="/">'), inPage],
+    ['a new default target behind an empty one', `<base target="">${FORM}`, adds(NEW_TAB, 'document.body'), inPage],
     ['a base in a shadow root', `${FORM}<div id="h"></div>`, `document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '${NEW_TAB}'`, inPage],
     ['a new default target in the page around the frame of the form', FRAMED, adds(NEW_TAB), inFrame],
   ] as const) {
@@ -377,10 +379,164 @@ test('a form is held in a page that leaves and comes back in one call', async (t
   await asksFirst(acting, [click('#link'), click('#go'), wait(1_000)])
 })
 
+const SEND = `by('f').requestSubmit(by('s'))`
+/** The next page. Its button goes back to the one before. */
+const BACK = scripted(`<button id="back" type="button">Back</button>`, `by('back').onclick = () => history.back()`)
+const NEXT = `location = ${JSON.stringify(BACK)}`
+/** Runs this when the browser shows the page that it has kept. A page that is loaded anew never does it. */
+const whenBack = (script: string): string => `addEventListener('pageshow', (event) => { if (event.persisted) { ${script} } });`
+const SENDS_LATER = whenBack(`setTimeout(() => ${SEND}, 1000)`)
+/** The first press of Save sends nothing and goes to the next page. */
+const leaves = (next = NEXT): string => `let hasLeft = false; by('s').onclick = (event) => { if (hasLeft) return; hasLeft = true; event.preventDefault(); ${next} };`
+const appears = (selector: string): object => ({ type: 'wait', selector })
+const goBack = [appears('#back'), click('#back')]
+/** Far longer than a page needs to send its form. The answer no ends the call and the wait with it. */
+const LONG = wait(5_000)
+
+/** Marks the page, so that `isKept` can tell it from one that was loaded anew. */
+const mark = (page: Page): Promise<unknown> => page.evaluate('globalThis.kept = true')
+const isKept = (page: Page): Promise<unknown> => page.evaluate('globalThis.kept === true')
+
+/** Runs the actions and answers yes to their first question. The page goes to the next one and nothing is sent. */
+async function leavesWithYes(acting: Acting, page: Page, actions: object[]): Promise<void> {
+  const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+  const call = acting.act(actions)
+  await acting.answer(await acting.question(asked), true)
+  await call
+  await page.locator('#back').waitFor()
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 1, posts])
+}
+
+/** Runs the actions in one call, answers yes to the first question and no to the one that has to come after it. */
+async function asksAgain(acting: Acting, actions: object[]): Promise<void> {
+  const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+  const denied = acting.fails(403, 'approval_denied', actions)
+  await acting.answer(await acting.question(asked), true)
+  await acting.answer(await acting.question(asked + 1), false)
+  await denied
+  await sleep(100)
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 2, posts])
+}
+
+test('a yes that was not used is gone when its page comes back', async (t) => {
+  const framed = scripted(FORM, leaves(`top.${NEXT}`) + SENDS_LATER)
+  for (const [what, html, before, after, isOneCall] of [
+    ['and the page sends the form in a later call', scripted(FORM, leaves() + SENDS_LATER), [], [LONG], false],
+    ['and a later call clicks the button again', scripted(FORM, leaves()), [], [appears('#s'), click('#s')], false],
+    ['and the page sends the form in the same call', scripted(FORM, leaves() + SENDS_LATER), [], [LONG], true],
+    ['and a later call presses a button that sends no form', scripted(`<input id="t"><button id="s" type="button">Save</button>`, `by('s').onclick = () => { ${NEXT} }`), [{ type: 'type', selector: '#t', text: 'hello' }], [appears('#s'), click('#s')], false],
+    ['and the form is in a frame that moved the whole page on', given(`<iframe src="${framed}"></iframe>`), [], [LONG], false],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const acting = await start(t)
+      const page = await acting.open(html)
+      await mark(page)
+      const first = [...before, { type: 'click', ref: await acting.ref('button', 'Save') }]
+      if (isOneCall) await asksAgain(acting, [...first, ...goBack, ...after])
+      else {
+        await leavesWithYes(acting, page, first)
+        await asksFirst(acting, [...goBack, ...after])
+      }
+      assert.equal(await isKept(page), true)
+    })
+  }
+})
+
+/** The page keeps every event about its leaving from all listeners that come after this script. */
+const SILENT = `const silence = (event) => event.stopImmediatePropagation(); addEventListener('pagehide', silence, true); for (const type of ['visibilitychange', 'freeze', 'resume']) document.addEventListener(type, silence, true);`
+
+test('a yes that was not used is gone when its page kept the news of its leaving to itself', async (t) => {
+  const sendsAtOnce = whenBack(`if (hasLeft) ${SEND}`)
+  const again = [appears('#s'), click('#s')]
+  // The other page comes back by itself.
+  const returns = given(`<script>addEventListener('pageshow', () => setTimeout(() => history.back(), 50))</script>`)
+  const wanders = `let returns = 0; const wander = () => { if (returns < 30) by('away').click(); else document.title = 'returned' }; ${whenBack(`returns++; if (returns <= 30) setTimeout(wander, 50)`)} ${onGo('wander()')}`
+  for (const [what, script, after, isOneCall, hasWandered] of [
+    ['and the page sends the form at once in a later call', sendsAtOnce, [LONG], false, false],
+    ['and the page sends the form at once in the same call', sendsAtOnce, [LONG], true, false],
+    ['and the same call clicks the button again', '', again, true, false],
+    ['and the page sends the form a second later', SENDS_LATER, [LONG], false, false],
+    ['and it had left and come back 30 times before', wanders + sendsAtOnce, [LONG], false, true],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const acting = await start(t)
+      const page = await acting.open(scripted(`<script>${SILENT}</script>${FORM}${GO}<a id="away" href="${returns}">Away</a>`, leaves() + script))
+      await mark(page)
+      if (hasWandered) {
+        await page.evaluate(`document.getElementById('go').click()`)
+        await waitFor('the last return', async () => (await page.title().catch(() => '')) === 'returned', 60_000)
+      }
+      if (isOneCall) await asksAgain(acting, [click('#s'), ...goBack, ...after])
+      else {
+        await leavesWithYes(acting, page, [click('#s')])
+        await asksFirst(acting, [...goBack, ...after])
+      }
+      assert.equal(await isKept(page), true)
+    })
+  }
+})
+
+test('a form that a page sent on its way out is dropped when the page comes back', async (t) => {
+  // Nobody answers a question that should not come.
+  const acting = await start(t, { approvalMs: 2_000 })
+  // Shows that the page has tried it.
+  const sends = `document.title = 'sent'; ${SEND}`
+  for (const [what, script, isOneCall] of [
+    ['in a later call, sent by the handler of the click', onGo(`${sends}; ${NEXT}`), false],
+    // Added at the click, so that it runs after the listener of the guard.
+    ['in a later call, sent at pagehide', onGo(`addEventListener('pagehide', () => { ${sends} }); ${NEXT}`), false],
+    ['in a later call, sent at visibilitychange', `document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { ${sends} } }); ${onGo(NEXT)}`, false],
+    ['in the same call, sent by the handler of the click', onGo(`${sends}; ${NEXT}`), true],
+  ] as const) {
+    await t.test(what, async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      const page = await acting.openNext(scripted(FORM + GO, script))
+      await mark(page)
+      const back = [...goBack, appears('#s'), wait(1_000)]
+      if (isOneCall) await acting.act([click('#go'), ...back])
+      else {
+        await acting.act([click('#go')])
+        await page.locator('#back').waitFor()
+        await acting.act(back)
+      }
+      assert.deepEqual([await isKept(page), await page.title()], [true, 'sent'])
+      assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked, posts])
+    })
+  }
+})
+
+test('a form that a kept page sends when a later call brings it back is asked about', async (t) => {
+  const acting = await start(t)
+  for (const [what, script] of [
+    ['at pageshow', whenBack(SEND)],
+    ['right after pageshow', whenBack(`setTimeout(() => ${SEND}, 0)`)],
+    ['at pageshow and before on its way out', `document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') ${SEND} }); ${whenBack(SEND)}`],
+  ] as const) {
+    await t.test(what, async () => {
+      const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+      const page = await acting.openNext(scripted(`${FORM}<a id="link" href="${BACK}">Next</a>`, script))
+      await acting.act([click('#link')])
+      await page.locator('#back').waitFor()
+      const call = acting.act([...goBack, wait(1_500)])
+      await acting.answer(await acting.question(asked), true)
+      await call
+      await waitFor('the post', () => acting.site.posts.length > posts)
+      await sleep(300)
+      assert.deepEqual([acting.questions.length, acting.site.posts.slice(posts)], [asked + 1, [{ path: '/posted', body: 't=1&act=save' }]])
+    })
+  }
+})
+
 test('a form is held after a script says that the page goes', async (t) => {
   const acting = await start(t)
   await acting.open(scripted(FORM + GO, onGo(`dispatchEvent(new Event('pagehide')); by('f').requestSubmit(by('s'))`)))
   await asksFirst(acting, [click('#go')])
+})
+
+test('what the user allows is sent when a script says that the page goes', async (t) => {
+  const acting = await start(t)
+  await acting.open(given(FORM))
+  assert.deepEqual(await allowed(acting, `dispatchEvent(new Event('pagehide'))`), SENT)
 })
 
 test('a page that said it would leave and stayed is still guarded later in the call', async (t) => {

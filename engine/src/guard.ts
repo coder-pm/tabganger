@@ -31,6 +31,8 @@ interface Options {
   early: EarlyGuard
   /** Called when a frame that was too slow for `leave` says that it still held a form. */
   lost: () => void
+  /** When the call of the API began. */
+  since: number
 }
 
 /** What the last search in a frame and the frames inside of it has found. */
@@ -69,16 +71,18 @@ export class Guard {
   readonly #waits: FrameWaits
   readonly #early: EarlyGuard
   readonly #lost: () => void
+  readonly #since: number
   readonly #beat: NodeJS.Timeout
   #over = false
 
-  constructor({ page, isLeaving, until, waits, early, lost }: Options) {
+  constructor({ page, isLeaving, until, waits, early, lost, since }: Options) {
     this.#page = page
     this.isLeaving = isLeaving
     this.#until = until
     this.#waits = waits
     this.#early = early
     this.#lost = lost
+    this.#since = since
     page.on('framenavigated', this.#arrived)
     this.#beat = setInterval(this.#round, BEAT_MS)
     this.#round()
@@ -186,7 +190,7 @@ export class Guard {
         if (this.#over) return true
         try {
           if (!this.#forms.has(frame)) this.#forms.set(frame, 0)
-          this.#forms.set(frame, await callPage(frame, 'arm', this.call, this.#until()))
+          this.#forms.set(frame, await callPage(frame, 'arm', this.call, this.#until(), [], this.#since))
           return true
         } catch {
           // The frame is changing, so it is asked again, or it is gone.
@@ -242,8 +246,8 @@ export class Guard {
         if (this.#over) return
         const known = await frame.$$eval(
           'form',
-          (forms, [key, call, until]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, until, forms),
-          [TOOLS_KEY, this.call, this.#until()] as const,
+          (forms, [key, call, until, since]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, until, forms, since),
+          [TOOLS_KEY, this.call, this.#until(), this.#since] as const,
         )
         this.#forms.set(frame, known ?? 0)
       }),

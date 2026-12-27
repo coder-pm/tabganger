@@ -285,6 +285,51 @@ test('what is held when the guard goes out is dropped', async (t) => {
   assert.deepEqual(await outcome(), [0, false])
 })
 
+test('a later call drops what was in the page before it began', async (t) => {
+  type Guarded = Awaited<ReturnType<typeof guarded>>
+  /** A moment that is well apart from what comes before it and after it. */
+  const moment = async (): Promise<number> => {
+    await sleep(50)
+    const now = Date.now()
+    await sleep(50)
+    return now
+  }
+  const armSince = ({ frame }: Guarded, since: number): Promise<number> => callPage(frame, 'arm', 2, Date.now() + 60_000, [], since)
+  for (const [what, work, holds] of [
+    ['a form that was held', async (page: Guarded) => {
+      await page.send()
+      await armSince(page, await moment())
+    }, false],
+    ['an answer of the user', async (page: Guarded) => {
+      await page.allowed()
+      await armSince(page, await moment())
+      await page.send()
+    }, true],
+    ['but not a form that was held after it began', async (page: Guarded) => {
+      const began = await moment()
+      await page.send()
+      await armSince(page, began)
+    }, true],
+    ['but not a form that was sent once more after it began', async (page: Guarded) => {
+      await page.send()
+      const began = await moment()
+      await page.send()
+      await armSince(page, began)
+    }, true],
+    ['but nothing when it does not say when it began', async (page: Guarded) => {
+      await page.send()
+      await moment()
+      await page.arm(2)
+    }, true],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const page = await guarded(t)
+      await work(page)
+      assert.deepEqual(await page.outcome(), [0, holds])
+    })
+  }
+})
+
 test('the end of an older call leaves the guard of a newer one', async (t) => {
   for (const [what, calls] of [
     ['the newer one came last', [1, 2]],
