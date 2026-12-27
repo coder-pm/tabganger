@@ -47,7 +47,7 @@ interface Allowed {
   id: number
   /** Of the page and the frame when the user was asked. */
   addresses: string
-  passed: Promise<boolean | null>
+  passed: Promise<boolean | 'out' | null>
   /** The engine has done something in the page since then, so the form can be on its way. */
   isPressed: boolean
   /** What the question showed of other frames. */
@@ -164,6 +164,8 @@ export class Submits {
    * the call running while nobody is there to answer.
    */
   #leftMs: number | null
+  /** The page changed a form that the user had allowed and the guard could not keep it from going. */
+  #hasEscaped = false
   /** A form has gone out in this call. */
   #sent = false
   /** The frame that watches for the submit of a form. */
@@ -649,8 +651,9 @@ export class Submits {
     }
   }
 
-  #noteSent(has: boolean | null): void {
+  #noteSent(has: boolean | 'out' | null): void {
     if (has) this.#sent = true
+    if (has === 'out') this.#hasEscaped = true
   }
 
   /**
@@ -664,6 +667,7 @@ export class Submits {
 
   /** The error for a page that is not as it was when the user was asked. */
   stale(): ApiError {
+    if (this.#hasEscaped) return new ApiError('approval_stale', ESCAPED)
     return new ApiError('approval_stale', !this.#wasOut ? STALE : this.#wasHanded ? UNKNOWN : UNSURE)
   }
 
@@ -690,12 +694,12 @@ export class Submits {
     if (this.#sent || !allowed) return this.#sent
     // Nothing is allowed any more after this, so the answer stays true.
     callPage(allowed.frame, 'settle', allowed.id).catch(() => {})
-    let has: boolean | null = null
+    let has: boolean | 'out' | null = null
     const told = allowed.passed.then((value) => {
       has = value
     })
     await within(told, SENT_LIMIT_MS)
-    return has ?? allowed.isPressed
+    return Boolean(has ?? allowed.isPressed)
   }
 
   /** Whether the user has allowed a form and the engine does not know that it was held back. */
@@ -715,8 +719,12 @@ export class Submits {
     this.#sentInWait = this.#wasOut = this.#wasHanded = this.#hadPassed = false
     if (this.#allowed) {
       const { frame, id, passed } = this.#allowed
-      if (await this.#read(frame, 'settle', id)) throw this.stale()
+      const settled = await this.#read(frame, 'settle', id)
+      if (settled === 'out') this.#noteSent(settled)
+      if (settled) throw this.stale()
       if (await this.#soon(passed)) sent = true
+      // A page that the changed form has taken away could only say so before it went.
+      if (this.#hasEscaped) throw this.stale()
       this.#allowed = null
     }
     sent = (await this.#askAboutHeld(settle, true)).sent || sent
@@ -811,8 +819,9 @@ export class Submits {
     await this.#step(() => this.#giveGesture(frame))
     if (this.#leaves(frame.page())) throw this.stale()
     const outcome = await this.input(() => this.#read(frame, 'release', id))
+    if (outcome === 'out') this.#noteSent(outcome)
     // Without an outcome the page has left, with the form or without it.
-    if (outcome === 'stale' || (outcome === null && !(await this.#soon(passed)))) throw this.stale()
+    if (outcome === 'stale' || outcome === 'out' || (outcome === null && !(await this.#soon(passed)))) throw this.stale()
     return outcome !== 'refused'
   }
 
@@ -936,7 +945,7 @@ export class Submits {
   }
 
   /** What a page that has just left has said. False when it has said nothing. */
-  async #soon(answer: Promise<boolean | null>): Promise<boolean> {
+  async #soon(answer: Promise<boolean | 'out' | null>): Promise<boolean> {
     let result = false
     const answered = answer.then((value) => {
       result = value === true
@@ -1093,6 +1102,9 @@ async function frameOf(element: ElementHandle): Promise<Frame> {
 }
 
 const STALE = 'The form or the page changed after the user was asked. Nothing was sent. Read the content again, then try again.'
+
+const ESCAPED =
+  'The page changed the form after the user was asked and the engine could not hold it back, so the changed form can have been sent. Read the content before you do anything else.'
 
 const UNKNOWN =
   'The page was with the user because of a check, so the engine does not know whether the form that the user had allowed was sent. Read the content before you do anything else.'

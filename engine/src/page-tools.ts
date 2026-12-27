@@ -204,8 +204,11 @@ export interface PageTools {
   confirmCounted(count: CountOptions, hash: number | null, press: number): boolean
   /** Whether this question is the open one of the document and its form is still in the page. */
   asks(id: number): boolean
-  /** Resolves to true when the page got what this question allowed and to false when that is over before. */
-  passed(id: number): Promise<boolean>
+  /**
+   * Resolves to true when the page got what this question allowed and to false when that is over before. `out`: the
+   * page changed the form after that and the guard could not keep it from going.
+   */
+  passed(id: number): Promise<boolean | 'out'>
   /** Whether that has happened by now. */
   hasPassed(id: number): boolean
   /**
@@ -215,8 +218,11 @@ export interface PageTools {
    * of the user or a form that was held, is dropped. A form that a kept page sends when it comes back is newer.
    */
   arm(call: number, until: number, forms?: unknown[], since?: number): number
-  /** Ends what this question allowed. Returns whether it was stopped, because the page had changed it. */
-  settle(id: number): boolean
+  /**
+   * Ends what this question allowed. Returns whether it was stopped, because the page had changed it. `out`: it had
+   * changed it and the guard could not keep it from going.
+   */
+  settle(id: number): Promise<boolean | 'out'>
   /**
    * The same when the guard comes out for a while. If there is a form and it has not gone out, the page watches
    * from now on whether it does.
@@ -232,9 +238,10 @@ export interface PageTools {
   next(): 'held' | 'lost' | 'none'
   /**
    * Sends the form that was held. `refused`: the browser did not send it, for example because of an
-   * empty field. `stale`: it is not what the user has allowed any more.
+   * empty field. `stale`: it is not what the user has allowed any more. `out`: the same, and the guard could not keep
+   * it from going.
    */
-  release(id: number): 'sent' | 'refused' | 'stale'
+  release(id: number): Promise<'sent' | 'refused' | 'stale' | 'out'>
   /** Sends the next form that was held. For a challenge that sends its own, about which nobody is asked. */
   letGo(): void
   /** How long the page has been there, in milliseconds. */
@@ -715,13 +722,13 @@ export const PAGE_TOOLS = String.raw`(() => {
   const methodOf = (form, button) => (sets(button, 'formmethod') ? button.formMethod : formMethodOf(form)).toUpperCase()
 
   /** The default of the page for forms without a target. The browser takes only its own element, also when the page has one of the same name in an image. */
-  const baseTarget = () => {
-    const base = [...all(document, 'base[target]')].find((node) => isA(node, 'base'))
+  const baseTarget = (page) => {
+    const base = [...all(page, 'base[target]')].find((node) => isA(node, 'base'))
     return base ? attribute(base, 'target') : ''
   }
   /** The window that the form goes to. For the browser an empty target of the form or of the button is none. */
-  const windowOf = (form, button) => {
-    const target = (sets(button, 'formtarget') ? button.formTarget : formTargetOf(form)) || baseTarget() || '_self'
+  const windowOf = (form, button, page = document) => {
+    const target = (sets(button, 'formtarget') ? button.formTarget : formTargetOf(form)) || baseTarget(page) || '_self'
     return /^_(self|blank|parent|top)$/i.test(target) ? target.toLowerCase() : target
   }
   /** Also a part of what is sent, but not of the question. */
@@ -797,7 +804,8 @@ export const PAGE_TOOLS = String.raw`(() => {
   const describeAll = (one, list = listOf(one)) => ({
     target: one.form && targetOf(one.form, one.button),
     method: one.form && methodOf(one.form, one.button),
-    button: describeButton(one.button),
+    // The browser leaves a disabled button out.
+    button: describeButton(one.button && matches(one.button, ':disabled') ? null : one.button),
     fields: list.map(describeListed),
     ...(one.post ? { post: true, pressed: describePressed(one.pressed) } : {}),
   })
@@ -871,7 +879,8 @@ ${PAGE_PRESSES}
   const hold = (form, submitter) => {
     const one = { form, button: submitter, submitter, field: null, sends: true, state: JSON.stringify(stateOf(submitter)), at: Date.now() }
     const known = held.find((other) => same(one, other))
-    if (known) known.at = one.at
+    // The page has sent it again, so what counts is the form as it is now.
+    if (known) Object.assign(known, one)
     else held.push(one)
   }
   const questionOf = (id) => (current?.id === id ? current : null)
@@ -913,6 +922,37 @@ ${PAGE_PRESSES}
   const reached = (form) => {
     if (expecting?.form === form) expecting.resolve(true)
   }
+  /**
+   * Ends the way of a form to its answer before the browser begins it. The ways of the frames inside of that window
+   * end with it, and so does what the window still loads. Returns false when the answer goes where the guard can't
+   * reach: a new tab, another tab or a window of another site.
+   */
+  const endMove = (form, submitter) => {
+    const page = documentOf(form)
+    const view = page.defaultView
+    // A form of a document without a window is not sent.
+    if (!view) return true
+    const name = windowOf(form, submitter, page)
+    if (name === '_blank') return false
+    const goals = new Map([['_self', view], ['_parent', view.parent], ['_top', view.top]])
+    const hasName = (one) => {
+      try {
+        return one.name === name || [...Array(one.length).keys()].some((n) => hasName(one[n]))
+      } catch {
+        return false
+      }
+    }
+    try {
+      // A window with a name can be anywhere in the tab.
+      const goal = goals.get(name) ?? view.top
+      goal.stop()
+      // The browser library waits for the new page that the press had announced for the tab. This ends its wait.
+      if (goal === view.top) goal.history.replaceState(goal.history.state, '')
+      return goals.has(name) || hasName(view.top)
+    } catch {
+      return false
+    }
+  }
 
   const onSubmit = (event) => {
     // An event that a script has made can pass both the window and a shadow root.
@@ -931,6 +971,8 @@ ${PAGE_PRESSES}
     const isDialog = closes()
     const { sent, letters, post, pressed } = allowed ?? {}
     const question = current
+    /** Whether the second look below has run. */
+    let looked = true
     const isAsAllowed = () => isSame(sent, sentBy({ form, submitter, post, pressed }), letters)
     if (!isDialog) {
       const isItsButton = post ? submitter === null || (isSubmit(submitter) && submitter.form === form) : allowed?.submitter === submitter
@@ -942,9 +984,24 @@ ${PAGE_PRESSES}
       const listed = countedFor(allowed)
       allowed = null
       question.went = true
+      looked = false
+      // The browser puts together what it sends right after the event. What the page does later is not in it. A
+      // script of the page can ask for this event too, so only the first one after the event counts.
+      let wasAsAllowed = null
+      const onData = (now) => {
+        if (now.isTrusted && event.eventPhase === Event.NONE && now.composedPath()[0] === form) wasAsAllowed ??= isAsAllowed()
+      }
+      for (const node of [window, form]) listen(node, 'formdata', onData)
       soon(() => {
+        for (const node of [window, form]) ignore(node, 'formdata', onData)
+        // The page kept the event from the second look below, or wrote itself anew, and did not stop the submit. A
+        // page that was written anew has lost the listener, so the form is looked at as it is now.
+        if (!looked && !event.defaultPrevented && !(wasAsAllowed ?? isAsAllowed())) {
+          question.changed = true
+          question.isOut = !endMove(form, submitter)
+        }
         if (!question.changed) endCount(listed)
-        question.resolve(!question.changed)
+        question.resolve(question.isOut ? 'out' : !question.changed)
       })
     }
     reached(form)
@@ -963,6 +1020,7 @@ ${PAGE_PRESSES}
       // A page can send the same event once more, which says nothing about the form that went.
       each(ignore)
       ways.delete(event)
+      looked = true
       if (isDialog ? closes() : isAsAllowed()) return
       stop(event)
       if (isDialog) hold(form, submitter)
@@ -987,6 +1045,16 @@ ${PAGE_PRESSES}
   const onHide = (event) => {
     // A script of the page can make this event.
     if (!event.isTrusted) return
+    // A frame goes in the middle of a submit only when a handler of that submit takes it away. The second look goes
+    // with the frame, so the form does not go out.
+    for (const going of ways.keys()) {
+      if (going.eventPhase === Event.NONE) continue
+      going.preventDefault()
+      // The browser does not let a passive listener do that. The form can be in another window by now, and the guard
+      // of that one ends its way.
+      const [form] = going.composedPath()
+      if (!going.defaultPrevented) documentOf(form).defaultView?.[key]?.endSoon(form, going.submitter)
+    }
     held = []
     closeQuestion()
   }
@@ -1386,6 +1454,8 @@ ${PAGE_PRESSES}
       return question !== null && isHere(question.one.form)
     },
     passed: (id) => questionOf(id)?.promise ?? false,
+    /** For the guard of a frame that goes while a submit of its form is under way. */
+    endSoon: (form, submitter) => soon(() => endMove(form, submitter)),
     hasPassed(id) {
       const { went, changed } = questionOf(id) ?? {}
       return Boolean(went && !changed)
@@ -1400,11 +1470,13 @@ ${PAGE_PRESSES}
       until = time
       return arm(forms)
     },
-    settle(id) {
+    async settle(id) {
       const question = questionOf(id)
       if (!question) return false
-      closeQuestion()
-      return question.changed
+      // The look in the task after the event can still find another form.
+      if (question.went) await question.promise
+      if (questionOf(id)) closeQuestion()
+      return question.isOut ? 'out' : question.changed
     },
     park(id) {
       const question = questionOf(id)
@@ -1439,7 +1511,7 @@ ${PAGE_PRESSES}
       found = one
       return 'held'
     },
-    release(id) {
+    async release(id) {
       const question = questionOf(id)
       if (!question) return 'stale'
       try {
@@ -1448,7 +1520,9 @@ ${PAGE_PRESSES}
           if (!allowed || !isAsHeld(question.one)) return 'stale'
           HTMLFormElement.prototype.requestSubmit.call(question.one.form, question.one.submitter)
         }
-        return question.changed ? 'stale' : question.went ? 'sent' : 'refused'
+        // The look in the task after the event can still find another form.
+        if (question.went) await question.promise
+        return question.isOut ? 'out' : question.changed ? 'stale' : question.went ? 'sent' : 'refused'
       } catch {
         // The button does not send this form any more.
         return 'stale'
