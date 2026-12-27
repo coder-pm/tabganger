@@ -5,19 +5,38 @@ import {
   fchmodSync,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { FatalError } from './errors.ts'
 import { MIN_TOKEN_LENGTH } from './protocol.ts'
 
 /** Reads the token of standalone mode. Creates the file with a fresh token if it is missing. */
 export function readOrCreateToken(file: string): string {
-  return readToken(file, true)
+  const token = readToken(file, true)
+  removeLeftovers(file)
+  return token
+}
+
+/** A start that was ended while it made the file can have left its unfinished one. Another start may be writing a young one. */
+function removeLeftovers(file: string): void {
+  const folder = dirname(file)
+  try {
+    for (const name of readdirSync(folder)) {
+      if (!name.startsWith(basename(file)) || !TEMPORARY.test(name.slice(basename(file).length))) continue
+      const path = join(folder, name)
+      const entry = lstatSync(path)
+      if (entry.isFile() && Date.now() - entry.mtimeMs > LEFTOVER_MS) rmSync(path, { force: true })
+    }
+  } catch {
+    // The token is read. A leftover that stays does no harm.
+  }
 }
 
 function readToken(file: string, creates: boolean): string {
@@ -60,6 +79,8 @@ export function createToken(file: string): string {
 
 /** What the name of the file that is written first has behind the name of the token file. */
 export const TEMPORARY = /^\.[0-9a-f]{16}\.tmp$/
+/** No start takes that long to put its file in place. */
+const LEFTOVER_MS = 60_000
 
 /** Puts a whole file in place, so that nobody reads half of it. Returns false when one is there already. */
 function putFile(file: string, content: string): boolean {
@@ -76,7 +97,8 @@ function putFile(file: string, content: string): boolean {
   } finally {
     rmSync(temporary, { force: true })
   }
-  // The file system has no hard links.
+  // The file system has no hard links. This way the file is empty for a moment, so another start at that moment can
+  // still read it too early.
   try {
     writeNew(file, content)
     return true

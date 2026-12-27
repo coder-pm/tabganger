@@ -58,7 +58,8 @@ export function checkDataFolder(paths: DataPaths, tokenFile = paths.tokenFile): 
   const tokens = [paths.tokenFile, tokenFile].map(inRealFolder)
   const harmless = [...tokens, ...[paths.browsersDir, join(paths.dataDir, '.DS_Store')].map(inRealFolder)]
   // Another start that makes the token at this moment has the unfinished file beside it.
-  const isBeingMade = (path: string): boolean => tokens.some((token) => path.startsWith(token) && TEMPORARY.test(path.slice(token.length)))
+  const isBeingMade = (path: string): boolean =>
+    tokens.some((token) => path.startsWith(token) && TEMPORARY.test(path.slice(token.length))) && isFile(path)
   const isForeign = (path: string): boolean => !harmless.includes(path) && !isBeingMade(path)
   if (entries.some((entry) => isForeign(inRealFolder(join(paths.dataDir, entry))))) {
     throw new FatalError(
@@ -66,6 +67,15 @@ export function checkDataFolder(paths: DataPaths, tokenFile = paths.tokenFile): 
       `The folder ${paths.dataDir} holds other files, so the engine does not use it as its data folder. Choose an empty or new folder.`,
       2,
     )
+  }
+}
+
+function isFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile()
+  } catch {
+    // Gone in the meantime, as an unfinished file is a moment later.
+    return true
   }
 }
 

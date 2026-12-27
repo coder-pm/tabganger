@@ -228,6 +228,8 @@ function readList(file: string): ProfileList {
     throw corrupt(file)
   }
   if (!isProfileList(value)) throw corrupt(file)
+  const twice = sameNames(value.profiles.map((profile) => profile.name))
+  if (twice) throw sameName(file, twice)
   return { ...value, profiles: value.profiles.map((profile) => ({ ...profile, headless: profile.headless ?? false })) }
 }
 
@@ -246,8 +248,26 @@ function isProfileList(value: unknown): value is StoredList {
   if (!list.profiles.every(isProfile)) return false
   if (!list.deleting.every((id) => typeof id === 'string' && isProfileId(id))) return false
   const ids = [...list.profiles.map((p) => p.id), ...(list.deleting as string[])]
-  const names = list.profiles.map((p) => nameKey(p.name))
-  return new Set(ids).size === ids.length && new Set(names).size === names.length
+  return new Set(ids).size === ids.length
+}
+
+/** The first two names that count as one. A lookup by name could not tell their profiles apart. */
+function sameNames(names: string[]): [string, string] | null {
+  const seen = new Map<string, string>()
+  for (const name of names) {
+    const other = seen.get(nameKey(name))
+    if (other !== undefined) return [other, name]
+    seen.set(nameKey(name), name)
+  }
+  return null
+}
+
+function sameName(file: string, [one, other]: [string, string]): FatalError {
+  return new FatalError(
+    'profiles_corrupt',
+    `Two profiles in the list have names that count as the same: "${one}" and "${other}". The engine left ${file} as it is. Give one of them another name in that file or restore it from a backup.`,
+    2,
+  )
 }
 
 function isProfile(value: unknown): value is StoredProfile {

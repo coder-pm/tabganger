@@ -93,6 +93,21 @@ test('a token file that another start is writing at this moment does not make a 
   checkDataFolder(dataPaths(link), join(real, 'my-token'))
 })
 
+for (const what of ['a folder', 'a symbolic link']) {
+  test(`${what} with the name of an unfinished token file makes the data folder foreign`, (t) => {
+    const dataDir = tempDir(t)
+    const path = join(dataDir, 'api-token.0123456789abcdef.tmp')
+    if (what === 'a folder') {
+      mkdirSync(path)
+    } else {
+      const target = join(tempDir(t), 'target')
+      writeFileSync(target, 'x')
+      symlinkSync(target, path)
+    }
+    assert.throws(() => checkDataFolder(dataPaths(dataDir)), /holds other files/)
+  })
+}
+
 for (const name of ['api-token.0123456789abcdef.tmp2', 'api-token.0123456789ABCDEF.tmp', 'api-token.0123456789abcde.tmp', 'api-token.tmp', 'notes.0123456789abcdef.tmp', 'x-api-token.0123456789abcdef.tmp']) {
   test(`${name} is no token file that is being written`, (t) => {
     const dataDir = tempDir(t)

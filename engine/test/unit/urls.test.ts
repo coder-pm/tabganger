@@ -56,8 +56,17 @@ for (const [requested, final] of [
   [`${site}/sso/start`, `${site}/login`],
   [`${site}/auth/settings`, `${site}/auth/login`],
   [`${site}/account`, `${site}/auth/account`],
+  [`${site}/account`, `${site}/auth/log_in`],
   // The word is at another place.
   [`${site}/app/auth/x`, `${site}/auth/x`],
+  // The same word at the same place, but the path ends in one now.
+  [`${site}/auth/settings`, `${site}/auth`],
+  [`${site}/auth/settings`, `${site}/auth/?next=%2Fauth%2Fsettings`],
+  [`${site}/login/history`, `${site}/login?next=/login/history`],
+  [`${site}/auth/sso/x`, `${site}/auth/sso`],
+  // The same word at the same place on another host.
+  [`${site}/auth/settings`, 'https://id.example.org/auth/start'],
+  [`${site}/sso/apps`, 'https://id.example.org/sso/saml2?SAMLRequest=x'],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -78,6 +87,8 @@ for (const [requested, final] of [
   [`${site}/auth/settings`, `${site}/auth/settings#top`],
   [`${site}/sso/apps`, `${site}/sso/apps/list`],
   [`${site}/Auth/settings?tab=1`, `${site}/auth/settings`],
+  [`${site}/auth/a`, `${site}/auth/b`],
+  ['https://www.example.com/auth/settings', `${site}/auth/settings/profile`],
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
   [`${site}/login`, `${site}/en/login`],

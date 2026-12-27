@@ -215,6 +215,23 @@ for (const [what, content] of corrupt) {
   })
 }
 
+for (const [what, one, other] of [
+  ['two names count as one', 'work', 'WORK'],
+  ['two names differ only in the case of a letter with a mark', '\u1e97', 'T\u0308'],
+] as const) {
+  test(`a profile list in which ${what} is refused with both names`, async (t) => {
+    const p = paths(t)
+    const content = JSON.stringify({ version: 1, profiles: [{ ...valid, name: one }, { ...valid, id: OTHER, name: other }], deleting: [] })
+    writeFileSync(p.profilesFile, content)
+    await assert.rejects(ProfileStore.load(p), (error: Error) => {
+      assert.ok(code('profiles_corrupt')(error))
+      for (const part of [`"${one}"`, `"${other}"`, p.profilesFile]) assert.ok(error.message.includes(part), error.message)
+      return true
+    })
+    assert.equal(readFileSync(p.profilesFile, 'utf8'), content)
+  })
+}
+
 test('a failed write leaves the old list on disk and in memory', async (t) => {
   const p = paths(t)
   const store = await ProfileStore.load(p)

@@ -14,7 +14,7 @@ import type { EngineConfig } from '../../src/engine.ts'
 import { EngineError } from '../../src/errors.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
-import { Agent, rawRequest, sendRaw } from '../helpers/api.ts'
+import { Agent, assertError, rawRequest, sendRaw } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
@@ -984,6 +984,24 @@ test('a call whose own body is not valid HTTP gets its answer', async (t) => {
   await closed
   assert.match(answer, /^HTTP\/1\.1 400 [^]*"bad_request"/)
   assert.ok(log().includes('not valid HTTP'))
+})
+
+test('bytes that are not HTTP on one connection do not end a call that waits on another', async (t) => {
+  captureLog(t)
+  const list = Promise.withResolvers<unknown[]>()
+  let isRunning = false
+  const { agent } = await serve(t, () => {
+    isRunning = true
+    return list.promise
+  })
+  let isAnswered = false
+  const calling = agent.call('GET', '/profiles/p/tabs').finally(() => (isAnswered = true))
+  await waitFor('the call', () => isRunning)
+  assertError(await sendRaw(agent.port, 'this is not HTTP\r\n\r\n'), 400, 'bad_request')
+  assert.equal(isAnswered, false)
+  list.resolve([])
+  const { status, body } = await calling
+  assert.deepEqual([status, body], [200, { tabs: [] }])
 })
 
 test('the code of the system for a port that is taken is kept', async (t) => {

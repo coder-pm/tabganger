@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
-import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, lutimesSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
@@ -14,6 +14,22 @@ import { TOKEN } from '../helpers/environment.ts'
 const SCRIPT = `const { readOrCreateToken } = await import(${JSON.stringify(new URL('../../src/token-file.ts', import.meta.url).href)})
   try { console.log(readOrCreateToken(process.argv[1])) } catch (error) { console.log(error.code) }`
 const LIMITS = { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' } as const
+
+const UNFINISHED = 'token.0123456789abcdef.tmp'
+
+/** Sets the time of the last change two minutes back. */
+function age(path: string): void {
+  const then = new Date(Date.now() - 120_000)
+  utimesSync(path, then, then)
+}
+
+/** A folder with a valid token file. */
+function withToken(t: TestContext): { folder: string; file: string } {
+  const folder = tempDir(t)
+  const file = join(folder, 'token')
+  writeFileSync(file, TOKEN, { mode: 0o600 })
+  return { folder, file }
+}
 
 /** Lets a function of the file system fail until it is given back. */
 function failing(t: TestContext, name: 'linkSync' | 'writeFileSync', code: string): () => void {
@@ -136,6 +152,59 @@ test('a new token file is alone in its folder', (t) => {
   const folder = tempDir(t)
   readOrCreateToken(join(folder, 'token'))
   assert.deepEqual(readdirSync(folder), ['token'])
+})
+
+test('a start removes an unfinished token file that is older than a minute', (t) => {
+  const { folder, file } = withToken(t)
+  writeFileSync(join(folder, UNFINISHED), 'x')
+  age(join(folder, UNFINISHED))
+  assert.equal(readOrCreateToken(file), TOKEN)
+  assert.deepEqual(readdirSync(folder), ['token'])
+})
+
+test('a start leaves an unfinished token file that is younger than a minute', (t) => {
+  const { folder, file } = withToken(t)
+  writeFileSync(join(folder, UNFINISHED), 'x')
+  assert.equal(readOrCreateToken(file), TOKEN)
+  assert.deepEqual(readdirSync(folder).sort(), ['token', UNFINISHED])
+})
+
+test('a start removes only regular files with the name of an unfinished token file', (t) => {
+  // Each in a folder of its own, because a failed removal ends the search for more.
+  const linked = withToken(t)
+  const target = join(tempDir(t), 'target')
+  writeFileSync(target, 'precious')
+  symlinkSync(target, join(linked.folder, UNFINISHED))
+  // The time of the link itself, not of its target.
+  const then = new Date(Date.now() - 120_000)
+  lutimesSync(join(linked.folder, UNFINISHED), then, then)
+  const nested = withToken(t)
+  mkdirSync(join(nested.folder, UNFINISHED))
+  age(join(nested.folder, UNFINISHED))
+  for (const { folder, file } of [linked, nested]) {
+    assert.equal(readOrCreateToken(file), TOKEN)
+    assert.deepEqual(readdirSync(folder).sort(), ['token', UNFINISHED])
+  }
+  assert.equal(readFileSync(target, 'utf8'), 'precious')
+})
+
+test('a start leaves old files whose names only look like the one of an unfinished token file', (t) => {
+  const { folder, file } = withToken(t)
+  const names = ['token.tmp', `${UNFINISHED}.bak`, 'other.0123456789abcdef.tmp']
+  for (const name of names) {
+    writeFileSync(join(folder, name), 'x')
+    age(join(folder, name))
+  }
+  assert.equal(readOrCreateToken(file), TOKEN)
+  assert.deepEqual(readdirSync(folder).sort(), ['token', ...names].sort())
+})
+
+test('reading the token file that another start has made removes nothing', (t) => {
+  const { folder, file } = withToken(t)
+  writeFileSync(join(folder, UNFINISHED), 'x')
+  age(join(folder, UNFINISHED))
+  assert.equal(createToken(file), TOKEN)
+  assert.deepEqual(readdirSync(folder).sort(), ['token', UNFINISHED])
 })
 
 test('the file that is written first has the name that the check of the data folder lets pass', (t) => {

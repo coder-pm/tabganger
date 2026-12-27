@@ -8,7 +8,7 @@ const MAX_SHOWN_SCHEME = 50
 /** "https://", a host of 253 characters with a dot behind it and a port. No longer host can be reached. */
 const MAX_ORIGIN = 268
 
-const SIGN_IN_WORDS = new Set(['login', 'log-in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
+const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
 
 /** Checks a URL an agent wants to open and returns it in the form the browser gets. */
@@ -31,7 +31,8 @@ export function parseWebUrl(input: string): string {
  * Whether a site answered a visit by sending the tab to a page to sign in. A rule of thumb. A visit
  * to a page that is itself a sign-in page is what the agent asked for. Its path ends in a sign-in
  * word: /login is such a page and /auth/settings is not. A sign-in word that the visit had at the same place
- * of its path was asked for too and does not count.
+ * of its path was asked for too and does not count, as long as the tab stays on its host and does not end up on
+ * a path that ends in such a word.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
@@ -39,13 +40,19 @@ export function sentToSignIn(requested: string, final: string): boolean {
   if (!to || place(from) === place(to)) return false
   const asked = segments(from)
   if (isSignInWord(asked.at(-1))) return false
-  const isSent = segments(to).some((segment, n) => isSignInWord(segment) && segment.toLowerCase() !== asked[n]?.toLowerCase())
+  const reached = segments(to)
+  const isAsked = (segment: string, n: number): boolean => hostOf(from) === hostOf(to) && !isSignInWord(reached.at(-1)) && segment.toLowerCase() === asked[n]?.toLowerCase()
+  const isSent = reached.some((segment, n) => isSignInWord(segment) && !isAsked(segment, n))
   return isSent || (hasSignInHost(to) && !hasSignInHost(from))
 }
 
 /** The address without what sites change in every redirect: scheme, "www." and a last slash. */
 function place(url: URL): string {
-  return url.host.replace(/^www\./, '') + url.pathname.replace(/\/$/, '') + url.search + url.hash
+  return hostOf(url) + url.pathname.replace(/\/$/, '') + url.search + url.hash
+}
+
+function hostOf(url: URL): string {
+  return url.host.replace(/^www\./, '')
 }
 
 function segments(url: URL): string[] {

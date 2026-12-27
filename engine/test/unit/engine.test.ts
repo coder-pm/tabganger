@@ -284,6 +284,28 @@ for (const [how, end] of [
   })
 }
 
+test('the log says so when the browser of a profile ends while its delete waits', async (t) => {
+  const { engine, driver } = await setup(t)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const [session] = driver.sessions
+  assert.ok(session)
+  // A second open holds the queue of the profile.
+  const { passed, open } = gate()
+  session.show = passed
+  const opening = engine.ok({ type: 'profile.open', profileId })
+  await sleep(0)
+  const deleting = engine.ok({ type: 'profiles.delete', profileId })
+  await sleep(0)
+  assert.equal(engine.profile(profileId)?.status, 'deleting')
+  const log = captureLog(t)
+  session.end()
+  open()
+  await Promise.all([opening, deleting])
+  assert.equal(session.closes, 0)
+  assert.equal(log().split(ENDED).length - 1, 1, log())
+})
+
 test('a profile can not be opened before the browser is downloaded', async (t) => {
   const driver = new FakeDriver()
   driver.installed = false
