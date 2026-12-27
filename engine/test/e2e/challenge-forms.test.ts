@@ -848,3 +848,19 @@ test('a page that comes while the guard leaves has it in its frames too', async 
   await calling
   assert.deepEqual([isFirst, acting.questions.length, paths(acting)], [false, 1, ['/posted']])
 })
+
+test('the form of a challenge that comes after the call goes out', async (t) => {
+  const acting = await start(t, { arriveMs: 300, readyMs: 800 })
+  const page = await acting.open(leadsTo('/late'))
+  await page.route('**/late', async (route) => {
+    await sleep(4_500)
+    const body = `<form id="pass" method="post" action="/posted"><input type="hidden" name="pass" value="1"></form><script>${SIGN}; setTimeout(() => document.getElementById('pass').requestSubmit(), 200)</script>`
+    await route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>${body}` })
+  })
+  await acting.act([click('#go')])
+  assert.ok(!page.url().endsWith('/late'))
+  await waitFor('the challenge', () => page.url().endsWith('/late'))
+  await waitFor('the page after it', () => page.url().endsWith('/posted'), 3_000)
+  assert.equal((await acting.act([wait(1)], { challengeTimeoutMs: 1_000 })).title, 'Posted')
+  assert.deepEqual([acting.questions, acting.site.posts.map(({ body }) => body)], [[], ['pass=1']])
+})

@@ -188,3 +188,15 @@ test('no later part comes from a read that was under way beside an act', async (
   await tools.read({ tab: TAB }, never)
   assert.match(await tools.read({ tab: TAB, part: 2 }, never), /, part 2 of 3, /)
 })
+
+test('the agent is told when the tab was still on its way at the end of an act', async (t) => {
+  const played = await play(t, { status: 200, body: { ...PAGE, arriving: true, results: [{ submitted: true }] } }, { status: 200, body: { ...PAGE, results: [{}] } })
+  const tools = toolsFor(t, played)
+  const place = [PAGE_LINE, `Address: ${PAGE.url}`, `Title: ${PAGE.title}`]
+  assert.deepEqual((await tools.act({ tab: TAB, actions: [CLICK] }, never)).split('\n'), [
+    'Action 1, click: submitted a form.',
+    'The tab was still on its way to another page when the call ended. The address and the title are those of the page before. Read the page again.',
+    ...place,
+  ])
+  assert.deepEqual((await tools.act({ tab: TAB, actions: [CLICK] }, never)).split('\n'), ['Action 1, click: done.', ...place])
+})

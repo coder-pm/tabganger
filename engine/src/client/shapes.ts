@@ -33,7 +33,7 @@ export const PROFILES = z.object({
 })
 export const OPENED = z.object({ tab: TAB })
 export const CONTENT = z.object({ ...PLACE, snapshot: z.string() })
-export const ACTED = z.object({ ...PLACE, results: z.array(RESULT) })
+export const ACTED = z.object({ ...PLACE, arriving: z.boolean().optional(), results: z.array(RESULT) })
 export const BROWSER = z.object({ browser: z.object({ status: z.string(), progress: z.number().nullable() }) })
 
 export const FAILURE = z.object({

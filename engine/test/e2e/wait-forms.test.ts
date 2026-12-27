@@ -398,27 +398,40 @@ test('a wait goes on when a form is gone before the user could be asked', async 
   })
   await t.test('the page has taken its slow frame away', async () => {
     const page = await acting.openNext(onGo('', `<iframe src="${otherSite(acting)}${given(FORM)}"></iframe>`))
-    const frame = page.frames()[1]
-    assert.ok(frame)
+    const [main, frame] = page.frames()
+    assert.ok(main && frame)
     const evaluate = frame.evaluate.bind(frame) as Evaluate
+    const inMain = main.evaluate.bind(main) as Evaluate
     let looks = 0
     let isBusy = false
+    let isAsked = false
+    let isTaken = false
     frame.evaluate = (async (work: unknown, argument?: unknown) => {
       const name: unknown = Array.isArray(argument) ? argument[1] : null
       // The first look is the one at the end of the click.
       if (name === 'holds' && ++looks === 2) await evaluate('document.forms[0].requestSubmit()')
+      if (name === 'question') isAsked = true
       const answer = await evaluate(work, argument)
       if (name === 'next' && !isBusy) {
         isBusy = true
-        // The engine waits 2 seconds for the frame. The page takes it away before that.
-        await page.evaluate(`void setTimeout(() => { document.querySelector('iframe').remove(); document.body.append('Arrived') }, 1500)`)
         // Not awaited: the browser has it before the next call of the engine.
-        evaluate('for (const end = Date.now() + 4000; Date.now() < end;);').catch(() => {})
+        evaluate('for (const end = Date.now() + 6000; Date.now() < end;);').catch(() => {})
       }
       return answer
     }) as Frame['evaluate']
+    main.evaluate = (async (work: unknown, argument?: unknown) => {
+      const name: unknown = Array.isArray(argument) ? argument[1] : null
+      // The engine has waited 2 seconds for the frame and asks the page for its address now. The page takes the frame
+      // away before it answers.
+      if (name === 'address' && isAsked && !isTaken) {
+        isTaken = true
+        await inMain(`document.querySelector('iframe').remove(); document.body.append('Arrived')`)
+        await waitFor('the frame is gone', () => frame.isDetached())
+      }
+      return inMain(work, argument)
+    }) as Frame['evaluate']
     await acting.act([GO, WAIT], { timeoutMs: 12_000 })
-    assert.ok(isBusy)
+    assert.ok(isTaken)
   })
   assert.deepEqual([acting.questions, acting.site.posts], [[], []])
 })

@@ -48,8 +48,8 @@ Wait for the answer before you send the next request on the same connection. Req
 | `DELETE /tabs/{id}` | | 204 |
 | `POST /tabs/{id}/navigate` | `url`, optional `timeoutMs`, `allowLogin`, `challengeTimeoutMs` | 200 with `tab` |
 | `GET /tabs/{id}/content` | optional `challengeTimeoutMs` and `links` in the query | 200 with the content of the page |
-| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `results`, `url` and `title` |
-| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `submitted`, `url`, `title` and `differs` or `differsInEditors` if a field differs |
+| `POST /tabs/{id}/actions` | `actions`, optional `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `results`, `url`, `title` and `arriving` if the tab is still on its way to another page |
+| `POST /tabs/{id}/form` | `fields`, optional `submit`, `timeoutMs`, `challengeTimeoutMs`, `approvalTimeoutMs` | 200 with `submitted`, `url`, `title`, `arriving` if the tab is still on its way to another page and `differs` or `differsInEditors` if a field differs |
 | `POST /tabs/{id}/capture` | `format`, optional `fullPage`, `paper`, `media`, `save`, `timeoutMs`, `challengeTimeoutMs` | 200 with the file |
 | `POST /capture` | `url`, `format`, optional `profile` and the optional fields of the two calls above | 200 with the file |
 
@@ -329,6 +329,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 }
 ```
 
+If the tab is still on its way to another page at the end of the call, the answer also has `"arriving": true`. See [Results](#results).
+
 A call holds 50 actions at most and needs at least one. They run in their order and the first one that fails ends the call. `timeoutMs` is a whole number from 1 to 300000. Without it a list of actions has 60 seconds.
 
 A click, a key or another action that sends a form waits until the user allows it. See [Forms that are sent](#forms-that-are-sent).
@@ -435,6 +437,12 @@ The wheel changes the value of a number, a date or a `select` that has the focus
 
 After an action the engine waits up to 5 seconds for a page or a tab that it opened. In a profile that asks before a form is sent, it also watches for half a second after the last action whether the page sends one. If the tab leaves for another page in that time, the engine waits for that page too, for up to 5 seconds. It waits for a shorter time or not at all when the call has little time left. The same goes for a form that was sent after such a question. What comes later is not in the result. A new tab is then still in the list of tabs.
 
+The answer has `arriving: true` when the call ended while the tab was on its way to another page. `url` and `title` are then those of the page before. Otherwise `arriving` is not there. It speaks of a move that began in the same call. A later call on a tab that is still on its way gets the old address without it. An answer with an error has no `arriving`. A tab that the call opened and that is still on its way has no such sign either. Its entry in `openedTabs` has the address that it had at that moment.
+
+In a profile that asks before a form is sent, the engine keeps stopping forms in the tab until half a second after the page has come. That lasts 5.5 seconds at most or about 4 seconds longer when the page does not answer. A form that the page sends by itself in that time is not sent and nobody is asked. A press of the user in that tab is stopped in that time too. `about:blank` and a page that the browser has kept for the way back do not get the half second after they have come.
+
+The next call on the tab waits until the engine is done with that, so for up to 5.5 seconds or about 4 seconds longer when the page does not answer. The wait counts towards its `timeoutMs`. With less than 10 seconds the call can end in 504 `timeout`.
+
 If an action fails, `error.index` has its position in the list, starting with 0. `error.results` has the results of the actions before it. These actions have happened and are not undone. If a field is wrong, there is only `index` and no action has run.
 
 `error.happened` has what the page did after the last action that finished: `dialogs`, `downloads` and `openedTabs`, each in the same form as in a result and only when it has an entry. `error.happened` is only there when it has one of them. What is in `error.results` is not in it again. A tab in `openedTabs` is open and counts for the limit of the profile, also when the tab of the call was closed. Close it when you do not need it. A tab that was closed again before the error is not listed. A tab that has not come by the time of the error is not listed either. List the tabs to find it.
@@ -499,7 +507,7 @@ If one of these is wrong, nothing is typed. A field that is hidden or covered ca
 
 If `submit` is not `false`, all fields and the button must be in the same form. Otherwise the call gets 400 `bad_request` and nothing is typed or sent. For fields that are in no form or a button outside of the form, use actions.
 
-`timeoutMs` works as it does for actions. The answer can also have `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so. `error.happened` has the dialogs, the downloads and the opened tabs of the whole call up to the error, in the form described under [Results](#results).
+`timeoutMs` works as it does for actions. The answer can also have `arriving`, `dialogs`, `downloads` and `openedTabs`, as described under [Results](#results). If a field fails, `error.index` has its position in `fields`, starting with 0. The fields before it are filled in and stay so. `error.happened` has the dialogs, the downloads and the opened tabs of the whole call up to the error, in the form described under [Results](#results).
 
 `differs` lists the positions of each `input` and `textarea` that does not hold what was typed, as described under [Typing](#typing). It is only there when there is one. In that case the engine does not press the button and `submitted` is `false`. Read the content, then correct the fields or send the form with an action.
 
@@ -648,7 +656,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. The same goes for the first page of another site in a frame.
 - a call begins while the tab is on its way to another page and that page sends its form while it loads
-- a page that arrives after the call has ended sends its own form
+- a page that arrives more than 5 seconds after the call has ended sends its own form, or one that arrives earlier sends it more than half a second after it came
 - a script makes a form in a new shadow root or writes the page anew and sends the form at once
 - a script sends a form more than half a second after the last input of the call
 - a script sends a form in a tab that the call did not open

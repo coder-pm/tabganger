@@ -24,6 +24,8 @@ export interface Settled {
   isQuiet: boolean
   /** False when a page had come and its content was not there in time. */
   isLoaded: boolean
+  /** True when another page came while the content of the first one was waited for. */
+  isRestless: boolean
 }
 
 /** Notes what a page does while a list of actions runs. */
@@ -37,6 +39,9 @@ export class Happenings<T> {
   /** The request for the page that comes next. */
   #next: Request | null = null
   #arrived = false
+  #cameAt = -Infinity
+  /** How many pages have come. */
+  #pages = 0
   #navigations = 0
 
   /** `sent` gets every request. */
@@ -69,6 +74,11 @@ export class Happenings<T> {
     return this.#arrived
   }
 
+  /** When a page has come last, on the clock of `performance.now()`. */
+  get cameAt(): number {
+    return this.#cameAt
+  }
+
   /** How often a frame has gone to another page or another place of its page. */
   get navigations(): number {
     return this.#navigations
@@ -88,12 +98,13 @@ export class Happenings<T> {
     }
     // Not by the clock alone: on a busy machine the last pause can end long after the time was over.
     const isQuiet = Math.min(Date.now(), end) - quietSince >= reactMs
-    if (!this.#arrived) return { isQuiet, isLoaded: true }
+    if (!this.#arrived) return { isQuiet, isLoaded: true, isRestless: false }
     this.#arrived = false
     // The next action needs the elements of the new page.
     const timeout = Math.max(1, end - Date.now())
+    const pages = this.#pages
     const isLoaded = await step(() => this.#page.waitForLoadState('domcontentloaded', { timeout }).then(() => true, () => false))
-    return { isQuiet, isLoaded }
+    return { isQuiet, isLoaded, isRestless: this.#pages !== pages }
   }
 
   /**
@@ -141,7 +152,12 @@ export class Happenings<T> {
   readonly #navigated = (frame: Frame): void => {
     this.#navigations++
     if (frame !== this.#page.mainFrame()) return
-    if (this.#next) this.#arrived = true
+    if (!this.#next) return
+    // The page has changed its own address while the answer to the request is on its way. The next page still comes.
+    if (this.#next.existingResponse() === null) return
+    this.#arrived = true
+    this.#pages++
+    this.#cameAt = performance.now()
     this.#next = null
   }
 }

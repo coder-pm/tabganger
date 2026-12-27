@@ -92,9 +92,11 @@ export interface ActionsAnswer {
   results: Array<ActionResult<TabView>>
   url: string
   title: string
+  /** The tab was on its way to another page at the end. The address and the title are those of the page before. */
+  arriving?: true
 }
 
-export type FormAnswer = FormResult<TabView> & { url: string; title: string }
+export type FormAnswer = FormResult<TabView> & Omit<ActionsAnswer, 'results'>
 
 /** A question about a tab for the user. */
 export type TabQuestion = {
@@ -364,7 +366,7 @@ export class Tabs {
       try {
         const results = await runActions(actions, tools)
         await this.#look(tab, step)
-        return { results: await this.#viewResults(results, step), url: tab.page.url(), title: tab.title }
+        return { results: await this.#viewResults(results, step), url: tab.page.url(), title: tab.title, ...arriving(tools) }
       } catch (error) {
         if (!(error instanceof ApiError) || !error.details.results) throw error
         const results = error.details.results as Array<ActionResult<Tab>>
@@ -382,7 +384,7 @@ export class Tabs {
       await this.#look(tab, step)
       const [shown = { submitted: result.submitted }] = await this.#viewResults([result], step)
       const { submitted, ...happened } = shown
-      return { submitted, url: tab.page.url(), title: tab.title, ...happened }
+      return { submitted, url: tab.page.url(), title: tab.title, ...arriving(tools), ...happened }
     })
   }
 
@@ -435,12 +437,14 @@ export class Tabs {
             step,
             job,
             submitMs: this.#limits.submitMs,
+            stayMs: this.#limits.stayMs,
             leaseMs: this.#limits.guardLeaseMs,
             presses: tab.presses,
             ask: (summary, url, about, end, leftMs) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end]), leftMs),
             answerMs: forAnswers ? null : this.#limits.approvalMs,
             waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,
             isLeaving: () => happenings.leaving,
+            cameAt: () => happenings.cameAt,
             passChallenge: (about) => this.#passIn(about, tab, visitor),
           })
           const visitor: Visitor = {
@@ -491,15 +495,18 @@ export class Tabs {
             }),
           )
         })
-        await end()
+        // A page that comes now can still send a form. The next call on the tab waits for the guard. The caller has its
+        // answer already and nothing in it would change.
+        if (tab.submits?.stays) later(end())
+        else await end()
         return answer
       } catch (cause) {
         const error = (await tab.submits?.hasSent()) ? toApiError(cause).afterSubmit() : cause
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
         if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
-        // The page can still send a form because of the last input. The guard waits for that, the caller
-        // does not.
-        if (tab.submits?.lingerMs) later(end())
+        // The page can still send a form because of the last input, and so can one that comes now. The guard waits for
+        // that, the caller does not.
+        if (tab.submits?.lingerMs || tab.submits?.stays) later(end())
         else await end()
         // Last, so that a tab that has come until now is named too.
         const { openedTabs = [] } = left()
@@ -1010,6 +1017,11 @@ async function stopLoading(page: Page): Promise<boolean> {
     if (!page.isClosed()) log.warn('a page did not stop loading', errorFields(error))
   }
   return false
+}
+
+/** For the answer of a call whose tab is on its way right now. */
+function arriving({ happenings }: ActionTools<Tab>): Pick<ActionsAnswer, 'arriving'> {
+  return happenings.leaving ? { arriving: true } : {}
 }
 
 function view({ id, profileId, page, title, status }: Tab): TabView {

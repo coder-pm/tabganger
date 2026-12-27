@@ -341,13 +341,30 @@ test('a page that is on its way at the end of the guard sends its form in its fi
   }
 })
 
-test('a page that comes after the call sends its form in its first script and nobody is asked', async (t) => {
-  const acting = await start(t, { arriveMs: 500 })
+/** A call ends while its tab is on its way to a page that sends its form in its first script. The page comes when the function that this returns is called. */
+async function endsBeforePage(acting: Acting): Promise<{ page: Page; release: () => void }> {
   const page = await acting.open('/submit')
   await page.evaluate(`document.getElementById('link').href = '/submit/first'`)
   const release = await hold(page, '**/submit/first')
   await acting.act([click('#link')])
   assert.match(page.url(), /\/submit$/)
+  return { page, release }
+}
+
+test('a page that comes while the guard stays after the call does not send its form and nobody is asked', async (t) => {
+  const acting = await start(t, { arriveMs: 500 })
+  const { page, release } = await endsBeforePage(acting)
+  release()
+  await page.waitForURL('**/submit/first')
+  await sleep(1_500)
+  assert.deepEqual([acting.site.posts, acting.questions], [[], []])
+})
+
+test('a page that comes when the guard is gone after the call sends its form in its first script and nobody is asked', async (t) => {
+  const stayMs = 200
+  const acting = await start(t, { arriveMs: 500, stayMs })
+  const { release } = await endsBeforePage(acting)
+  await sleep(stayMs + 1_000)
   release()
   await waitFor('the post', () => acting.site.posts.length === 1, 10_000)
   assert.deepEqual(acting.questions, [])

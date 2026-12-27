@@ -17,6 +17,8 @@ import { answerTime, questionTime, TIMES } from './times.ts'
 /** The pages of so many tabs are kept. The engine does not say when it closes one. */
 const MAX_READS = 20
 
+const ARRIVING = 'The tab was still on its way to another page when the call ended. The address and the title are those of the page before. Read the page again.'
+
 /** What the server keeps of a read. It has no parts until the answer is there. */
 interface Kept {
   time: string
@@ -123,6 +125,7 @@ export class Tools {
       this.#reads.delete(tab)
     })
     const { own, page } = actionLines(acted.results, actions, this.#visible)
+    if (acted.arriving) own.push(ARRIVING)
     return result(own, fitted([...placeLines(acted, this.#visible), ...page]))
   }
 

@@ -268,8 +268,9 @@ export class Runner<T> {
       await this.#step(() => sleep(limits.submitMs))
       let { isLoaded } = first
       // The tab can have left since then and the first script of the next page can send a form too. A tab that was
-      // still on its way gets no second wait, because a page can go on to itself all the time.
-      if (first.isQuiet && spare() > 0 && (happenings.arrived || happenings.leaving)) {
+      // still on its way gets no second wait, because a page can go on to itself all the time. Neither does one to which
+      // another page came while the content of the first one was waited for.
+      if (first.isQuiet && !first.isRestless && spare() > 0 && (happenings.arrived || happenings.leaving)) {
         isLoaded = (await happenings.settle(this.#step, { ...limits, arriveMs: spare() })).isLoaded
       }
       // The question would show half a form when the page is still loading, whichever wait has found it.

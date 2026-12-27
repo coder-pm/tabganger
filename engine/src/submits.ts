@@ -25,6 +25,11 @@ import { innerFrame, wheelField } from './wheel-field.ts'
 const END_LIMIT_MS = 1_000
 /** How long a page may take at the end of a call to say whether it got the form. */
 const SENT_LIMIT_MS = 500
+/** The time between two looks at the pages that the guard stays for and between two looks for a challenge in them. */
+const STAY_STEP_MS = 10
+const STAY_LOOK_MS = 100
+/** How long a page may take after a call for the look at its challenge. */
+const STAY_LIMIT_MS = 500
 /** The time between two looks for a held form in a wait and between two looks at the form of its question. */
 export const HELD_LOOK_MS = 500
 /** How long a page may take in a wait to say whether it holds a form. */
@@ -93,6 +98,8 @@ interface Options {
   presses: Presses
   /** How long after an input a submit still counts as its effect. */
   submitMs: number
+  /** How long the guard stays after the call for a page that is on its way. Without it, it does not wait for one. */
+  stayMs?: number
   /** How long a new document that the engine does not reach holds forms. */
   leaseMs: number
   /**
@@ -109,6 +116,8 @@ interface Options {
   waitMs: () => number
   /** Whether the tab is on its way to another page. */
   isLeaving: () => boolean
+  /** When the tab got its last new page, on the clock of `performance.now()`. Without it, that is never. */
+  cameAt?: () => number
   /** Hands this page to the user when it shows a challenge. Resolves to true when it had to wait for the end of it. */
   passChallenge: (page: Page) => Promise<boolean>
 }
@@ -126,12 +135,14 @@ export class Submits {
   readonly #step: Step
   readonly #job: Job
   readonly #submitMs: number
+  readonly #stayMs: number
   readonly #leaseMs: number
   readonly #presses: Presses
   readonly #ask: Options['ask']
   readonly #answerMs: number | null
   readonly #waitMs: () => number
   readonly #isLeaving: () => boolean
+  readonly #cameAt: () => number
   readonly #passChallenge: Options['passChallenge']
   /** For the tab of the call and the tabs that it has opened. */
   readonly #guards = new Map<Page, Guard>()
@@ -183,7 +194,7 @@ export class Submits {
   #hasWarned = false
   #over = false
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, cameAt = () => -Infinity, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -191,12 +202,14 @@ export class Submits {
     this.#step = step
     this.#job = job
     this.#submitMs = submitMs
+    this.#stayMs = stayMs
     this.#leaseMs = leaseMs
     this.#presses = presses
     this.#ask = ask
     this.#answerMs = this.#leftMs = answerMs
     this.#waitMs = waitMs
     this.#isLeaving = isLeaving
+    this.#cameAt = cameAt
     this.#passChallenge = passChallenge
     if (asks) this.#guard(page)
     // The call ends a moment after its signal. Nobody can be asked about a form of a page that comes in between.
@@ -790,9 +803,57 @@ export class Submits {
     return this.asks ? Math.max(0, this.#lastInput + this.#submitMs - performance.now()) : 0
   }
 
-  /** Takes the guard out of every frame when `lingerMs` is over. What it has held by then is not sent. */
+  /** Whether the guard has to stay after the call, for a page that is on its way or that has only just come. */
+  get stays(): boolean {
+    return this.asks && !this.#over && this.#openPages().some((page) => this.#leaves(page) || this.#hasJustCome(page))
+  }
+
+  #openPages(): Page[] {
+    return [...this.#guards.keys()].filter((page) => !page.isClosed())
+  }
+
+  /** What a page sends by itself often goes out a moment after it has come. */
+  #hasJustCome(page: Page): boolean {
+    return performance.now() - (this.#watched.get(page)?.cameAt ?? this.#cameAt()) < this.#submitMs
+  }
+
+  /**
+   * Waits while the guard has to stay. A page that comes before `stayMs` is over gets its whole `submitMs`. Nothing
+   * here is a step of the call: its signal can fire when the client goes away right after the answer, and the guard
+   * stays then too.
+   */
+  async #stay(): Promise<void> {
+    if (!this.stays) return
+    let lookedAt = performance.now()
+    const limit = lookedAt + this.#stayMs
+    const isInTime = (now: number): boolean => now < limit || (now < limit + this.#submitMs && this.#openPages().some((page) => this.#hasJustCome(page)))
+    while (this.stays && isInTime(performance.now())) {
+      await sleep(STAY_STEP_MS)
+      if (performance.now() - lookedAt < STAY_LOOK_MS) continue
+      await this.#freeChallenge()
+      lookedAt = performance.now()
+    }
+    await this.#freeChallenge()
+  }
+
+  /** Lets the form go that a challenge sends by itself after the call, as `#askAboutHeld` does during it. Never rejects. */
+  async #freeChallenge(): Promise<void> {
+    const free = async (page: Page): Promise<void> => {
+      const main = page.mainFrame()
+      if (!(await callPage(main, 'holds'))) return
+      if (await this.#isOfChallenge(page, (name) => callPage(main, name), (work) => work())) await callPage(main, 'letGo')
+    }
+    const pages = this.#openPages().filter((page) => !this.#leaves(page))
+    await Promise.all(pages.map((page) => within(free(page).catch(() => {}), STAY_LIMIT_MS)))
+  }
+
+  /**
+   * Takes the guard out of every frame when `lingerMs` is over and no page needs it any more. What it has held by then
+   * is not sent.
+   */
   async end(): Promise<void> {
     await sleep(this.lingerMs)
+    await this.#stay()
     this.#over = true
     const expecting = this.#expecting
     if (expecting && !this.asks) await within(callPage(expecting, 'unexpect').catch(() => {}), END_LIMIT_MS)
@@ -879,15 +940,19 @@ export class Submits {
   /**
    * Whether the page is a challenge that sends its form by itself. It has to be younger than the last thing
    * that the engine did: a form in a page that got a click or a key can be the effect of that. A page in which the
-   * user was already asked about a form was an ordinary one before.
+   * user was already asked about a form was an ordinary one before. After the call, `ask` and `step` are others.
    */
-  async #isOfChallenge(page: Page): Promise<boolean> {
+  async #isOfChallenge(
+    page: Page,
+    ask = (name: 'age' | 'documentId'): Promise<number | null> => this.#read(page.mainFrame(), name),
+    step: Step = this.#step,
+  ): Promise<boolean> {
     const since = performance.now() - this.#inputBegan
-    const age = await this.#read(page.mainFrame(), 'age')
+    const age = await ask('age')
     if (age === null || age >= since) return false
-    const document = await this.#read(page.mainFrame(), 'documentId')
+    const document = await ask('documentId')
     if (document !== null && this.#askedIn.has(document)) return false
-    const kind = await this.#step(() => lookForChallenge(page))
+    const kind = await step(() => lookForChallenge(page))
     return Boolean(kind && takesWholePage(kind))
   }
 

@@ -159,6 +159,7 @@ test('the limits are the ones in the documentation', () => {
       uploadCheckEntries: number(/seconds and ([\d,]+) entries/g),
       readyMs: number(/waits up to (\d+) seconds for its element/g) * 1_000,
       arriveMs: number(/waits up to (\d+) seconds for a page or a tab/g) * 1_000,
+      stayMs: number(/arrives more than (\d+) seconds after the call has ended/g) * 1_000,
       maxJobMs: number(/`timeoutMs` is a whole number from 1 to (\d+)/g),
       maxChallengeMs: number(/`challengeTimeoutMs` is a whole number from 0 to (\d+)/g),
       challengeMs: number(/from 0 to 600000\. The default is (\d+)/g),

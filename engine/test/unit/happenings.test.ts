@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import type { Page } from 'patchright'
 import { Happenings } from '../../src/happenings.ts'
+import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { within } from '../../src/time.ts'
 
 test('the wait for the content of a page ends when the tab leaves again', async () => {
@@ -16,4 +17,45 @@ test('the wait for the content of a page ends when the tab leaves again', async 
   content.resolve()
   await waiting
   assert.equal(isOver, true)
+})
+
+test('a page that changes its own address is still on its way until the answer to the request is there', () => {
+  const main = {}
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
+  const happenings = new Happenings(page as unknown as Page, () => false)
+  let response: object | null = null
+  const state = (): unknown[] => [happenings.leaving, happenings.arrived, happenings.cameAt > -Infinity, happenings.navigations]
+  page.emit('request', { isNavigationRequest: () => true, frame: () => main, existingResponse: () => response })
+  page.emit('framenavigated', main)
+  assert.deepEqual(state(), [true, false, false, 1])
+  response = {}
+  const before = performance.now()
+  page.emit('framenavigated', main)
+  assert.deepEqual(state(), [false, true, true, 2])
+  assert.ok(happenings.cameAt >= before && happenings.cameAt <= performance.now())
+})
+
+test('a wait says whether another page came while the content of the first one was waited for', async () => {
+  const main = {}
+  let response: object | null = {}
+  const comes = (page: EventEmitter): void => {
+    page.emit('request', { isNavigationRequest: () => true, frame: () => main, existingResponse: () => response })
+    page.emit('framenavigated', main)
+  }
+  const settled = async (during: (page: EventEmitter) => void): Promise<boolean> => {
+    const page: EventEmitter = Object.assign(new EventEmitter(), { mainFrame: () => main, waitForLoadState: () => Promise.resolve(during(page)) })
+    const happenings = new Happenings(page as unknown as Page, () => false)
+    response = {}
+    comes(page)
+    const { isLoaded, isRestless } = await happenings.settle((work) => work(), { ...DEFAULT_LIMITS, reactMs: 10 })
+    assert.equal(isLoaded, true)
+    return isRestless
+  }
+  assert.equal(await settled(comes), true)
+  assert.equal(await settled(() => {}), false)
+  // The page changes its own address while the answer to the request for the next one is on its way.
+  assert.equal(await settled((page) => {
+    response = null
+    comes(page)
+  }), false)
 })
