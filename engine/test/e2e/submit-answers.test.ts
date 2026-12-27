@@ -237,3 +237,99 @@ test('the way a form is sent may not change after the question', async (t) => {
   await sleep(100)
   assert.deepEqual(acting.site.posts, [])
 })
+
+/** The form of `FORM` with its answer in a frame, so that the page stays. */
+const FRAMED = `${FORM.replace('<form', '<form target="x"')}<iframe name="x"></iframe>`
+
+/** A page whose guard belongs to call 1. */
+async function guarded(t: TestContext, html = FORM, script = '') {
+  const acting = await start(t)
+  await acting.open(scripted(html, script))
+  const frame = acting.page.mainFrame()
+  await install(frame)
+  const arm = (call: number): Promise<number> => callPage(frame, 'arm', call, Date.now() + 60_000)
+  await arm(1)
+  const send = (script = `document.getElementById('f').requestSubmit()`): Promise<unknown> => frame.evaluate(script)
+  /** Sends the form, takes the question about it and allows it. */
+  const allowed = async (script?: string): Promise<number> => {
+    await send(script)
+    assert.equal(await callPage(frame, 'next'), 'held')
+    const question = await callPage(frame, 'question')
+    assert.ok(question)
+    assert.equal(await callPage(frame, 'allow', question.id), true)
+    return question.id
+  }
+  /** What the site got and whether the page holds a form, a moment later. */
+  const outcome = async (): Promise<[number, boolean]> => {
+    await sleep(300)
+    return [acting.site.posts.length, await callPage(frame, 'holds')]
+  }
+  return { frame, arm, send, allowed, outcome }
+}
+
+test('what the user allowed is over when the guard goes out', async (t) => {
+  const { frame, arm, send, allowed, outcome } = await guarded(t)
+  await allowed()
+  await callPage(frame, 'disarm', 1)
+  await arm(2)
+  await send()
+  assert.deepEqual(await outcome(), [0, true])
+})
+
+test('what is held when the guard goes out is dropped', async (t) => {
+  const { frame, arm, send, outcome } = await guarded(t)
+  await send()
+  assert.equal(await callPage(frame, 'holds'), true)
+  await callPage(frame, 'disarm', 1)
+  await arm(2)
+  assert.deepEqual(await outcome(), [0, false])
+})
+
+test('the end of an older call leaves the guard of a newer one', async (t) => {
+  for (const [what, calls] of [
+    ['the newer one came last', [1, 2]],
+    ['the older one came again', [2, 1]],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const { frame, arm, send, outcome } = await guarded(t)
+      for (const call of calls) await arm(call)
+      await callPage(frame, 'disarm', 1)
+      await send()
+      assert.deepEqual(await outcome(), [0, true])
+    })
+  }
+})
+
+test('a held form that the page sends after Allow is not sent again', async (t) => {
+  const { frame, send, allowed, outcome } = await guarded(t, FRAMED)
+  const id = await allowed()
+  await send()
+  assert.equal(await callPage(frame, 'release', id), 'sent')
+  assert.deepEqual(await outcome(), [1, false])
+})
+
+test('an answer is over when the browser refused to send the form', async (t) => {
+  const { frame, send, allowed, outcome } = await guarded(t)
+  const id = await allowed()
+  await frame.evaluate(`document.getElementById('t').setCustomValidity('no')`)
+  assert.equal(await callPage(frame, 'release', id), 'refused')
+  await frame.evaluate(`document.getElementById('t').setCustomValidity('')`)
+  await send()
+  assert.deepEqual(await outcome(), [0, true])
+})
+
+test('an answer is only for the form it was given to, also when another one holds the same', async (t) => {
+  const two = FORM + FORM.replace('id="f"', 'id="g"')
+  const twice = FORM.replace('</form>', '<button name="act" value="save">Save</button></form>')
+  for (const [what, html, first, second] of [
+    ['another form', two, `document.forms[0].requestSubmit()`, `document.forms[1].requestSubmit()`],
+    ['another button of the form', twice, `document.forms[0].requestSubmit(document.forms[0][1])`, `document.forms[0].requestSubmit(document.forms[0][2])`],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const { send, allowed, outcome } = await guarded(t, html)
+      await allowed(first)
+      await send(second)
+      assert.deepEqual(await outcome(), [0, true])
+    })
+  }
+})

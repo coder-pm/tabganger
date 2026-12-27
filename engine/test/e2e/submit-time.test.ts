@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { Frame } from 'patchright'
 import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { ActionsAnswer } from '../../src/tabs.ts'
@@ -251,6 +252,51 @@ test('a closed shadow root is found when the word for a form goes away with it',
       await isAskedAndNotSent(acting, [click('#go'), wait(2_500)])
     })
   }
+})
+
+/**
+ * Puts a closed shadow root with this content into the element `host` of the frame in the middle of a wait and sends its
+ * form `f` once the engine has found the root. The user has to be asked about it.
+ */
+async function comesInWait(acting: Acting, frame: Frame, content: string, count: number): Promise<void> {
+  const main = acting.page.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+  const evaluateAll = frame.$$eval.bind(frame) as (selector: string, work: unknown, argument?: unknown) => Promise<unknown>
+  const { promise: waits, resolve: isWaiting } = Promise.withResolvers<void>()
+  const { promise: found, resolve: hasFound } = Promise.withResolvers<void>()
+  // The first look for a held form comes when the engine has searched everywhere before the wait.
+  main.evaluate = (async (work: unknown, argument?: unknown) => {
+    const answer = await evaluate(work, argument)
+    if (Array.isArray(argument) && argument[1] === 'holds') isWaiting()
+    return answer
+  }) as Frame['evaluate']
+  // This puts the guard into closed shadow roots and returns how many forms it knows.
+  frame.$$eval = (async (selector: string, work: unknown, argument?: unknown) => {
+    const known = await evaluateAll(selector, work, argument)
+    if (Number(known) >= count) hasFound()
+    return known
+  }) as Frame['$$eval']
+  const asked = isAskedAndNotSent(acting, [wait(15_000)])
+  await waits
+  await frame.evaluate(`globalThis.root = document.getElementById('host').attachShadow({ mode: 'closed' }); root.innerHTML = ${JSON.stringify(content)}`)
+  await Promise.race([found, sleep(5_000)])
+  await frame.evaluate(`root.getElementById('f').requestSubmit()`)
+  await asked
+}
+
+test('a form is held when more than a hundred come at once in a closed shadow root', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(given('<div id="host"></div>'))
+  await comesInWait(acting, page.mainFrame(), '<form></form>'.repeat(120) + FORM, 121)
+})
+
+test('a form in a closed shadow root in a frame of another site is held', async (t) => {
+  const acting = await start(t)
+  const address = acting.site.url.replace('127.0.0.1', 'localhost') + given('<div id="host"></div>')
+  const page = await acting.open(given(`<iframe src="${address}"></iframe>`))
+  const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === address))
+  await frame.waitForSelector('#host', { state: 'attached' })
+  await comesInWait(acting, frame, FORM, 1)
 })
 
 /** Sends its form this long after it has come. */

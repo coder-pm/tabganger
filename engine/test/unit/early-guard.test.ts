@@ -190,6 +190,34 @@ test('a session that ends before it has the script is opened again', async () =>
   assert.deepEqual([log.filter((line) => line.endsWith('new')), log.at(-1), warnings()], [['s1 new', 's2 new'], 's2 answered', 0])
 })
 
+test('a session that ends twice before it has the script is opened a third time', async () => {
+  const { early, log, warnings } = played((_method, session) => (session === 's3' ? Promise.resolve() : Promise.reject(new Error('Target page, context or browser has been closed'))))
+  early.use(1)
+  await early.ready(1_000)
+  assert.deepEqual([log.filter((line) => line.endsWith('new')), log.at(-1), warnings()], [['s1 new', 's2 new', 's3 new'], 's3 answered', 0])
+})
+
+test('a session that ends while it opens gets one new session', async () => {
+  const ended = Promise.withResolvers<void>()
+  const { early, log, sessions } = played((_method, session) => (session === 's1' ? ended.promise : Promise.resolve()))
+  early.use(1)
+  await setImmediate()
+  sessions[0]?.emit('close')
+  ended.reject(new Error('Target page, context or browser has been closed'))
+  await early.ready(1_000)
+  assert.deepEqual(log.filter((line) => line.endsWith('new')), ['s1 new', 's2 new'])
+})
+
+test('a frame that is gone gets no session', async () => {
+  const { early, log, page, inside } = played()
+  early.use(1)
+  await early.ready(1_000)
+  inside.isDetached = () => true
+  page.emit('framenavigated', inside)
+  await early.ready(1_000)
+  assert.deepEqual(log, FIRST)
+})
+
 test('nobody waits longer than the limit for the browser, and only once', async () => {
   const { early, warnings } = played(() => new Promise(() => {}))
   early.use(1)

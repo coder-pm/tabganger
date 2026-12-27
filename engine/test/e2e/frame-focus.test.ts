@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, ElementHandle, Frame, Page } from 'patchright'
 import { isOfService, isServiceFrame } from '../../src/challenge.ts'
 import type { Limits } from '../../src/limits.ts'
+import { callPage, install } from '../../src/page-call.ts'
 import { TOOLS_KEY } from '../../src/page-tools.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -373,4 +374,13 @@ test('the read of the content gives a frame of a service that has just come no f
   await acting.content()
   assert.ok(sessions.some(({ frame }) => isOfService(frame)))
   assert.deepEqual(emulated(sessions), [])
+})
+
+test('the point of a click in a frame is counted from inside its border and its padding', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<iframe style="position:absolute;left:0;top:0;width:300px;height:200px;border:30px solid;padding:10px"></iframe>'))
+  const frame = page.mainFrame()
+  await install(frame)
+  const { kind, point } = await callPage(frame, 'at', 90, 60)
+  assert.deepEqual([kind, point], ['frame', { x: 50, y: 20 }])
 })

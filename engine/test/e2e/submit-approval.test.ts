@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { callPage, install } from '../../src/page-call.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { SummaryField } from '../../src/submit-summary.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -138,6 +139,23 @@ test('an answer is worth nothing when something changed while the user was asked
   })
   await sleep(200)
   assert.deepEqual(acting.site.posts, [])
+})
+
+test('an answer for Enter in one field is not for another field', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<input id="one" value="1"><input id="two" value="1">'))
+  await page.focus('#one')
+  const frame = page.mainFrame()
+  await install(frame)
+  const isAllowed = async (): Promise<boolean> => (await callPage(frame, 'focused', 'Enter')).allowed
+  assert.equal(await isAllowed(), false)
+  const question = await callPage(frame, 'question')
+  assert.ok(question)
+  assert.equal(await callPage(frame, 'allow', question.id), true)
+  assert.equal(await isAllowed(), true)
+  // The page moves the focus right before the key.
+  await page.focus('#two')
+  assert.equal(await isAllowed(), false)
 })
 
 test('the summary has every field and no secret', async (t) => {

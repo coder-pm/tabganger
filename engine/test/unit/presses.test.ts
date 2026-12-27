@@ -23,6 +23,12 @@ test('a press is over once the path or the query of the page changed', () => {
   }
 })
 
+test('a press is over once the same path is on another host', () => {
+  const presses = new Presses(0)
+  presses.began(1, PAGE)
+  assert.deepEqual(presses.countOptions(PAGE.replace('example.com', 'example.org')), { press: 1, hasMoved: true, hasSent: false })
+})
+
 test('only a request after the last press counts', () => {
   const presses = new Presses(0)
   presses.noteSent()
@@ -53,6 +59,11 @@ test('a field counts after its frame went away until a press lists it or the pag
   assert.deepEqual(names(written(), null), ['reply'])
   assert.deepEqual(names(written(), 2), [])
   assert.deepEqual(names(written([])), [])
+  // The page did not say which document it was.
+  const unknown = new Presses(0)
+  unknown.writes(frame, null)
+  unknown.looked(frame, [field])
+  assert.deepEqual(names(unknown), ['reply'])
   assert.deepEqual(names(written([{ ...field, byAgent: undefined }])), [])
 
   // Listed while the frame was there: it ends as every other field does.
@@ -60,6 +71,9 @@ test('a field counts after its frame went away until a press lists it or the pag
   listed.began(1, PAGE, [frame])
   assert.deepEqual(names(listed, 1, { press: 1, hasMoved: false, hasSent: false }), ['reply'])
   assert.deepEqual(names(listed, 1, { press: 1, hasMoved: false, hasSent: true }), [])
+  const moved = written()
+  moved.began(1, PAGE, [frame])
+  assert.deepEqual(names(moved, 1, { press: 1, hasMoved: true, hasSent: false }), [])
   // Listed as one that is gone.
   const asked = written()
   asked.began(1, PAGE, [], [frame])
@@ -71,6 +85,16 @@ test('a field counts after its frame went away until a press lists it or the pag
   const first = idOf()
   presses.writes(frame, 1)
   assert.notEqual(idOf(), first)
+})
+
+test('only the last press that listed a field of a frame that is gone ends its count', () => {
+  const frame = { isDetached: () => true } as unknown as Frame
+  const presses = new Presses(0)
+  presses.writes(frame, 1)
+  presses.looked(frame, [{ name: 'reply', value: 'hello', length: 5, byAgent: true } as FieldFacts])
+  presses.began(1, PAGE, [frame])
+  presses.began(2, PAGE)
+  assert.equal(presses.gone({ press: 2, hasMoved: false, hasSent: true }, 1).size, 1)
 })
 
 test('a denial is remembered for its time and only for the same press', async () => {

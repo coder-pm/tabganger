@@ -139,6 +139,41 @@ test('a form that is held while a slow frame is asked is not dropped', async (t)
   assert.deepEqual(acting.site.posts, [])
 })
 
+test('a call fails when a frame says too late that it held a form', async (t) => {
+  // A question about the form would wait for an answer that never comes.
+  const acting = await start(t, { approvalMs: 5_000 })
+  const page = await acting.open(scripted(`<iframe id="i" srcdoc="${SAVE.replaceAll('"', '&quot;')}"></iframe>${GO}`, onGo(SIGN)))
+  const frame = await waitFor('the frame', () => page.frames()[1])
+  await frame.waitForSelector('#save')
+  const evaluate = frame.evaluate.bind(frame) as (work: unknown, argument?: unknown) => Promise<unknown>
+  const { promise: held, resolve: letGo } = Promise.withResolvers<void>()
+  let isHeld = false
+  let isAnswered = false
+  frame.evaluate = (async (work: unknown, argument?: unknown) => {
+    if (isHeld || !Array.isArray(argument) || argument[1] !== 'disarm') return evaluate(work, argument)
+    isHeld = true
+    // The frame holds a form in the moment in which the guard is about to go.
+    await evaluate(`document.getElementById('form').requestSubmit()`)
+    const answer = await evaluate(work, argument)
+    await held
+    setTimeout(() => {
+      isAnswered = true
+    }, 500)
+    return answer
+  }) as Frame['evaluate']
+  const failed = acting.fails(409, 'approval_stale', [click('#go'), wait(1)])
+  // The user gets the page only when the engine has given up on the answer of the frame.
+  await mark(acting)
+  assert.equal(isHeld, true)
+  letGo()
+  await waitFor('the end of the answer', () => isAnswered)
+  await page.evaluate(UNSIGN)
+  await failed
+  assert.deepEqual([acting.questions, acting.site.posts], [[], []])
+  await frame.click('#save')
+  await waitFor('the post of the user', () => acting.site.posts.length === 1, 2_000)
+})
+
 for (const [what, action] of [['a click', click('#save')], ['a key', { type: 'press', key: 'Enter' }]] as const) {
   test(`after ${what} the call does not say that nothing was sent when the user had the page`, async (t) => {
     const acting = await start(t)

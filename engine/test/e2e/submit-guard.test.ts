@@ -9,6 +9,7 @@ import { startActing } from '../helpers/acting.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 const click = (selector: string): object => ({ type: 'click', selector })
 
@@ -246,6 +247,46 @@ test('the guard is gone after every end of a call', async (t) => {
     assert.ok(other)
     await userSends(acting, other)
   })
+})
+
+const GO = '<button id="go" type="button">Go</button>'
+const FORM = '<form id="f" method="post" action="/posted"><input name="t" value="1"><button id="s">Save</button></form>'
+const scripted = (html: string, script: string): string => given(`${html}<script>const by = (id) => document.getElementById(id); ${script}</script>`)
+/** A page with this form in a shadow root. The user sends it with a button of the page. */
+const inShadow = (mode: string, onGo = '', onUser = ''): string =>
+  scripted(
+    `<div id="h"></div>${GO}<button id="user" type="button">User</button>`,
+    `const host = by('h'); const root = host.attachShadow({ mode: '${mode}' }); root.innerHTML = ${JSON.stringify(FORM)}; by('go').onclick = () => { ${onGo} }; by('user').onclick = () => { ${onUser}; root.getElementById('s').click() }`,
+  )
+
+test('the user can send a form in a shadow root after a call', async (t) => {
+  const acting = await startActing(t)
+  for (const [what, path] of [
+    ['an open one', inShadow('open')],
+    ['a closed one', inShadow('closed')],
+    ['one that left the page during the call and is back', inShadow('open', 'host.remove()', 'document.body.append(host)')],
+  ] as const) {
+    await t.test(what, async () => {
+      const posts = acting.site.posts.length
+      const page = await acting.open(path)
+      await acting.act([click('#go')])
+      await page.click('#user')
+      await waitFor('the post of the user', () => acting.site.posts.length === posts + 1, 2_000)
+    })
+  }
+})
+
+test('a form that a script sends twice is asked about and sent once', async (t) => {
+  // A second question would wait for an answer that never comes.
+  const acting = await startActing(t, { submitMs: 500, approvalMs: 5_000 })
+  // The answer comes into a frame, so that the page stays and could send both.
+  const form = FORM.replace('<form', '<form target="x"')
+  await acting.open(scripted(`${form}<iframe name="x"></iframe>${GO}`, `by('go').onclick = () => { by('f').requestSubmit(by('s')); by('f').requestSubmit(by('s')) }`))
+  const call = acting.act([click('#go')])
+  await acting.answer(await acting.question(), true)
+  await call
+  await sleep(200)
+  assert.deepEqual([acting.questions.length, acting.site.posts.length], [1, 1])
 })
 
 test('a client that leaves while the button is down does not send the form', async (t) => {

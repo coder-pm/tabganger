@@ -4,6 +4,7 @@ import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 const click = (selector: string): object => ({ type: 'click', selector })
 const press = (key: string): object => ({ type: 'press', key })
@@ -96,6 +97,29 @@ test('the user is asked before a click or a key that sends', async (t) => {
       assert.equal(acting.questions.length, asked + 2)
     })
   }
+})
+
+test('Enter asks with the button of the form that is outside of it', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<form id="f" method="post" action="/posted"><input id="t" name="t" value="1"></form><button form="f" name="act" value="save">Outside</button>'))
+  await page.focus('#t')
+  const call = acting.act([press('Enter')])
+  const question = await acting.question()
+  assert.equal((question.summary.submitter as { label: string } | null)?.label, 'Outside')
+  await acting.answer(question, true)
+  assert.equal((await call).results[0]?.submitted, true)
+  assert.deepEqual([acting.site.posts.map(({ body }) => body), acting.questions.length], [['t=1&act=save'], 1])
+})
+
+test('Enter asks without a button when the first one of the form is disabled', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<form method="post" action="/posted"><input id="t" name="t" value="1"><button name="act" value="a" disabled>First</button><button name="act" value="b">Second</button></form>'))
+  await page.focus('#t')
+  const denied = acting.fails(403, 'approval_denied', [press('Enter')])
+  const question = await acting.question()
+  assert.equal(question.summary.submitter, null)
+  await acting.answer(question, false)
+  await denied
 })
 
 test('nobody is asked about what sends nothing', async (t) => {
