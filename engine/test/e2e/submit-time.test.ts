@@ -183,7 +183,7 @@ test('the last action waits for the rest of a page that is still loading, whenev
   // which would wait for the page itself, and before the tab counts as quiet.
   const rows: Array<[string, { after: number; page: number; script: number; limits?: Partial<Limits> }]> = [
     ['in the wait after the action', { after: 300, page: 3_900, script: 3_000, limits: { reactMs: 500 } }],
-    ['in the time in which the page is watched', { after: 300, page: 5_700, script: 3_000, limits: { reactMs: 500, submitMs: 2_000 } }],
+    ['in the time in which the page is watched', { after: 300, page: 6_700, script: 4_500, limits: { reactMs: 500, submitMs: 4_000 } }],
     ['in the second wait', { after: 300, page: 4_500, script: 1_500 }],
   ]
   for (const [what, { after, page: pageMs, script, limits }] of rows) {
