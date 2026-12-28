@@ -502,7 +502,6 @@ export class Runner<T> {
           'The page took the file input away before the file reached it. Read the content, then decide how to go on.',
         )
       }
-      this.#tools.submits.noteFile()
     } catch (error) {
       await copies.drop()
       throw error instanceof ApiError && error.code === 'element_not_found' ? stale() : error
@@ -518,7 +517,14 @@ export class Runner<T> {
     // Asked for now, because a page that has left with the file can't tell any more what it got.
     const watched = callPage(frame, 'watchedFile').catch(() => null)
     try {
-      await this.hand.with(element, () => this.#tools.submits.sendingInput(() => element.setInputFiles(copy), { frame }))
+      const { submits } = this.#tools
+      await this.hand.with(element, () =>
+        submits.sendingInput(() => {
+          // From here on the page can have the file, whatever it says afterwards.
+          submits.noteFile()
+          return element.setInputFiles(copy)
+        }, { frame }),
+      )
     } finally {
       await within(callPage(frame, 'unwatchFile').catch(() => {}), WATCH_END_MS)
     }

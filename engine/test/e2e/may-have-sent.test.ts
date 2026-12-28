@@ -171,6 +171,16 @@ test('in a window without an address every request that can carry a post counts'
   assert.deepEqual(acting.questions, [])
 })
 
+test('a window that a script writes and that the call opens counts a post to another site', async (t) => {
+  const acting = await startActing(t)
+  const other = acting.site.url.replace('127.0.0.1', 'localhost')
+  const script = JSON.stringify(`setTimeout(() => fetch('${other}/sent', { method: 'POST', body: 'hi' }), 250)`)
+  await acting.open(button(`const { document: inner } = open(''); const script = inner.createElement('script'); script.textContent = ${script}; inner.body.append(script)`))
+  // The post comes during the wait.
+  const { mayHaveSent } = await acting.fails(404, 'element_not_found', [GO, { type: 'wait', ms: 1_000 }, NONE])
+  assert.deepEqual([mayHaveSent, bodies(acting)], [true, ['hi']])
+})
+
 test('a file that the call gave to the page counts', async (t) => {
   const acting = await startActing(t)
   const path = join(tempDir(t), 'note.txt')
@@ -182,7 +192,7 @@ test('a file that the call gave to the page counts', async (t) => {
     await acting.answer(await acting.question(), true)
     assert.equal((await failed).mayHaveSent, true)
   })
-  await t.test('and one that did not reach the page does not', async (t) => {
+  await t.test('also when the page has taken its input out by then', async (t) => {
     const main = (await acting.open(page('<input type="file" id="file">'))).mainFrame()
     const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
     // The page takes the input away when the engine has looked at it for the last time.
@@ -195,10 +205,55 @@ test('a file that the call gave to the page counts', async (t) => {
     await acting.answer(await acting.question(1), true)
     const { message, mayHaveSent } = await failed
     assert.match(message, /took the file input away before/)
-    assert.equal(mayHaveSent, undefined)
+    // A script of the page can still hold the input and read the file from it.
+    assert.equal(mayHaveSent, true)
+  })
+  await t.test('and one that the engine did not give to the page does not', async (t) => {
+    const main = (await acting.open(page('<input type="file" id="file">'))).mainFrame()
+    const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
+    // The engine stops before it gives the file when the page does not let it watch the input.
+    t.mock.method(main, 'evaluate', (async (...args: unknown[]) =>
+      Array.isArray(args[1]) && args[1][1] === 'watchFile' ? false : evaluate(...args)) as Page['evaluate'])
+    const failed = acting.fails(409, 'approval_stale', [upload])
+    await acting.answer(await acting.question(2), true)
+    assert.equal((await failed).mayHaveSent, undefined)
   })
   assert.deepEqual(acting.site.posts, [])
 })
+
+for (const { what, status, code, fields, html, script } of [
+  {
+    what: 'is busy until the time limit',
+    status: 504,
+    code: 'timeout',
+    fields: { timeoutMs: 3_000 },
+    html: '<input type="file" id="file">',
+    script: (send: string) => `by('file').onchange = () => { ${send}; for (const end = Date.now() + 5_000; Date.now() < end;); }`,
+  },
+  {
+    what: 'keeps the event to itself and replaces the input',
+    status: 409,
+    code: 'approval_stale',
+    fields: {},
+    html: '<div id="box"><input type="file" id="file"></div>',
+    script: (send: string) => `
+      addEventListener('input', (event) => { event.stopImmediatePropagation(); ${send}; by('box').innerHTML = '<input type="file" id="file">' }, true)
+      addEventListener('change', (event) => event.stopImmediatePropagation(), true)`,
+  },
+]) {
+  test(`a file given to a page that ${what} counts`, async (t) => {
+    const acting = await startActing(t)
+    const path = join(tempDir(t), 'note.txt')
+    writeFileSync(path, 'note')
+    // A post to another site does not count by itself, so this is about the file.
+    const other = acting.site.url.replace('127.0.0.1', 'localhost')
+    await acting.open(page(html, script(`fetch('${other}/sent', { method: 'POST', body: 'hi' })`)))
+    const failed = acting.fails(status, code, [{ type: 'upload', selector: '#file', path }], fields)
+    await acting.answer(await acting.question(), true)
+    assert.equal((await failed).mayHaveSent, true)
+    assert.deepEqual(bodies(acting), ['hi'])
+  })
+}
 
 test('a request to the site of the frame that the call works in counts', async (t) => {
   const acting = await startActing(t)
@@ -270,6 +325,17 @@ test('an error waits half a second for what the page sends after a token', async
   t.diagnostic(`${took} ms`)
   assert.equal(mayHaveSent, true)
   assert.ok(took < 3_000, `${took} ms`)
+})
+
+test('an error does not wait past the time limit of the call for what the page sends', async (t) => {
+  const acting = await startActing(t, { sendMs: 5_000 })
+  await acting.open(button(''))
+  const began = performance.now()
+  const { mayHaveSent } = await acting.fails(404, 'element_not_found', [GO, NONE], { timeoutMs: 3_000 })
+  const took = performance.now() - began
+  t.diagnostic(`${Math.round(took)} ms`)
+  assert.equal(mayHaveSent, undefined)
+  assert.ok(took < 3_500, `${took} ms`)
 })
 
 test('a beacon and a request that only reads do not count', async (t) => {

@@ -169,3 +169,61 @@ test('a box that scrolls smoothly is scrolled in one step', async (t) => {
   assert.equal(clicks, '1')
   assert.equal(tops?.split(',').length, 1, `places of the box: ${tops}`)
 })
+
+/**
+ * A box with its own scrollbar and the button 2,000 px down in it. The script runs when the button comes into view the
+ * first time. The box is in a corner for the same reason as the one above.
+ */
+const whenSeen = (script: string): string => given(`
+  <div style="position: fixed; right: 0; bottom: 0; height: 30%; width: 30%; overflow: auto">
+    <div style="height: 2000px"></div>
+    ${button('position: relative')}
+    <div style="height: 900px"></div>
+  </div>
+  <script>
+    const go = document.getElementById('go')
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      observer.disconnect()
+      go.dataset.seen = 'yes'
+      ${script}
+    })
+    observer.observe(go)
+  </script>`)
+
+for (const [what, script, reason] of [
+  ['starts to move when it comes into view is refused as one that does not stop moving', `
+      const move = (now) => { go.style.left = 40 + 30 * Math.sin(now / 300) + 'px'; requestAnimationFrame(move) }
+      requestAnimationFrame(move)`, /does not stop moving/],
+  ['hides itself when it comes into view is refused as one that is not visible', `go.style.display = 'none'`, /is not visible/],
+] as const) {
+  test(`an element that ${what}`, async (t) => {
+    const acting = await startActing(t, { readyMs: 1_000 })
+    const page = await acting.open(whenSeen(script))
+    const { message } = await acting.fails(400, 'bad_request', CLICK)
+    assert.match(message, reason)
+    const { seen, clicks } = await noted(page)
+    assert.deepEqual([seen, clicks], ['yes', undefined])
+  })
+}
+
+test('a button far down in a frame of another site is scrolled to and clicked', async (t) => {
+  const acting = await startActing(t)
+  const address = acting.site.url.replace('127.0.0.1', 'localhost') + given(`${'<p>One line of the terms.</p>'.repeat(60)}${button()}<p>End</p>`)
+  const path = given(`<div style="height: 20px"></div><iframe src="${address}" width="500" height="260"></iframe><div style="height: 1500px"></div>`)
+  for (const type of ['click', 'scroll']) {
+    await t.test(type, async () => {
+      const page = await acting.openNext(path)
+      const frame = await waitFor('the frame', async () => {
+        const inner = page.frames()[1]
+        return (await inner?.evaluate<boolean>(`document.readyState === 'complete' && document.getElementById('go') !== null`)) ? inner : null
+      })
+      await acting.act([{ type, ref: await acting.ref('button', 'Go') }])
+      const [clicks, top, height] = await frame.evaluate<[string | null, number, number]>(
+        `(() => { const go = document.getElementById('go'); return [go.dataset.clicks ?? null, go.getBoundingClientRect().top, innerHeight] })()`,
+      )
+      assert.equal(clicks, type === 'click' ? '1' : null)
+      assert.ok(top >= 0 && top < height, `top ${top} of ${height}`)
+    })
+  }
+})

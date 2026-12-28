@@ -411,8 +411,11 @@ export class Hand {
     let hasScrolled = false
     const scrolled = this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() })).then(
       () => (hasScrolled = true),
-      (error: unknown) => {
-        throw isTimeoutError(error) ? notReady('stable') : error
+      async (error: unknown) => {
+        if (!isTimeoutError(error)) throw error
+        // An element can hide itself when it comes into view. Waiting for it to stand still would not help then.
+        const isVisible = await this.with(element, () => element.isVisible()).catch(() => true)
+        throw notReady(isVisible ? 'stable' : 'visible')
       },
     )
     if (await within(scrolled, DRAWN_MS)) return

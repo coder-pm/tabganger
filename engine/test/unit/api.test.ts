@@ -203,6 +203,7 @@ test('the limits are the ones in the documentation', () => {
       challengeLookMs: DEFAULT_LIMITS.challengeLookMs,
       quietMs: DEFAULT_LIMITS.quietMs,
       submitMs: DEFAULT_LIMITS.submitMs,
+      sendMs: DEFAULT_LIMITS.sendMs,
       guardLeaseMs: DEFAULT_LIMITS.guardLeaseMs,
       refusedBodyMs: DEFAULT_LIMITS.refusedBodyMs,
       refusedBodyBytes: DEFAULT_LIMITS.refusedBodyBytes,

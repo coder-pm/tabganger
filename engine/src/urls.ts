@@ -17,6 +17,8 @@ const TWO_PART_ENDINGS = new Set([
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
+/** More names of a host that signs people in. Only for the same path on another host: "id." is also a language. */
+const IDENTITY_HOST = /^(www\.)?(accounts?|login\d*|signin|auth\d*|sso|id|idp|identity)\./
 /** The file that a site shows for a folder. */
 const INDEX_FILE = /^index(\.[a-z0-9]+)?$/i
 
@@ -42,7 +44,8 @@ export function parseWebUrl(input: string): string {
  * word: /login is such a page and /auth/settings is not. A sign-in word that the visit had at the same place
  * of its path was asked for too and does not count, as long as the tab stays on its host and does not end up on
  * a path that ends in such a word. The same path under another host name of the site is the page that was asked
- * for, and so is a folder in place of its index file.
+ * for, and so is a folder in place of its index file. Both hold only when the query stays as it was or
+ * is dropped.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
@@ -51,9 +54,9 @@ export function sentToSignIn(requested: string, final: string): boolean {
   const asked = segments(from)
   if (isSignInWord(asked.at(-1))) return false
   const reached = segments(to)
-  const isMoved = registeredName(requested) === registeredName(final) && !hasSignInHost(to) && isSame(asked, reached)
+  const isMoved = registeredName(requested) === registeredName(final) && !IDENTITY_HOST.test(to.hostname) && isSame(asked, reached)
   const isFolder = hostOf(from) === hostOf(to) && INDEX_FILE.test(asked.at(-1) ?? '') && isSame(asked.slice(0, -1), reached)
-  if (isMoved || isFolder) return false
+  if (hasQueryOf(from, to) && (isMoved || isFolder)) return false
   const isAsked = (segment: string, n: number): boolean => hostOf(from) === hostOf(to) && !isSignInWord(reached.at(-1)) && segment.toLowerCase() === asked[n]?.toLowerCase()
   const isSent = reached.some((segment, n) => isSignInWord(segment) && !isAsked(segment, n))
   return isSent || (hasSignInHost(to) && !hasSignInHost(from))
@@ -74,6 +77,11 @@ function segments(url: URL): string[] {
 
 function isSame(one: string[], other: string[]): boolean {
   return one.length === other.length && one.every((segment, n) => segment.toLowerCase() === other[n]?.toLowerCase())
+}
+
+/** Whether the query stayed as it was or went. A new one can be the way back from a sign-in. */
+function hasQueryOf(from: URL, to: URL): boolean {
+  return to.search === from.search || to.search === ''
 }
 
 function isSignInWord(segment = ''): boolean {

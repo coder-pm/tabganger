@@ -71,6 +71,21 @@ for (const [requested, final] of [
   [`${site}/auth/a`, 'https://auth.example.com/auth/a'],
   ['https://docs.example.com/v1/auth/a', 'https://docs.example.net/v1/auth/a'],
   [`${site}/wiki/sso/overview`, `${site}/wiki/sso`],
+  [`${site}/`, `${site}/login`],
+  // The folder of the index file on another site and a file whose name only starts like one.
+  [`${site}/auth/index.html`, 'https://example.org/auth/'],
+  [`${site}/auth/index-old`, `${site}/auth`],
+  // The same path on another site whose name has the same ending.
+  ['https://a.co.uk/auth/x', 'https://b.co.uk/auth/x'],
+  // The same path on a host that signs people in.
+  ['https://app.example.com/auth/settings', 'https://id.example.com/auth/settings'],
+  ['https://app.example.com/auth/settings', 'https://idp.example.com/auth/settings'],
+  ['https://app.example.com/auth/settings', 'https://identity.example.com/auth/settings'],
+  ['https://app.example.com/auth/a', 'https://login2.example.com/auth/a'],
+  ['https://app.example.com/auth/a', 'https://www.login.example.com/auth/a'],
+  // The same path or the folder of the index file, with a new query.
+  [`${site}/docs/auth/intro`, 'https://docs.example.com/docs/auth/intro?returnTo=x'],
+  [`${site}/auth/index.php?page=admin`, `${site}/auth/?action=login`],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -97,9 +112,13 @@ for (const [requested, final] of [
   ['https://m.example.com/auth/x', `${site}/auth/x`],
   [`${site}/docs/auth/intro`, 'https://docs.example.com/docs/auth/intro'],
   ['http://example.com:8080/auth/x', 'https://example.com:8443/auth/x'],
+  ['https://m.example.com/Docs/Auth/x', `${site}/docs/auth/x`],
+  [`${site}/docs/auth/intro?a=1`, 'https://docs.example.com/docs/auth/intro?a=1'],
+  [`${site}/docs/auth/intro?a=1`, 'https://docs.example.com/docs/auth/intro'],
   // A folder in place of its index file.
   [`${site}/docs/auth/index.html`, `${site}/docs/auth`],
   [`${site}/docs/auth/index`, `${site}/docs/auth/`],
+  [`${site}/docs/auth/INDEX.PHP`, `${site}/docs/auth/`],
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
   [`${site}/login`, `${site}/en/login`],

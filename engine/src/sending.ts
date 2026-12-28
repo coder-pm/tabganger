@@ -3,7 +3,7 @@ import { isIn } from './happenings.ts'
 import { registeredName } from './urls.ts'
 
 /** Many pages fetch a token after a press and send only after that. So an error of a call waits this long after its last input. */
-const SEND_MS = 500
+export const SEND_MS = 500
 /** These methods only read. */
 const READS = new Set(['GET', 'HEAD', 'OPTIONS'])
 /** Beacons and reports. The library has a name of its own for a report, but the browser calls it "other". */
@@ -33,6 +33,7 @@ export function canCarryPost({ method, resourceType, isNavigation, url }: Reques
 
 /** Notes whether a call may have made a page send data. Only an error of the call tells it. */
 export class Sending {
+  readonly #sendMs: number
   /** Of the frames that the call did something in. */
   readonly #sites = new Set<string>()
   /** The tabs that the call has opened, with what listens there. */
@@ -42,13 +43,17 @@ export class Sending {
   #hasRequested = false
   #isOver = false
 
+  constructor(sendMs = SEND_MS) {
+    this.#sendMs = sendMs
+  }
+
   get mayHaveSent(): boolean {
     return this.#hasPressed || this.#hasRequested
   }
 
   /** How long the page can still send because of the last input, within the time that is left. 0 when that would change nothing. */
   waitMs(leftMs: number): number {
-    return this.mayHaveSent ? 0 : Math.max(0, Math.min(leftMs, this.#lastInput + SEND_MS - performance.now()))
+    return this.mayHaveSent ? 0 : Math.max(0, Math.min(leftMs, this.#lastInput + this.#sendMs - performance.now()))
   }
 
   /** The page has something that counts like a press that sends. */
@@ -86,7 +91,7 @@ export class Sending {
       isNavigation: request.isNavigationRequest() && isIn(page.mainFrame(), request),
       url: request.url(),
     }
-    this.#hasRequested = canCarryPost(facts, own === null ? this.#sites : new Set([...this.#sites, own]))
+    this.#hasRequested = canCarryPost(facts, own === null ? new Set() : new Set([...this.#sites, own]))
   }
 
   /** Listens to a tab that the call has opened. */

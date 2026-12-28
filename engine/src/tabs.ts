@@ -413,7 +413,7 @@ export class Tabs {
       const forAnswers = approvalMs === undefined ? null : { leftMs: approvalMs }
       // Two guards would each stop what the other lets through.
       await tab.submits?.letGo(page)
-      const sending = new Sending()
+      const sending = new Sending(this.#limits.sendMs)
       record.mayHaveSent = () => sending.mayHaveSent
       const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page), (request) => {
         if (countsAsSent(page.url(), request.url(), request.method(), request.resourceType())) tab.presses.noteSent()

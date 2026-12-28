@@ -1,3 +1,5 @@
+import { SEND_MS } from './sending.ts'
+
 /** The limits of the API. A test can shorten each of them. */
 export interface Limits {
   /** Agents can't create a profile when there are this many. The user can. */
@@ -57,6 +59,8 @@ export interface Limits {
   reactMs: number
   /** How long the page is watched after the last action, for a form that a script sends a moment later. */
   submitMs: number
+  /** How long an error of a call waits after its last input for what the page sends late. */
+  sendMs: number
   /** How long the guard stays in a tab after a call while the tab is on its way to another page. */
   stayMs: number
   /** How long the guard holds forms in a new document that the engine does not reach. */
@@ -112,6 +116,7 @@ export const DEFAULT_LIMITS: Limits = {
   arriveMs: 5_000,
   reactMs: 100,
   submitMs: 500,
+  sendMs: SEND_MS,
   stayMs: 5_000,
   guardLeaseMs: 10_000,
   pace: 1,

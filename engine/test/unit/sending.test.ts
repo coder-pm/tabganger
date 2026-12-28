@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Page, Request } from 'patchright'
+import type { Frame, Page, Request } from 'patchright'
 import { canCarryPost, Sending } from '../../src/sending.ts'
 
 const SITES = new Set(['example.com', 'other.co.uk'])
@@ -44,6 +44,17 @@ for (const [what, address, request, counts] of [
     assert.equal(sending.mayHaveSent, counts)
   })
 }
+
+test('a post from a page without a site counts also when the call has worked in a frame with a site', async () => {
+  const frame = { url: () => 'https://example.com/', parentFrame: () => null } as unknown as Frame
+  for (const [method, counts] of [['POST', true], ['GET', false]] as const) {
+    const sending = new Sending()
+    sending.worksIn(frame)
+    await sending.input(nothing, false)
+    sending.requested(pageAt('about:blank'), requestTo('https://example.net/', method))
+    assert.equal(sending.mayHaveSent, counts, method)
+  }
+})
 
 test('only a call with an input waits for what the page may still send, and not when it knows already', async () => {
   const [page, request] = [pageAt('https://example.com/'), requestTo('https://example.com/posts')]
