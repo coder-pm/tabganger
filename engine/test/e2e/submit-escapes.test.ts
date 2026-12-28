@@ -842,6 +842,26 @@ test('a submit event of the page\'s own making is looked at where its way ends',
   await saysYes(acting, NOT_SENT)
 })
 
+test('a submit event of the page\'s own making that a script fires once more while the browser reads the form does not end the look at that form', async (t) => {
+  const acting = await start(t)
+  // The button stops its click, fires an event that the browser did not make and sends the form without one.
+  const sendsItself = `let sent; by('s').onclick = (event) => { event.preventDefault(); sent = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by('s') }); by('f').dispatchEvent(sent); by('f').submit() };`
+  const cut = onSend(KEEPS + CHANGES)
+  const cutOnce = `let isKept = false; ${onSend(`if (isKept) return; isKept = true; ${KEEPS + CHANGES}`)}`
+  const firesAgain = (target: string): string => `let isFired = false; ${beforeLook(`if (isFired) return; isFired = true; ${target}.dispatchEvent(sent);`)}`
+  for (const [what, path] of [
+    ['at the window, for a new tab', scripted(goingTo('_blank'), sendsItself + firesAgain('window') + cut)],
+    ['at the window, for the same window', scripted(FORM, sendsItself + firesAgain('window') + cut)],
+    ['at the form, for a new tab', scripted(goingTo('_blank'), sendsItself + firesAgain(`by('f')`) + cutOnce)],
+    ['or when no script fires it again', scripted(goingTo('_blank'), sendsItself + cut)],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, NOT_SENT)
+    })
+  }
+})
+
 test('a changed form whose reading the page keeps to itself counts as one that can have been sent, whatever its target says afterwards', async (t) => {
   const acting = await start(t)
   const cut = onSend(KEEPS + CHANGES)

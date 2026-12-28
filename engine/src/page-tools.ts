@@ -1074,10 +1074,12 @@ ${PAGE_PRESSES}
       let own = null
       let isCounted = false
       const onData = (now) => {
-        if (!now.isTrusted || own || event.eventPhase !== Event.NONE || event.defaultPrevented || now.composedPath()[0] !== form) return
+        // Stopping an event that a script made stops nothing that the browser sends. So for such an event this look counts
+        // whatever became of the event.
+        if (!now.isTrusted || own || event.eventPhase !== Event.NONE || (wasTrusted && event.defaultPrevented) || now.composedPath()[0] !== form) return
         own = now
         isCounted = lastRead === now
-        if (looked) return
+        if (looked && wasTrusted) return
         wasAsAllowed = isAsAllowed()
         if (wasAsAllowed) return
         // The browser is about to send a form that is not the one of the question. It does not go when it is out of the
