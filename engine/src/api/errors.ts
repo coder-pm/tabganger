@@ -30,6 +30,7 @@ export const API_ERRORS = {
   delete_incomplete: 500,
   navigation_failed: 502,
   browser_launch_failed: 502,
+  browser_ended: 502,
   browser_missing: 503,
   shutting_down: 503,
   timeout: 504,

@@ -157,7 +157,7 @@ export class Tools {
       throw new ToolError(NOT_TABGANGER)
     }
     const { error } = failure.data
-    if (error.code === 'tab_not_found' && tab !== undefined) this.#reads.delete(tab)
+    if ((error.code === 'tab_not_found' || error.code === 'browser_ended') && tab !== undefined) this.#reads.delete(tab)
     const browser = error.code === 'browser_missing' ? await this.#aboutBrowser(connection, request.signal) : ''
     throw failed(tool, error, { actions, browser, visible: this.#visible })
   }

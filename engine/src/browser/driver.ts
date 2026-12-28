@@ -51,6 +51,11 @@ export interface BrowserSession {
   isOpening(page: Page): boolean
   /** Whether `close` was called, by the engine or by the session itself. */
   readonly isClosing: boolean
+  /**
+   * Whether the browser has ended, or is ending, and `close` was not called. A tab that closes can be the
+   * first news of that, so a browser that is still there is asked once. Never rejects.
+   */
+  endedByItself(): Promise<boolean>
   /** Resolves when the browser process is gone. Safe to call more than once. */
   close(): Promise<void>
   /** Ends the browser at once with SIGKILL. Fresh cookies are lost, so this is the last resort. */

@@ -17,6 +17,7 @@ import type { EngineConfig } from '../../src/engine.ts'
 import { EngineError } from '../../src/errors.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
+import type { Answer } from '../helpers/api.ts'
 import { Agent, assertError, MAY_HAVE_SENT, rawRequest, sendRaw } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
@@ -593,6 +594,43 @@ test('a page that never holds still is answered with its last known title and st
   assert.deepEqual(await agent.tabs('work'), [tab])
   const other = await agent.openTab('work', url)
   assert.deepEqual([other.title, other.status], ['', null])
+})
+
+/** A call that the page of its tab never answers. */
+async function openCall(t: TestContext): Promise<Setup & { profileId: string; tabId: string; calling: Promise<Answer> }> {
+  const all = await setup(t)
+  const { engine, agent, driver } = all
+  const profileId = await engine.create('work')
+  const page = fakePage()
+  driver.onLaunch = (session) => (session.newTab = () => Promise.resolve(page))
+  const { id: tabId } = await agent.openTab('work', 'http://127.0.0.1/')
+  let isHeld = false
+  page.goto = () => {
+    isHeld = true
+    return never()
+  }
+  const calling = agent.call('POST', `/tabs/${tabId}/navigate`, { body: { url: 'http://127.0.0.1/' } })
+  await waitFor('the call', () => isHeld)
+  driver.onLaunch = (session) => (session.newTab = () => Promise.resolve(fakePage()))
+  return { ...all, profileId, tabId, calling }
+}
+
+test('a call that is open when the browser ends by itself says so and a new tab starts the browser again', async (t) => {
+  const { agent, driver, tabId, calling } = await openCall(t)
+  driver.sessions[0]?.end()
+  const answer = await calling
+  assertError(answer, 502, 'browser_ended')
+  const message = 'The browser of this profile ended while this call was open. Its tabs are gone. Open a new tab, which starts the browser again.'
+  assert.deepEqual(answer.body, { error: { code: 'browser_ended', message } })
+  await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${tabId}/navigate`, { body: { url: 'http://127.0.0.1/' } })
+  await agent.openTab('work', 'http://127.0.0.1/')
+  assert.equal(driver.launches.length, 2)
+})
+
+test('a call that is open when the engine closes the profile gets the error of a closed tab', async (t) => {
+  const { engine, profileId, calling } = await openCall(t)
+  await engine.ok({ type: 'profile.close', profileId })
+  assertError(await calling, 404, 'tab_not_found')
 })
 
 test('a folder that can not be removed is reported without its path', async (t) => {

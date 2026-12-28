@@ -324,6 +324,25 @@ test('a tab the user closed is gone and its call ends', async (t) => {
   assert.deepEqual(await agent.tabs('work'), [])
 })
 
+test('a tab that closes itself ends its call and leaves the call on another tab alone', async (t) => {
+  const { agent, site, shown } = await setup(t)
+  // The browser lets a page close its own tab only when a page has opened it.
+  const popup = given('<button id="close" onclick="setTimeout(() => window.close(), 500)">Close</button>')
+  const { id: other } = await agent.openTab('work', site.url + given(`<a id="open" href="${popup}" target="_blank" rel="opener">Open</a>`))
+  assert.equal((await agent.call('POST', `/tabs/${other}/actions`, { body: { actions: [{ type: 'click', selector: '#open' }] } })).status, 200)
+  await shown(popup)
+  const id = await waitFor('the tab in the list', async () => ids(await agent.tabs('work')).find((one) => one !== other))
+  let isOver = false
+  const going = agent.navigate(other, `${site.url}/slow?ms=4000`).finally(() => (isOver = true))
+  await waitFor('the other call', () => site.asked.includes('/slow'))
+  const actions = [{ type: 'click', selector: '#close' }, { type: 'wait', ms: 10_000 }]
+  const { index } = await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/actions`, { body: { actions } })
+  assert.equal(index, 1, 'the wait was open')
+  assert.equal(isOver, false)
+  assert.equal((await going).title, 'Slow')
+  assert.deepEqual(ids(await agent.tabs('work')), [other])
+})
+
 test('the last tab is replaced, so the browser goes on', async (t) => {
   const { engine, agent, site, profileId } = await setup(t)
   const [one, two] = [await agent.openTab('work', `${site.url}/`), await agent.openTab('work', `${site.url}/`)]
@@ -485,11 +504,11 @@ test('a download in the tab of an agent is cancelled and leaves no file', async 
   assert.equal(existsSync(join(dataDir, 'downloads')), false)
 })
 
-for (const [what, end] of [
-  ['closing the profile', ({ engine, profileId }) => engine.ok({ type: 'profile.close', profileId })],
-  ['deleting the profile', ({ engine, profileId }) => engine.ok({ type: 'profiles.delete', profileId })],
-  ['the browser ending by itself', ({ engine, profileId }) => process.kill(engine.profile(profileId)?.pid ?? 0, 'SIGTERM')],
-] as Array<[string, (setup: Setup) => unknown]>) {
+for (const [what, errorStatus, code, end] of [
+  ['closing the profile', 404, 'tab_not_found', ({ engine, profileId }) => engine.ok({ type: 'profile.close', profileId })],
+  ['deleting the profile', 404, 'tab_not_found', ({ engine, profileId }) => engine.ok({ type: 'profiles.delete', profileId })],
+  ['the browser ending by itself', 502, 'browser_ended', ({ engine, profileId }) => process.kill(engine.profile(profileId)?.pid ?? 0, 'SIGTERM')],
+] as Array<[string, number, string, (setup: Setup) => unknown]>) {
   test(`${what} ends its tabs and their calls`, async (t) => {
     // A browser that is ended from outside can't remove its own temporary files. Here they go with
     // the test's folder.
@@ -497,9 +516,13 @@ for (const [what, end] of [
     const all = await setup(t)
     const { engine, agent, site, profileId, shown } = all
     const { id } = await agent.openTab('work', `${site.url}/`)
-    const call = (url: string) => agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url } })
-    const calls = [call(`${site.url}/never`), call(`${site.url}/`)]
-    await shown('/never')
+    const { id: other } = await agent.openTab('work', `${site.url}/`)
+    const call = (tabId: string, path: string) => agent.fails(errorStatus, code, 'POST', `/tabs/${tabId}/navigate`, { body: { url: site.url + path } })
+    const calls = [call(id, '/never'), call(other, '/never?n=2')]
+    await Promise.all([shown('/never'), shown('/never?n=2')])
+    // It waits for the one before it on the same tab.
+    calls.push(call(id, '/'))
+    await sleep(100)
     const started = Date.now()
     await Promise.all([end(all), ...calls])
     assert.ok(Date.now() - started < 5_000)

@@ -732,7 +732,7 @@ export class Engine implements ApiHost {
                 ...(session.pid === null ? {} : { pid: session.pid }),
               })
             }
-            this.tabs.endProfile(slot.profileId)
+            this.tabs.endProfile(slot.profileId, !session.isClosing)
             this.#setStatus(slot, 'stopped')
             resolve()
           })

@@ -86,7 +86,7 @@ test('the engine outlives a browser that is killed while a site still answers a 
   const { profiles } = sending.engine.messages.filter((message): message is StateMessage => message.type === 'state').at(-1) ?? {}
   assert.ok(profiles?.[0]?.pid)
   process.kill(profiles[0].pid, 'SIGKILL')
-  assertSubmitted(await sending.call, 404, 'tab_not_found')
+  assertSubmitted(await sending.call, 502, 'browser_ended')
   await assertLives(sending)
 })
 

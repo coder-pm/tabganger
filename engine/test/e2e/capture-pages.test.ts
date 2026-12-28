@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { BLOCK, given, MARKS, SECTION, sectionColour } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
+import { setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { assertNothingLeft, checkBlocks, checkLongPage, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel } from '../helpers/png.ts'
@@ -168,9 +169,11 @@ test('a page that goes to another address during a capture ends it at once', asy
   assert.deepEqual((await agent.tabs('work')).map((tab) => tab.id), [id, tabId])
 })
 
-test('a tab that is closed or crashes during a picture ends the capture at once', async (t) => {
+test('a tab that is closed or crashes and a browser that ends during a picture end the capture at once', async (t) => {
   const { engine, agent, site, profileId, newest } = await setupCaptures(t)
-  for (const how of ['close', 'crash']) {
+  // A browser that is ended from outside can't remove its own temporary files. Here they go with the test's folder.
+  setEnvironment(t, { TMPDIR: tempDir(t) })
+  for (const [how, status, code] of [['close', 404, 'tab_not_found'], ['crash', 404, 'tab_not_found'], ['end', 502, 'browser_ended']] as const) {
     const { id } = await agent.openTab('work', `${site.url}/login`)
     const page = newest()
     const protocol = await engine.context(profileId).newCDPSession(page)
@@ -179,10 +182,11 @@ test('a tab that is closed or crashes during a picture ends the capture at once'
       ended = Date.now()
       // The crash itself never answers.
       if (how === 'crash') protocol.send('Page.crash').catch(() => {})
+      else if (how === 'end') process.kill(engine.profile(profileId)?.pid ?? 0, 'SIGKILL')
       else void page.close()
       return new Promise(() => {})
     })
-    await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/capture`, { body: { format: 'png', fullPage: false } })
+    await agent.fails(status, code, 'POST', `/tabs/${id}/capture`, { body: { format: 'png', fullPage: false } })
     assert.ok(Date.now() - ended < 2_500, `${how}: ${Date.now() - ended} ms`)
   }
 })

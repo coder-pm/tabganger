@@ -96,7 +96,7 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
       } catch (error) {
         // The next work on the tab must not start beside what is left of this one. After these errors
         // there is no next work on the page, and what is left may never end.
-        const over = error instanceof ApiError && ['page_changed', 'tab_not_found', 'timeout'].includes(error.code)
+        const over = error instanceof ApiError && ['page_changed', 'tab_not_found', 'browser_ended', 'timeout'].includes(error.code)
         if (!over) await within(last.catch(() => {}), LEFTOVER_LIMIT_MS)
         throw error
       }

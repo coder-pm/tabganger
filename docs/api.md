@@ -909,7 +909,7 @@ A question can be answered once. It ends without an answer after 120 seconds (or
 - Reading a page has 60 seconds, without the wait for a [challenge](#challenges).
 - When a call runs out of time, it gets 504 `timeout` and its tab is closed. If the call was still waiting for another one, the tab stays open and the error has its `tabId`. It also stays open when an action gave up by itself, as described under [Actions](#actions).
 - When the client disconnects, the page stops loading and a capture ends without a file. Actions stop where they are. What they have done stays. If the page does not stop soon, its tab is closed. A tab that the call was about to open is closed, unless the user has to solve a [challenge](#challenges) in it.
-- Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab, the page crashes or its browser ends.
+- Closing a tab does not wait for the calls on it. They get 404 `tab_not_found`. The same happens when the user closes the tab or the page crashes. When the browser of the profile ends while a call is open, because the user quits it, the system ends it or it fails, the call gets 502 `browser_ended`. A later call on one of its tabs gets 404 `tab_not_found`.
 - When the token changes, every call that is still open gets 401. When the engine stops, it gets 503 `shutting_down`. An error of actions or a form can take a second then, because the engine finds out first whether a form was sent.
 
 ## Errors
@@ -949,6 +949,7 @@ Every error has this shape:
 | 500 | `delete_incomplete` | the profile is gone but its folder could not be removed yet |
 | 502 | `navigation_failed` | the page could not be loaded |
 | 502 | `browser_launch_failed` | the browser of the profile did not start. The message says so when the computer has no screen for a window |
+| 502 | `browser_ended` | the browser of the profile ended while the call was open. Its tabs are gone. A new tab starts the browser again |
 | 503 | `browser_missing` | the browser is not downloaded yet |
 | 503 | `shutting_down` | the engine is stopping |
 | 504 | `timeout` | the call ran out of time |

@@ -82,6 +82,21 @@ test('the pages of the last 20 tabs are kept', async (t) => {
   for (const tab of [first, ...rest]) assert.match(await tools.read({ tab, part: 2 }, never), /, part 2 of 2, /)
 })
 
+test('a tab that is gone takes no place among the pages that are kept', async (t) => {
+  const page = { status: 200, body: { ...PAGE, snapshot: 'x\n'.repeat(15_000) } }
+  const played = await play(t, page)
+  const tabs = Array.from({ length: 20 }, (_, n) => `t_aaaaaaaaaaa${String.fromCharCode(97 + n)}`)
+  const [first = '', ...rest] = tabs
+  for (const gone of [failure(404, 'tab_not_found'), failure(502, 'browser_ended')]) {
+    const tools = toolsFor(t, played)
+    for (const tab of tabs.slice(0, 19)) await tools.read({ tab }, never)
+    played.replies = [gone, page]
+    await problem(tools.read({ tab: TAB }, never))
+    await tools.read({ tab: rest.at(-1) ?? '' }, never)
+    assert.match(await tools.read({ tab: first, part: 2 }, never), /, part 2 of 2, /)
+  }
+})
+
 /** What the agent reads when the engine answers an `act` with this error. */
 const told = (code: string, message: string, tabId?: string): string => failed('act', { code, message, tabId }, { actions: [CLICK], browser: '', visible }).message
 

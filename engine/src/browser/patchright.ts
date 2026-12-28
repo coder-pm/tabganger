@@ -24,6 +24,8 @@ const OPEN_TAB_LIMIT_MS = 10_000
 const CLOSE_TAB_LIMIT_MS = 5_000
 const CLOSE_TAB_LOOK_MS = 500
 const CLOSE_LIMIT_MS = 10_000
+/** How long a browser gets to answer that it is still there. Less than the time a call waits for the news of a closed tab. */
+const ENDED_MS = 100
 // How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
 // without a window, so the session closes it then.
 const LAST_TAB_GRACE_MS = 500
@@ -292,6 +294,8 @@ export class PatchrightSession implements BrowserSession {
   /** The last look for the last tab. Never rejects. */
   #replacing: Promise<void> = Promise.resolve()
   #closing: Promise<void> | null = null
+  /** The context has reported its end. The process can still be there for a moment. */
+  #isOver = false
   /** How many new tabs were asked for and have not come yet. */
   #opening = 0
   /** How many downloads run or are being saved. */
@@ -314,6 +318,7 @@ export class PatchrightSession implements BrowserSession {
     // The context reports its end a moment before the process is gone. A new browser on the same
     // folder must wait for the process.
     this.#ended = ended.then(async () => {
+      this.#isOver = true
       await waitForExit(pid)
       this.#gone.abort(new Error('the browser has ended'))
       await removeFolder(downloadsPath)
@@ -405,6 +410,19 @@ export class PatchrightSession implements BrowserSession {
 
   get isClosing(): boolean {
     return this.#closing !== null
+  }
+
+  async endedByItself(): Promise<boolean> {
+    if (this.#closing !== null) return false
+    if (this.#isOver) return true
+    if (!this.#browser) return false
+    let isRefused = false
+    const asking = this.#browser.send('Browser.getVersion').catch(() => {
+      isRefused = true
+    })
+    await within(asking, ENDED_MS)
+    // The answer can have crossed with the news of the end.
+    return !this.isClosing && (this.#isOver || isRefused)
   }
 
   close(): Promise<void> {

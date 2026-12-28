@@ -709,11 +709,11 @@ export class Tabs {
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. Returns how many there were. */
-  endProfile(profileId: string): number {
+  endProfile(profileId: string, byItself = false): number {
     const tabs = this.#of(profileId)
     for (const tab of tabs) {
       this.#closedPages.add(tab.page)
-      this.#forget(tab)
+      this.#forget(tab, byItself ? browserEnded() : tabGone())
       this.#noteTab(tab, 'tab.close', undefined, { reason: 'profile_closed' })
     }
     return tabs.length
@@ -784,7 +784,7 @@ export class Tabs {
     }
     this.#tabs.set(tab.id, tab)
     watchMoves(page, isOfService)
-    page.once('close', () => this.#forget(tab))
+    page.once('close', () => this.#forget(tab, this.#whyClosed(tab)))
     page.once('crash', () => {
       log.warn('a tab crashed and is closed', { profileId })
       void this.#closeQuietly(tab, 'error')
@@ -804,11 +804,17 @@ export class Tabs {
     if (wasGuarded && !submits?.guards(page, frame === page.mainFrame())) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])
   }
 
-  /** Returns false when the tab was gone already. */
-  #forget(tab: Tab): boolean {
+  /** A tab that closes by itself can be the first news that its browser has ended. */
+  async #whyClosed({ session }: Tab): Promise<EndedError> {
+    return (await session.endedByItself()) ? browserEnded() : tabGone()
+  }
+
+  /** Returns false when the tab was gone already. The tab is gone at once and its calls end when the reason is there. */
+  #forget(tab: Tab, reason: EndedError | Promise<EndedError> = tabGone()): boolean {
     if (!this.#tabs.delete(tab.id)) return false
     clearTimeout(tab.idle)
-    tab.jobs.close(tabGone())
+    if (reason instanceof EndedError) tab.jobs.close(reason)
+    else void reason.then((known) => tab.jobs.close(known))
     this.#handoffs.forget(tab.id)
     for (const id of tab.uploads.splice(0)) void this.#copies.remove(id)
     return true
@@ -1045,6 +1051,10 @@ function view({ id, profileId, page, title, status }: Tab): TabView {
 
 function tabGone(): EndedError {
   return new EndedError('tab_closed', 'tab_not_found', 'This tab does not exist or was closed. Open a new tab.')
+}
+
+function browserEnded(): EndedError {
+  return new EndedError('tab_closed', 'browser_ended', 'The browser of this profile ended while this call was open. Its tabs are gone. Open a new tab, which starts the browser again.')
 }
 
 function logCloseFailure(error: unknown): void {
