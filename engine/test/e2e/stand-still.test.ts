@@ -207,25 +207,40 @@ for (const [what, script, reason] of [
   })
 }
 
-test('an element that hides itself on a page that is busy right after is refused and the tab stays open', async (t) => {
-  const acting = await startActing(t, { readyMs: 1_000 })
-  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
+/** Keeps the page busy for a time, right before each look of the engine at whether an element is visible. Returns the number of looks. */
+async function busyAtLook(t: TestContext, page: Page, ms: number): Promise<() => number> {
   const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { isVisible: (this: unknown) => Promise<boolean> }
   const { isVisible } = handles
   onCleanup(t, () => {
     handles.isVisible = isVisible
   })
   let looks = 0
-  // The page gets busy for longer than the call has, right before the engine looks at the element.
   handles.isVisible = function () {
     looks += 1
-    page.evaluate('for (const end = Date.now() + 5_000; Date.now() < end;);').catch(() => {})
+    page.evaluate(`for (const end = Date.now() + ${ms}; Date.now() < end;);`).catch(() => {})
     return isVisible.call(this)
   }
-  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 4_000 })
-  assert.match(message, /does not stop moving/)
-  assert.equal(looks, 1)
+  return () => looks
+}
+
+test('an element that hides itself on a page that is busy right after is refused and the tab stays open', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
+  // Longer than the call has.
+  const looks = await busyAtLook(t, page, 7_000)
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 6_000 })
+  assert.match(message, /is hidden or does not stop moving/)
+  assert.equal(looks(), 1)
   assert.ok((await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId), 'the tab is open')
+})
+
+test('an element that hides itself on a page that is busy for a moment is refused as one that is not visible', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
+  const looks = await busyAtLook(t, page, 300)
+  const { message } = await acting.fails(400, 'bad_request', CLICK)
+  assert.match(message, /is not visible/)
+  assert.equal(looks(), 1)
 })
 
 test('a button far down in a frame of another site is scrolled to and clicked', async (t) => {

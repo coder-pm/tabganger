@@ -37,7 +37,7 @@ const UNDRAWN_MS = 50
 const MOVE_LIMIT_MS = 500
 /**
  * How long the look at an element that did not stand still may take. A page that is busy at that moment does not say
- * whether the element is visible. The answer is then that it does not stop moving, and the look does not use up the call.
+ * whether the element is visible. The answer is then that it is hidden or moves, and the look does not use up the call.
  */
 const LOOK_MS = 500
 
@@ -55,6 +55,7 @@ const NOT_READY: Record<State, string> = {
   editable: 'The element can not be edited, because it is disabled or read only. Choose another one.',
   stable: 'The element does not stop moving. Wait a moment, then try again.',
 }
+const HIDDEN_OR_MOVING = 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.'
 
 /** The part of an element in the page that the functions here use. */
 interface PageNode {
@@ -420,7 +421,8 @@ export class Hand {
         if (!isTimeoutError(error)) throw error
         // An element can hide itself when it comes into view. Waiting for it to stand still would not help then.
         let isVisible = true
-        await within(this.with(element, () => element.isVisible()).then((is) => (isVisible = is), () => {}), LOOK_MS)
+        const hasAnswer = await within(this.with(element, () => element.isVisible()).then((is) => (isVisible = is), () => {}), LOOK_MS)
+        if (!hasAnswer) throw new ApiError('bad_request', HIDDEN_OR_MOVING)
         throw notReady(isVisible ? 'stable' : 'visible')
       },
     )
