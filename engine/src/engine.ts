@@ -108,8 +108,12 @@ export class Engine implements ApiHost {
   #lock: DataLock | null = null
   #store: ProfileStore | null = null
   #starting: Promise<void> | null = null
-  /** The `settings.update` that is under way, with those that wait behind it. */
-  #updating: Promise<void> | null = null
+  /** How many `settings.update` commands have come. */
+  #updates = 0
+  /** The number of the last `settings.update` whose value of the field is in use. One that came before it and ends later leaves the field alone. */
+  readonly #turns = { token: 0, port: 0, captureDir: 0, defaultProfile: 0 }
+  /** The move to a new port that is under way, with those that wait behind it. */
+  #moving: Promise<unknown> = Promise.resolve()
   #installing: Promise<void> | null = null
   #stopped: Promise<boolean> | null = null
 
@@ -418,24 +422,53 @@ export class Engine implements ApiHost {
     }
   }
 
+  /**
+   * No command waits for another one: a folder that does not answer holds up only its own command. A command that
+   * has only a token or a default profile is carried out before this function waits for anything, so a new token ends
+   * the calls before anything else goes on. With a folder or a port it changes nothing until both are accepted.
+   */
   async #update({ token, port, captureDir, defaultProfile }: Extract<Command, { type: 'settings.update' }>): Promise<void> {
+    const turn = ++this.#updates
     // Before any other field, so that a refused command changes nothing.
     checkDefaultProfile(this.#profiles, defaultProfile ?? null)
     if (captureDir !== undefined) await checkCaptureDir(captureDir, this.#paths)
     if (port !== undefined) {
-      const failure = await this.#api.listen(port)
+      const failure = await this.#move(port, turn)
       if (failure !== null) {
         this.sendState()
         throw portInUse(port, failure, this.#api.view)
       }
     }
-    if (token !== undefined && token !== this.#config.token) {
+    if (token !== undefined && this.#isLast('token', turn) && token !== this.#config.token) {
       this.#config.token = token
       this.#api.endCalls(new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'))
     }
-    if (captureDir !== undefined) this.#config.captureDir = captureDir
-    if (defaultProfile !== undefined) this.#config.defaultProfile = defaultProfile
+    if (captureDir !== undefined && this.#isLast('captureDir', turn)) this.#config.captureDir = captureDir
+    if (defaultProfile !== undefined && this.#isLast('defaultProfile', turn)) {
+      // The profile can have been deleted while the folder was checked or the port was opened.
+      this.#config.defaultProfile = defaultProfile !== null && hasProfile(this.#profiles, defaultProfile) ? defaultProfile : null
+    }
     this.sendState()
+  }
+
+  /** Whether no later `settings.update` has set the field. Notes that this one sets it now. */
+  #isLast(field: 'token' | 'captureDir' | 'defaultProfile', turn: number): boolean {
+    if (this.#turns[field] > turn) return false
+    this.#turns[field] = turn
+    return true
+  }
+
+  /** Opens the port when its turn has come. Resolves like the listen of the API. */
+  #move(port: number, turn: number): Promise<string | null> {
+    const moved = this.#moving.then(async () => {
+      // A command that came later has moved the API already. Its port stays.
+      if (this.#turns.port > turn) return null
+      const failure = await this.#api.listen(port)
+      if (failure === null) this.#turns.port = turn
+      return failure
+    })
+    this.#moving = moved
+    return moved
   }
 
   async #run(command: Command): Promise<Record<string, unknown>> {
@@ -470,22 +503,9 @@ export class Engine implements ApiHost {
       case 'browser.install':
         this.#install()
         return {}
-      case 'settings.update': {
-        // One after the other, so that the command that came last decides. Alone it starts at once: a new token ends
-        // the calls before anything else goes on.
-        const before = this.#updating
-        const updated = before ? before.then(() => this.#update(command)) : this.#update(command)
-        const over = updated.then(
-          () => {},
-          () => {},
-        )
-        this.#updating = over
-        void over.then(() => {
-          if (this.#updating === over) this.#updating = null
-        })
-        await updated
+      case 'settings.update':
+        await this.#update(command)
         return {}
-      }
       case 'approval.resolve':
         this.#approvals.resolve(command.requestId, command.allow)
         return {}
@@ -813,8 +833,12 @@ export class Engine implements ApiHost {
   }
 }
 
+function hasProfile(store: ProfileStore, profileId: string): boolean {
+  return store.all().some(({ id }) => id === profileId)
+}
+
 function checkDefaultProfile(store: ProfileStore, profileId: string | null): void {
-  if (profileId === null || store.all().some(({ id }) => id === profileId)) return
+  if (profileId === null || hasProfile(store, profileId)) return
   throw new EngineError('bad_request', 'The default profile does not exist. Choose another one or send null for none.')
 }
 

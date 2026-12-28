@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { open, writeFile } from 'node:fs/promises'
-import { connect, createServer } from 'node:net'
-import type { AddressInfo, Server } from 'node:net'
+import fs, { open, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { connect, createServer, Server } from 'node:net'
+import type { AddressInfo } from 'node:net'
 import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -943,12 +944,37 @@ test('a move to a port that is taken is refused and the API stays where it was',
   assert.equal((await agent.call('GET', '/status')).status, 200)
 })
 
-test('a move that is refused does not change the token of the same command', async (t) => {
+test('a port that the system does not allow is refused with the code of the system', async (t) => {
   const { engine, agent } = await setup(t)
+  const port = pickPort()
+  const listen = Reflect.get(Server.prototype, 'listen') as (this: Server, ...args: unknown[]) => Server
+  // Which ports a program may open differs from system to system.
+  const mocked = t.mock.method(Server.prototype, 'listen', function (this: Server, ...args: unknown[]) {
+    if ((args[0] as { port?: number } | undefined)?.port !== port) return listen.apply(this, args)
+    process.nextTick(() => this.emit('error', Object.assign(new Error('EACCES'), { code: 'EACCES' })))
+    return this
+  })
+  onCleanup(t, () => mocked.mock.restore())
+  const message = await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  assert.equal(message, `The system did not let the engine open port ${port} (EACCES). The API is still at port ${agent.port}.`)
+  assert.equal((await agent.call('GET', '/status')).status, 200)
+})
+
+test('a move that is refused changes no other setting of the same command', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const defaultProfile = await engine.create('work')
+  await engine.ok({ type: 'settings.update', defaultProfile })
   const { port } = await holdPort(t)
-  await engine.fails({ type: 'settings.update', token: NEW_TOKEN, port }, 'port_in_use')
+  // Nothing can be saved in this folder, so a capture tells which one is in use.
+  const file = join(tempDir(t), 'file')
+  writeFileSync(file, '')
+  const others = { token: NEW_TOKEN, captureDir: join(file, 'folder'), defaultProfile: await engine.create('lab-a') }
+  await engine.fails({ type: 'settings.update', port, ...others }, 'port_in_use')
   assert.equal((await agent.call('GET', '/status')).status, 200)
   await agent.fails(401, 'unauthorized', 'GET', '/status', { token: NEW_TOKEN })
+  // The folder is checked before the launch and the fake browser has no tabs, so this is as far as it gets.
+  await agent.fails(502, 'browser_launch_failed', 'POST', '/capture', { body: { url: 'http://127.0.0.1/', format: 'png', save: true } })
+  assert.equal(basename(driver.launches[0]?.userDataDir ?? ''), defaultProfile)
 })
 
 test('of two commands that set the token at once the later one decides', async (t) => {
@@ -961,6 +987,67 @@ test('of two commands that set the token at once the later one decides', async (
   assert.equal((await moved.call('GET', '/status', { token: last })).status, 200)
   await moved.fails(401, 'unauthorized', 'GET', '/status', { token: first })
 })
+
+test('of two commands with a port the later one decides, also when the first one has a folder to check', async (t) => {
+  const { engine } = await setup(t)
+  const [first, last] = [pickPort(), pickPort()]
+  await Promise.all([
+    engine.ok({ type: 'settings.update', captureDir: tempDir(t), port: first }),
+    engine.ok({ type: 'settings.update', port: last }),
+  ])
+  assert.deepEqual(engine.state.api, { listening: true, port: last, error: null })
+  assert.deepEqual([await answers(first), await answers(last)], [false, true])
+})
+
+test('a folder that does not answer holds up only its own command', async (t) => {
+  const { engine, agent } = await setup(t)
+  const captureDir = join(tempDir(t), 'captures')
+  const { realpath } = fs
+  let isAsked = false
+  const mocked = t.mock.method(fs, 'realpath', (path: string) => {
+    if (path !== captureDir) return realpath(path)
+    isAsked = true
+    return never()
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const answered: string[] = []
+  const update = (name: string, fields: { captureDir?: string; token?: string; port?: number }): void =>
+    void engine.ok({ type: 'settings.update', ...fields }).then(() => answered.push(name))
+
+  update('folder', { captureDir })
+  await waitFor('the check of the folder', () => isAsked)
+  update('token', { token: NEW_TOKEN })
+  await waitFor('the answer to the token', () => answered.includes('token'))
+  await agent.fails(401, 'unauthorized', 'GET', '/status')
+  assert.equal((await agent.call('GET', '/status', { token: NEW_TOKEN })).status, 200)
+
+  const port = pickPort()
+  update('port', { port })
+  await waitFor('the answer to the port', () => answered.includes('port'))
+  assert.equal((await new Agent(port).call('GET', '/status', { token: NEW_TOKEN })).status, 200)
+  assert.deepEqual(answered, ['token', 'port'])
+})
+
+for (const [method, body] of [['PATCH', { name: 'lab-a' }], ['DELETE', undefined]] as const) {
+  test(`${method} allowed at the moment the port and then the token change changes nothing`, async (t) => {
+    const { engine, agent } = await setup(t)
+    const profileId = await engine.create('work')
+    const calling = agent.fails(401, 'unauthorized', method, `/profiles/${profileId}`, { body })
+    const { requestId } = await nextQuestion(engine)
+    await Promise.all([
+      engine.ok({ type: 'approval.resolve', requestId, allow: true }),
+      engine.ok({ type: 'settings.update', port: pickPort() }),
+      engine.ok({ type: 'settings.update', token: NEW_TOKEN }),
+    ])
+    await calling
+    await sleep(20)
+    assert.equal(engine.profile(profileId)?.name, 'work')
+  })
+}
 
 test('a call that waits on a question gets its answer after a move that is refused', async (t) => {
   const { engine, agent } = await setup(t)
@@ -992,6 +1079,13 @@ test('a port that is taken at the start leaves the engine running and can be cha
   await new Promise((resolve) => other.close(resolve))
   await engine.ok({ type: 'settings.update', port })
   assert.equal((await new Agent(port).call('GET', '/status')).status, 200)
+})
+
+test('a move that is refused while no port is open shows the port that was tried', async (t) => {
+  const { engine } = await setup(t, { port: (await holdPort(t)).port })
+  const { port } = await holdPort(t)
+  await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  assert.deepEqual(engine.state.api, { listening: false, port, error: 'port_in_use' })
 })
 
 test('moves to other ports run one after another and none runs after the stop', async (t) => {
@@ -1122,6 +1216,23 @@ test('a default profile has to exist and a refused update changes nothing', asyn
   await engine.ok({ type: 'settings.update', defaultProfile: await engine.create('work') })
   await engine.ok({ type: 'settings.update', defaultProfile: null })
 })
+
+for (const [work, fields] of [
+  ['opens a port', () => ({ port: pickPort() })],
+  ['checks a folder', (t: TestContext) => ({ captureDir: tempDir(t) })],
+] as const) {
+  test(`a default profile that is deleted while its command ${work} is not the default`, async (t) => {
+    const { engine } = await setup(t)
+    const defaultProfile = await engine.create('work')
+    await Promise.all([
+      engine.ok({ type: 'settings.update', ...fields(t), defaultProfile }),
+      engine.ok({ type: 'profiles.delete', profileId: defaultProfile }),
+    ])
+    const agent = new Agent(engine.state.api.port)
+    const { message } = await agent.fails(400, 'bad_request', 'POST', '/capture', { body: { url: 'http://127.0.0.1/', format: 'png' } })
+    assert.match(message, /no default profile/)
+  })
+}
 
 // Shutdown and log
 
