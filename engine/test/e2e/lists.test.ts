@@ -14,6 +14,9 @@ const SELECT = '<select id="list" aria-label="List"><option>One</option><option>
 const PICKER = `${SELECT}<button id="open" onclick="document.getElementById('list').showPicker()">Open</button>`
 
 const openLists = (frame: Frame | Page, tree = 'document'): Promise<number> => frame.evaluate<number>(`${tree}.querySelectorAll('select:open').length`)
+/** What the document saw when it had this many open lists, for the message of a failure. */
+const seen = (frame: Frame | Page, open: number): Promise<string> =>
+  frame.evaluate<string>(`'open lists ${open}, focus ' + document.hasFocus() + ', ' + document.visibilityState`)
 const contextOf = (acting: Acting): ReturnType<Page['context']> => acting.engine.context(acting.profileId)
 
 /** The address of the same test site under another name, so that the browser gives its frames a process of their own. */
@@ -38,14 +41,16 @@ async function startAlone(t: TestContext): Promise<Acting> {
 async function openByClick(acting: Acting): Promise<Page> {
   const page = await acting.open(given(SELECT))
   await acting.act([click('#list')])
-  assert.equal(await openLists(page), 1)
+  const open = await openLists(page)
+  assert.equal(open, 1, await seen(page, open))
   return page
 }
 
 async function openByPage(acting: Acting): Promise<Page> {
   const page = await acting.open(given(PICKER))
   await acting.act([click('#open')])
-  assert.equal(await openLists(page), 1)
+  const open = await openLists(page)
+  assert.equal(open, 1, await seen(page, open))
   return page
 }
 
@@ -53,7 +58,8 @@ async function openInFrame(acting: Acting): Promise<Frame> {
   const page = await acting.open(given(`<iframe width="400" height="200" src="${foreign(acting, SELECT)}"></iframe>`))
   const frame = await otherFrame(page)
   await acting.act([{ type: 'click', ref: await acting.ref('combobox', 'List') }])
-  assert.equal(await openLists(frame), 1)
+  const open = await openLists(frame)
+  assert.equal(open, 1, await seen(frame, open))
   return frame
 }
 
@@ -97,7 +103,8 @@ test('a list in an open shadow root is taken away', async (t) => {
   const page = await acting.open(given(`<div id="host"></div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '${SELECT}'</script>`))
   await acting.act([{ type: 'click', ref: await acting.ref('combobox', 'List') }])
   const root = `document.getElementById('host').shadowRoot`
-  assert.equal(await openLists(page, root), 1)
+  const open = await openLists(page, root)
+  assert.equal(open, 1, await seen(page, open))
   assert.equal(await closeLists(contextOf(acting)), 1)
   assert.equal(await openLists(page, root), 0)
 })

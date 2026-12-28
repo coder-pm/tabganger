@@ -16,7 +16,7 @@ jobs:
   engine-linux:
     name: Engine (Linux x64, Node.js ${{ matrix.node }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

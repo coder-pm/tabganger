@@ -307,7 +307,10 @@ test('after a crash of the engine no second copy of a download is left', async (
   await waitFor('the download', () => filesWith(downloadsDir, 'report\n').length === 1)
   engine.child.kill('SIGKILL')
   await engine.exited
-  await waitFor('the browser to end', () => processesWith(`${dataDir}/profiles`).length === 0)
+  const left = (): string[] => processesWith(`${dataDir}/profiles`)
+  await waitFor('the browser to end', () => left().length === 0).catch((error: Error) => {
+    throw new Error(`${error.message}, still there: ${left().map((line) => line.slice(0, 300)).join(' | ')}`, { cause: error })
+  })
   assert.deepEqual(filesWith(tmp, 'report\n'), [])
   assert.equal(filesWith(join(dataDir, 'tmp'), 'report\n').length, 1)
 

@@ -134,10 +134,15 @@ const ACCEPTED = [
 /** A script sends the form with another button than the pressed one. The question about the form shows that button. */
 const ASKED_TWICE = ['request #named']
 
-test('the user is asked at each press that sends the text and at no more others than known', async (t) => {
-  const acting = await startActing(t)
-  const [wrong, missed]: [string[], string[]] = [[], []]
-  for (const [name, { open = [], rows }] of Object.entries(PAGES)) {
+test('every accepted question names a row of the table', () => {
+  const names = Object.entries(PAGES).flatMap(([name, { rows }]) => rows.map(([what]) => `${name} ${what}`))
+  assert.deepEqual([...ACCEPTED, ...ASKED_TWICE].filter((row) => !names.includes(row)), [])
+})
+
+for (const [name, { open = [], rows }] of Object.entries(PAGES)) {
+  test(`the user is asked at each press of the page "${name}" that sends the text and at no more others than known`, async (t) => {
+    const acting = await startActing(t)
+    const [wrong, missed]: [string[], string[]] = [[], []]
     for (const [what, asks, sends, action = click(what)] of rows) {
       await t.test(`${name} ${what}`, async () => {
         const [asked, posts] = [acting.questions.length, acting.site.posts.length]
@@ -172,7 +177,7 @@ test('the user is asked at each press that sends the text and at no more others 
         if (sends) assert.ok(decodeURIComponent(acting.site.posts.at(-1)?.body ?? '').replaceAll('+', ' ').includes(TEXT))
       })
     }
-  }
-  t.diagnostic(`wrong questions: ${wrong.length}, missed posts: ${missed.length}`)
-  assert.deepEqual([wrong, missed], [ACCEPTED, []])
-})
+    t.diagnostic(`wrong questions: ${wrong.length}, missed posts: ${missed.length}`)
+    assert.deepEqual([wrong, missed], [ACCEPTED.filter((row) => row.startsWith(`${name} `)), []])
+  })
+}

@@ -132,14 +132,19 @@ export function checkLongPage(image: Pixels, onScreen: OnScreen, options: { coun
 /** Checks every row of a picture of /blocks in two columns, up to the last pixel. */
 export function checkBlocks(image: Pixels, onScreen: OnScreen, scale: number): void {
   for (const x of [0, image.width - 1]) {
-    let wrong = 0
+    let [wrong, first, last] = [0, 0, 0]
+    let colours = ''
     for (let y = 0; y < image.height; y++) {
       const at = (y + 0.5) / scale / BLOCK
       // Where two blocks meet inside of a pixel, it has a colour in between.
       if (Math.abs(at - Math.round(at)) * BLOCK * scale < 1) continue
-      if (pixel(image, x, y) !== onScreen(sectionColour(Math.floor(at)))) wrong++
+      const [actual, expected] = [pixel(image, x, y), onScreen(sectionColour(Math.floor(at)))]
+      if (actual === expected) continue
+      if (wrong === 0) [first, colours] = [y, `${actual}, expected ${expected}`]
+      wrong++
+      last = y
     }
-    assert.equal(wrong, 0, `wrong rows in column ${x}`)
+    assert.equal(wrong, 0, `wrong rows in column ${x}: ${wrong} of ${image.height}, first ${first} (${colours}), last ${last}`)
   }
 }
 

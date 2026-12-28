@@ -225,6 +225,8 @@ Anyone who can read `profiles/` can use the logins in it. To start over, stop th
 npm test
 ```
 
+The command runs two test files at once. More at once makes tests fail that have a time limit, because each file starts its own browsers. To change the number, run the command of the script in `package.json` yourself with another `--test-concurrency`.
+
 | Command | What it runs |
 |---|---|
 | `npm run test:unit` | rules and messages, without a browser |
