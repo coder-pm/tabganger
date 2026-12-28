@@ -207,6 +207,27 @@ for (const [what, script, reason] of [
   })
 }
 
+test('an element that hides itself on a page that is busy right after is refused and the tab stays open', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
+  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { isVisible: (this: unknown) => Promise<boolean> }
+  const { isVisible } = handles
+  onCleanup(t, () => {
+    handles.isVisible = isVisible
+  })
+  let looks = 0
+  // The page gets busy for longer than the call has, right before the engine looks at the element.
+  handles.isVisible = function () {
+    looks += 1
+    page.evaluate('for (const end = Date.now() + 5_000; Date.now() < end;);').catch(() => {})
+    return isVisible.call(this)
+  }
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 4_000 })
+  assert.match(message, /does not stop moving/)
+  assert.equal(looks, 1)
+  assert.ok((await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId), 'the tab is open')
+})
+
 test('a button far down in a frame of another site is scrolled to and clicked', async (t) => {
   const acting = await startActing(t)
   const address = acting.site.url.replace('127.0.0.1', 'localhost') + given(`${'<p>One line of the terms.</p>'.repeat(60)}${button()}<p>End</p>`)

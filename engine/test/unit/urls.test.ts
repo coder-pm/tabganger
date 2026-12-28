@@ -86,6 +86,20 @@ for (const [requested, final] of [
   // The same path or the folder of the index file, with a new query.
   [`${site}/docs/auth/intro`, 'https://docs.example.com/docs/auth/intro?returnTo=x'],
   [`${site}/auth/index.php?page=admin`, `${site}/auth/?action=login`],
+  // The same path with a new field in its query and with one field more than once.
+  [`${site}/docs/auth/intro?a=1`, 'https://docs.example.com/docs/auth/intro?a=1&next=x'],
+  [`${site}/docs/auth/intro?a=1`, 'https://docs.example.com/docs/auth/intro?a=1&a=1'],
+  [`${site}/docs/auth/intro?a=1`, 'https://docs.example.com/docs/auth/intro?a=2'],
+  // The same path on a host whose name only ends like the one that was reached.
+  ['https://xid.example.com/auth/x', 'https://id.example.com/auth/x'],
+  // Each name of a host that signs people in, on another path.
+  ...['accounts', 'login', 'login2', 'login22', 'signin', 'auth', 'auth0', 'sso', 'idp', 'identity', 'www.login', 'www.idp'].map(
+    (name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const,
+  ),
+  // Each name of such a host on the same path, where "id." and "account." count too.
+  ...['accounts', 'account', 'login', 'login22', 'signin', 'auth', 'auth0', 'sso', 'id', 'idp', 'identity', 'www.account', 'www.id'].map(
+    (name) => ['https://app.example.com/auth/a', `https://${name}.example.com/auth/a`] as const,
+  ),
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -126,6 +140,38 @@ for (const [requested, final] of [
   [`${site}/login`, 'https://accounts.example.com/start'],
   ['https://accounts.example.com/', 'https://accounts.example.com/start'],
   [`${site}/inbox`, 'chrome-error://chromewebdata/'],
+  // The same path with fewer fields in its query, in another order or written in another way.
+  ...[site, 'https://docs.example.com'].flatMap((host) =>
+    [
+      ['?a=1&b=2', '?b=2&a=1'],
+      ['?a=1&utm_source=x', '?a=1'],
+      ['?a=1&b=2', '?b=2'],
+      ['?a=1', '?a=1&'],
+      ['?q=%2f', '?q=%2F'],
+      ['?q=a+b', '?q=a%20b'],
+    ].map(([asked, reached]) => [`${site}/docs/auth/intro${asked}`, `${host}/docs/auth/intro${reached}`] as const),
+  ),
+  [`${site}/docs/auth/index.html?a=1&utm=2`, `${site}/docs/auth/?a=1`],
+  // The same host for signing in on another port.
+  ['http://id.example.com:8080/auth/x', 'https://id.example.com/auth/x'],
+  ['http://login2.example.com:8080/auth/x', 'https://login2.example.com/auth/x'],
+  ['http://login.example.com:8080/docs/auth/x', 'https://login.example.com/docs/auth/x'],
+  // A site whose own name begins like a host that signs people in.
+  ['https://m.id.com/auth/x', 'https://id.com/auth/x'],
+  ['https://m.auth0.com/docs/auth/x', 'https://auth0.com/docs/auth/x'],
+  ['https://docs.id.me/auth/x', 'https://id.me/auth/x'],
+  ['https://m.account.com/auth/x', 'https://account.com/auth/x'],
+  ['https://m.login.gov/auth/x', 'https://login.gov/auth/x'],
+  ['https://m.login.gov/a/x', 'https://login.gov/a/x'],
+  ['https://docs.auth0.com/guide', 'https://auth0.com/guide'],
+  ['https://example.com/inbox', 'https://login.com/home'],
+  // A host below the one that was reached and the same host behind "www.".
+  ['https://m.id.example.com/auth/x', 'https://id.example.com/auth/x'],
+  ['https://www.id.example.com/auth/x', 'https://id.example.com/auth/x'],
+  // Names that only hold a word of the lists.
+  ...['grid', 'valid', 'idea', 'authors', 'myidp'].map((name) => ['https://app.example.com/auth/a', `https://${name}.example.com/auth/a`] as const),
+  // On another path "id." and "account." do not count.
+  ...['idpx', 'myidp', 'id', 'account'].map((name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const),
 ] as const) {
   test(`not a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), false))
 }

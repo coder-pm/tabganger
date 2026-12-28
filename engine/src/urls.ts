@@ -16,8 +16,9 @@ const TWO_PART_ENDINGS = new Set([
 ])
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
-const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
-/** More names of a host that signs people in. Only for the same path on another host: "id." is also a language. */
+/** What stands in front of the name of a site when the host signs people in. */
+const SIGN_IN_HOST = /^(www\.)?(accounts|login\d*|signin|auth\d*|sso|idp|identity)\./
+/** More of them. Only for the same path on another host: "id." is also a language and "account." a page of a shop. */
 const IDENTITY_HOST = /^(www\.)?(accounts?|login\d*|signin|auth\d*|sso|id|idp|identity)\./
 /** The file that a site shows for a folder. */
 const INDEX_FILE = /^index(\.[a-z0-9]+)?$/i
@@ -44,8 +45,8 @@ export function parseWebUrl(input: string): string {
  * word: /login is such a page and /auth/settings is not. A sign-in word that the visit had at the same place
  * of its path was asked for too and does not count, as long as the tab stays on its host and does not end up on
  * a path that ends in such a word. The same path under another host name of the site is the page that was asked
- * for, and so is a folder in place of its index file. Both hold only when the query stays as it was or
- * is dropped.
+ * for, and so is a folder in place of its index file. Both hold only when the query has no new field, and the
+ * first only when the visit has not moved to a host that signs people in.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
@@ -54,7 +55,10 @@ export function sentToSignIn(requested: string, final: string): boolean {
   const asked = segments(from)
   if (isSignInWord(asked.at(-1))) return false
   const reached = segments(to)
-  const isMoved = registeredName(requested) === registeredName(final) && !IDENTITY_HOST.test(to.hostname) && isSame(asked, reached)
+  // The same host on another port or behind "www." has not moved to a host that signs people in, and neither has a
+  // host below the one that was reached, such as "m.id.example.com".
+  const isOtherHost = !`.${hostNameOf(from)}`.endsWith(`.${hostNameOf(to)}`) && IDENTITY_HOST.test(frontOf(to))
+  const isMoved = registeredName(requested) === registeredName(final) && !isOtherHost && isSame(asked, reached)
   const isFolder = hostOf(from) === hostOf(to) && INDEX_FILE.test(asked.at(-1) ?? '') && isSame(asked.slice(0, -1), reached)
   if (hasQueryOf(from, to) && (isMoved || isFolder)) return false
   const isAsked = (segment: string, n: number): boolean => hostOf(from) === hostOf(to) && !isSignInWord(reached.at(-1)) && segment.toLowerCase() === asked[n]?.toLowerCase()
@@ -71,6 +75,18 @@ function hostOf(url: URL): string {
   return url.host.replace(/^www\./, '')
 }
 
+/** The host without its port, "www." and a last dot. */
+function hostNameOf(url: URL): string {
+  return url.hostname.replace(/\.$/, '').replace(/^www\./, '').toLowerCase()
+}
+
+/** What stands in front of the name of the site, with its dot: "login." for login.example.com and nothing for login.com. */
+function frontOf(url: URL): string {
+  const host = url.hostname.replace(/\.$/, '').toLowerCase()
+  const name = registeredName(url.href) ?? host
+  return host.endsWith(name) ? host.slice(0, host.length - name.length) : ''
+}
+
 function segments(url: URL): string[] {
   return url.pathname.split('/').filter((segment) => segment !== '')
 }
@@ -79,9 +95,18 @@ function isSame(one: string[], other: string[]): boolean {
   return one.length === other.length && one.every((segment, n) => segment.toLowerCase() === other[n]?.toLowerCase())
 }
 
-/** Whether the query stayed as it was or went. A new one can be the way back from a sign-in. */
+/**
+ * Whether the query has no field that the visit did not have. Fields can go, come in another order and be written
+ * in another way. A new one can be the way back from a sign-in.
+ */
 function hasQueryOf(from: URL, to: URL): boolean {
-  return to.search === from.search || to.search === ''
+  const left = [...from.searchParams].map((field) => JSON.stringify(field))
+  for (const field of to.searchParams) {
+    const at = left.indexOf(JSON.stringify(field))
+    if (at < 0) return false
+    left.splice(at, 1)
+  }
+  return true
 }
 
 function isSignInWord(segment = ''): boolean {
@@ -89,7 +114,7 @@ function isSignInWord(segment = ''): boolean {
 }
 
 function hasSignInHost(url: URL): boolean {
-  return SIGN_IN_HOST.test(url.hostname)
+  return SIGN_IN_HOST.test(frontOf(url))
 }
 
 /**

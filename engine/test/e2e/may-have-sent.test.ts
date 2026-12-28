@@ -228,7 +228,7 @@ for (const { what, status, code, fields, html, script } of [
     code: 'timeout',
     fields: { timeoutMs: 3_000 },
     html: '<input type="file" id="file">',
-    script: (send: string) => `by('file').onchange = () => { ${send}; for (const end = Date.now() + 5_000; Date.now() < end;); }`,
+    script: (send: string) => `by('file').onchange = () => { ${send}; for (const end = Date.now() + 12_000; Date.now() < end;); }`,
   },
   {
     what: 'keeps the event to itself and replaces the input',
@@ -335,7 +335,8 @@ test('an error does not wait past the time limit of the call for what the page s
   const took = performance.now() - began
   t.diagnostic(`${Math.round(took)} ms`)
   assert.equal(mayHaveSent, undefined)
-  assert.ok(took < 3_500, `${took} ms`)
+  // It waits for the page until just before the limit.
+  assert.ok(took > 2_000 && took < 3_500, `${took} ms`)
 })
 
 test('a beacon and a request that only reads do not count', async (t) => {

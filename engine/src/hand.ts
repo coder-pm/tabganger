@@ -35,6 +35,11 @@ const DRAWN_MS = 150
 const UNDRAWN_MS = 50
 /** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
 const MOVE_LIMIT_MS = 500
+/**
+ * How long the look at an element that did not stand still may take. A page that is busy at that moment does not say
+ * whether the element is visible. The answer is then that it does not stop moving, and the look does not use up the call.
+ */
+const LOOK_MS = 500
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -414,7 +419,8 @@ export class Hand {
       async (error: unknown) => {
         if (!isTimeoutError(error)) throw error
         // An element can hide itself when it comes into view. Waiting for it to stand still would not help then.
-        const isVisible = await this.with(element, () => element.isVisible()).catch(() => true)
+        let isVisible = true
+        await within(this.with(element, () => element.isVisible()).then((is) => (isVisible = is), () => {}), LOOK_MS)
         throw notReady(isVisible ? 'stable' : 'visible')
       },
     )
