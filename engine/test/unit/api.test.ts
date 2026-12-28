@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { open, writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, Server } from 'node:net'
 import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -897,24 +897,69 @@ test('the API moves to a new port and calls on the old one still get their answe
   assert.equal((await agent.call('GET', '/status')).status, 200)
 })
 
-test('a port that is taken leaves the engine running and can be changed or tried again', async (t) => {
+/** Another program that holds a port. */
+async function holdPort(t: TestContext): Promise<{ other: Server; port: number }> {
   const other = createServer()
   await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
   onCleanup(t, () => void other.close())
-  const { port } = other.address() as AddressInfo
+  return { other, port: (other.address() as AddressInfo).port }
+}
+
+test('a move to a port that is taken is refused and the API stays where it was', async (t) => {
+  const { engine, agent } = await setup(t)
+  const { port } = await holdPort(t)
+  const message = await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  assert.equal(message, `Port ${port} is in use by another program. The API is still at port ${agent.port}.`)
+  assert.deepEqual(engine.state.api, { listening: true, port: agent.port, error: null })
+  assert.equal((await agent.call('GET', '/status')).status, 200)
+})
+
+test('a move that is refused does not change the token of the same command', async (t) => {
+  const { engine, agent } = await setup(t)
+  const { port } = await holdPort(t)
+  await engine.fails({ type: 'settings.update', token: NEW_TOKEN, port }, 'port_in_use')
+  assert.equal((await agent.call('GET', '/status')).status, 200)
+  await agent.fails(401, 'unauthorized', 'GET', '/status', { token: NEW_TOKEN })
+})
+
+test('of two commands that set the token at once the later one decides', async (t) => {
+  const { engine } = await setup(t)
+  const [first, last] = ['a'.repeat(TOKEN.length), 'b'.repeat(TOKEN.length)]
+  const port = pickPort()
+  // The first one waits for its port, the second one has nothing to wait for.
+  await Promise.all([engine.ok({ type: 'settings.update', token: first, port }), engine.ok({ type: 'settings.update', token: last })])
+  const moved = new Agent(port)
+  assert.equal((await moved.call('GET', '/status', { token: last })).status, 200)
+  await moved.fails(401, 'unauthorized', 'GET', '/status', { token: first })
+})
+
+test('a call that waits on a question gets its answer after a move that is refused', async (t) => {
+  const { engine, agent } = await setup(t)
+  const profileId = await engine.create('work')
+  const calling = agent.call('PATCH', `/profiles/${profileId}`, { body: { name: 'lab-a' } })
+  const { requestId } = await nextQuestion(engine)
+  const { port } = await holdPort(t)
+  await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  await engine.ok({ type: 'approval.resolve', requestId, allow: true })
+  assert.equal((await calling).status, 200)
+})
+
+test('a port that is taken at the start leaves the engine running and can be changed or tried again', async (t) => {
+  const { other, port } = await holdPort(t)
   const { engine } = await setup(t, { port })
   const taken = { listening: false, port, error: 'port_in_use' }
   assert.deepEqual(engine.state.api, taken)
   await engine.create('work')
-  await engine.ok({ type: 'settings.update', port })
+  const message = await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  assert.equal(message, `Port ${port} is in use by another program. The API is closed.`)
   assert.deepEqual(engine.state.api, taken)
 
   const free = pickPort()
   await engine.ok({ type: 'settings.update', port: free })
   assert.deepEqual(engine.state.api, { listening: true, port: free, error: null })
-  await engine.ok({ type: 'settings.update', port })
-  assert.deepEqual(engine.state.api, taken)
-  await assert.rejects(new Agent(free).call('GET', '/status'), { name: 'TypeError' })
+  await engine.fails({ type: 'settings.update', port }, 'port_in_use')
+  assert.deepEqual(engine.state.api, { listening: true, port: free, error: null })
+  assert.equal((await new Agent(free).call('GET', '/status')).status, 200)
   await new Promise((resolve) => other.close(resolve))
   await engine.ok({ type: 'settings.update', port })
   assert.equal((await new Agent(port).call('GET', '/status')).status, 200)
@@ -1019,13 +1064,25 @@ test('bytes that are not HTTP on one connection do not end a call that waits on 
   assert.deepEqual([status, body], [200, { tabs: [] }])
 })
 
-test('the code of the system for a port that is taken is kept', async (t) => {
+test('a port that is taken gives the code of the system and leaves an open port as it was', async (t) => {
   captureLog(t)
   const { api } = await serve(t)
   const other = (await serve(t)).api
+  const before = other.view
+  assert.equal(await other.listen(api.view.port), 'EADDRINUSE')
   assert.equal(other.listenError, null)
-  await other.listen(api.view.port)
-  assert.equal(other.listenError, 'EADDRINUSE')
+  assert.deepEqual(other.view, before)
+  assert.equal(before.listening, true)
+})
+
+test('the code of the system for a port that is taken is kept while no port is open', async (t) => {
+  captureLog(t)
+  const { port } = await holdPort(t)
+  const api = new ApiServer({ host: { limits: DEFAULT_LIMITS } as ApiHost, token: () => TOKEN, port, limits: DEFAULT_LIMITS })
+  onCleanup(t, () => api.close())
+  assert.equal(await api.listen(port), 'EADDRINUSE')
+  assert.equal(api.listenError, 'EADDRINUSE')
+  assert.deepEqual(api.view, { listening: false, port, error: 'port_in_use' })
 })
 
 test('a default profile has to exist and a refused update changes nothing', async (t) => {

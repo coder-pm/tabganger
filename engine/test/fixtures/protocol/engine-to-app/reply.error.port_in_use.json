@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": false,
+  "error": {
+    "code": "port_in_use",
+    "message": "Port 7718 is in use by another program. The API is still at port 7717."
+  }
+}

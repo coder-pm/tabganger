@@ -6,7 +6,7 @@ The Mac app has not been compiled or run on a Mac yet.
 
 ## Address and token
 
-Start the engine alone as [Development](development.md) describes. The API is then at `http://127.0.0.1:7717/v1`. Another port can be set with `--port`. If another program uses the port, the engine runs on without the API and `state.api` on stdout has the error `port_in_use`.
+Start the engine alone as [Development](development.md) describes. The API is then at `http://127.0.0.1:7717/v1`. Another port can be set with `--port`. If another program uses the port, the engine runs on without the API and `state.api` on stdout has the error `port_in_use`. A later change of the port to one that can't be opened is refused and the API stays where it was.
 
 The token is in the file `api-token` in the data folder. With `npm start` that is `.tabganger/api-token` at the top of the repository. The file is created at the first start and only you can read it. With `--token-file` you can pick another place.
 

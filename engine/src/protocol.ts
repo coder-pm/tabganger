@@ -17,6 +17,7 @@ export const ERROR_CODES = [
   'browser_launch_failed',
   'delete_incomplete',
   'approval_not_found',
+  'port_in_use',
   'shutting_down',
   'internal',
 ] as const

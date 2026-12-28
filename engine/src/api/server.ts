@@ -59,15 +59,19 @@ export class ApiServer {
     return { ...this.#view }
   }
 
-  /** The system's code for why the last port could not be opened, for example "EACCES". The view has one error for all. */
+  /** The system's code for the last failure while no port was open, for example "EACCES". The view has one error for all. */
   get listenError(): string | null {
     return this.#listenError
   }
 
-  /** Listens on the port and leaves the one before. Never rejects: a failure is in the view. */
-  listen(port: number): Promise<void> {
-    this.#moving = this.#moving.then(() => this.#listen(port))
-    return this.#moving
+  /**
+   * Listens on the port and then leaves the one before. Never rejects: it resolves to the system's code when the
+   * port can not be opened, else to null. An open port stays open then.
+   */
+  listen(port: number): Promise<string | null> {
+    const moved = this.#moving.then(() => this.#listen(port))
+    this.#moving = moved.then(() => {})
+    return moved
   }
 
   /** Ends every call that has no answer yet. */
@@ -97,32 +101,35 @@ export class ApiServer {
     )
   }
 
-  async #listen(port: number): Promise<void> {
-    if (this.#closed || (this.#current && this.#view.port === port)) return
-    // Calls that came in on the old port still get their answers there.
-    if (this.#current) void this.#retire(this.#current)
-    this.#current = null
-    this.#view = { listening: false, port, error: null }
-    this.#listenError = null
+  async #listen(port: number): Promise<string | null> {
+    if (this.#closed || (this.#current && this.#view.port === port)) return null
     const server = this.#build()
     try {
       await server.listen({ host: ADDRESS, port })
     } catch (error) {
       log.error('the API can not listen on its port', { port, ...errorFields(error) })
-      this.#view.error = 'port_in_use'
-      this.#listenError = (error as NodeJS.ErrnoException).code ?? 'unknown'
+      const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+      if (!this.#current) {
+        this.#view = { listening: false, port, error: 'port_in_use' }
+        this.#listenError = code
+      }
       await server.close()
-      return
+      return code
     }
     this.#servers.add(server)
+    // Calls that came in on the old port still get their answers there.
+    if (this.#current) void this.#retire(this.#current)
     this.#current = server
+    this.#listenError = null
     // Differs from the one asked for only when that was 0, which picks a free port.
     this.#view = { listening: true, port: portOf(server), error: null }
+    return null
   }
 
   async #retire(server: FastifyInstance): Promise<void> {
-    // At once, so that the port is free for the next listener.
-    if (server.server.listening) server.server.close()
+    // At once, so that the port is free for the next listener. The answers that are on their way go out first: the
+    // close of the framework ends a connection whose answer is not read to its end yet.
+    if (server.server.listening) await new Promise((resolve) => server.server.close(resolve))
     await server.close()
     this.#servers.delete(server)
   }

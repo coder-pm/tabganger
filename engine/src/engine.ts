@@ -106,6 +106,8 @@ export class Engine implements ApiHost {
   #lock: DataLock | null = null
   #store: ProfileStore | null = null
   #starting: Promise<void> | null = null
+  /** The `settings.update` that is under way, with those that wait behind it. */
+  #updating: Promise<void> | null = null
   #installing: Promise<void> | null = null
   #stopped: Promise<boolean> | null = null
 
@@ -407,6 +409,26 @@ export class Engine implements ApiHost {
     }
   }
 
+  async #update({ token, port, captureDir, defaultProfile }: Extract<Command, { type: 'settings.update' }>): Promise<void> {
+    // Before any other field, so that a refused command changes nothing.
+    checkDefaultProfile(this.#profiles, defaultProfile ?? null)
+    if (captureDir !== undefined) await checkCaptureDir(captureDir, this.#paths)
+    if (port !== undefined) {
+      const failure = await this.#api.listen(port)
+      if (failure !== null) {
+        this.sendState()
+        throw portInUse(port, failure, this.#api.view)
+      }
+    }
+    if (token !== undefined && token !== this.#config.token) {
+      this.#config.token = token
+      this.#api.endCalls(new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'))
+    }
+    if (captureDir !== undefined) this.#config.captureDir = captureDir
+    if (defaultProfile !== undefined) this.#config.defaultProfile = defaultProfile
+    this.sendState()
+  }
+
   async #run(command: Command): Promise<Record<string, unknown>> {
     switch (command.type) {
       case 'profiles.list':
@@ -440,20 +462,19 @@ export class Engine implements ApiHost {
         this.#install()
         return {}
       case 'settings.update': {
-        const { token, port, captureDir, defaultProfile } = command
-        // Before any other field, so that a refused command changes nothing.
-        checkDefaultProfile(this.#profiles, defaultProfile ?? null)
-        if (captureDir !== undefined) await checkCaptureDir(captureDir, this.#paths)
-        if (token !== undefined && token !== this.#config.token) {
-          this.#config.token = token
-          this.#api.endCalls(
-            new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'),
-          )
-        }
-        if (captureDir !== undefined) this.#config.captureDir = captureDir
-        if (defaultProfile !== undefined) this.#config.defaultProfile = defaultProfile
-        if (port !== undefined) await this.#api.listen(port)
-        this.sendState()
+        // One after the other, so that the command that came last decides. Alone it starts at once: a new token ends
+        // the calls before anything else goes on.
+        const before = this.#updating
+        const updated = before ? before.then(() => this.#update(command)) : this.#update(command)
+        const over = updated.then(
+          () => {},
+          () => {},
+        )
+        this.#updating = over
+        void over.then(() => {
+          if (this.#updating === over) this.#updating = null
+        })
+        await updated
         return {}
       }
       case 'approval.resolve':
@@ -797,6 +818,15 @@ async function checkCaptureDir(folder: string, { dataDir }: DataPaths, fatal = f
     `The capture folder is inside the data folder ${dataDir}. ${hint}`,
     2,
   )
+}
+
+function portInUse(port: number, code: string, api: StateMessage['api']): EngineError {
+  const reason =
+    code === 'EADDRINUSE'
+      ? `Port ${port} is in use by another program.`
+      : `The system did not let the engine open port ${port} (${code}).`
+  const now = api.listening ? `The API is still at port ${api.port}.` : 'The API is closed.'
+  return new EngineError('port_in_use', `${reason} ${now}`)
 }
 
 function shuttingDown(): EngineError {

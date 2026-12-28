@@ -18,7 +18,7 @@ public enum ErrorCode: OpenStringEnum {
     case badRequest, notConfigured, alreadyConfigured, unknownCommand
     case profileNotFound, nameInvalid, nameTaken
     case browserMissing, browserLaunchFailed, deleteIncomplete
-    case approvalNotFound, shuttingDown, `internal`
+    case approvalNotFound, portInUse, shuttingDown, `internal`
     case unknown(String)
 
     public static let known: [String: ErrorCode] = [
@@ -33,6 +33,7 @@ public enum ErrorCode: OpenStringEnum {
         "browser_launch_failed": .browserLaunchFailed,
         "delete_incomplete": .deleteIncomplete,
         "approval_not_found": .approvalNotFound,
+        "port_in_use": .portInUse,
         "shutting_down": .shuttingDown,
         "internal": .internal,
     ]
