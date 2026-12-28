@@ -737,6 +737,8 @@ export const PAGE_TOOLS = String.raw`(() => {
   /** The window that the form goes to. For the browser an empty target of the form or of the button is none. */
   const windowOf = (form, button, page = document) => {
     const target = (sets(button, 'formtarget') ? button.formTarget : formTargetOf(form)) || baseTarget(page) || '_self'
+    // The browser opens a new tab for a name that has a line break or a tab and "<" in it.
+    if (/[\t\n\r]/.test(target) && target.includes('<')) return '_blank'
     return /^_(self|blank|parent|top)$/i.test(target) ? target.toLowerCase() : target
   }
   /** Also a part of what is sent, but not of the question. */
@@ -950,11 +952,18 @@ ${PAGE_PRESSES}
    */
   const lift = (form) => {
     const parent = parentOf(form)
-    // The browser does not send it as it is.
-    if (!parent) return () => false
+    // The page has it out of its document and can put it back before the browser looks.
+    if (!parent) return () => true
     const next = nextOf(form)
-    // The parser gives a form in a table fields that are not inside of it. They lose the form when it goes.
-    const loose = [...elementsIn(form)].filter((field) => !contains(form, field) && !attributeOf(field, 'form'))
+    const root = rootOf(form)
+    // The parser gives a form in a table fields that are not inside of it. They lose the form when it goes. A button
+    // with an image is not in the list of the form.
+    const fields = [...elementsIn(form), ...[...all(root, 'input[type=image]')].filter((button) => button.form === form)]
+    const loose = fields.filter((field) => !contains(form, field) && !attributeOf(field, 'form'))
+    const id = attribute(form, 'id')
+    // Only the id gives them the form back, and it leads to the first element that has it. A form that is not that
+    // one stays where it is.
+    if (loose.length > 0 && id && [...all(root, '[id]')].find((one) => attribute(one, 'id') === id) !== form) return () => true
     const shelf = shelfIn(documentOf(form))
     putBefore(shelf, form, null)
     let wasMoved = false
@@ -980,8 +989,8 @@ ${PAGE_PRESSES}
   const goalOf = (form, submitter) => {
     const page = documentOf(form)
     const view = page.defaultView
-    // A form of a document without a window is not sent.
-    if (!view) return { view: null, isReached: true }
+    // A form of a document without a window is not sent from there, but the page can have it somewhere else in between.
+    if (!view) return { view: null, isReached: false }
     const name = windowOf(form, submitter, page)
     if (name === '_blank') return { view: null, isReached: false }
     const goals = new Map([['_self', view], ['_parent', view.parent], ['_top', view.top]])
@@ -1063,10 +1072,11 @@ ${PAGE_PRESSES}
         if (looked) return
         wasAsAllowed = isAsAllowed()
         if (wasAsAllowed) return
-        // The browser is about to send a form that is not the one of the question. Where the stop below can't end its
-        // way, it does not go when it is out of the page. Elsewhere it stays, so that the page still finds it.
+        // The browser is about to send a form that is not the one of the question. It does not go when it is out of the
+        // page, wherever its answer was to go. Only the browser knows that for sure, because a listener of the page
+        // can change the goal before and after this look.
         goalThen = goalOf(form, submitter)
-        if (!goalThen.isReached) back = lift(form)
+        back = lift(form)
       }
       for (const node of [window, form]) listen(node, 'formdata', onData)
       soon(() => {
@@ -1087,7 +1097,9 @@ ${PAGE_PRESSES}
           const wasRead = reads - readsThen > (isCounted ? 1 : 0)
           // A form that was out of the page all the time did not go, wherever its answer was to go.
           const isHeld = back !== null && !wasMoved && !wasRead
-          question.isOut = !isReached && !isHeld
+          // A form that the page has put back went to the goal that the browser had taken, which can be another one
+          // than the two that were stopped.
+          question.isOut = !isHeld && (!isReached || wasMoved)
         }
         if (!question.changed) endCount(listed)
         question.resolve(question.isOut ? 'out' : !question.changed)
