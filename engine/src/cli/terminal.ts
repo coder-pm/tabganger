@@ -121,8 +121,8 @@ export class Terminal {
   /** What the engine uses now. Its state does not hold these. */
   #token = ''
   #captureDir = ''
-  /** The `captures` line that is under way, with those that wait behind it. The check of a folder takes a while, and the last line has to decide. */
-  #capturing: Promise<void> = Promise.resolve()
+  /** How many `captures` lines named a folder. The check of a folder takes a while and the last line decides. */
+  #captureLines = 0
   #defaultId: string | null = null
   /** The port of the last address that was printed. */
   #port = 0
@@ -599,11 +599,12 @@ export class Terminal {
 
   // Settings
 
-  /** Returns whether the engine took them. Prints its reason when it did not. */
-  async #update(settings: SettingsFields): Promise<boolean> {
+  /** Returns the result of the engine. Prints its reason and returns null when it did not take them. */
+  async #update(settings: SettingsFields): Promise<Record<string, unknown> | null> {
     const reply = await this.#ask({ type: 'settings.update', ...settings })
-    if (!reply.ok) this.#printBehind(visible(reply.error.message))
-    return reply.ok
+    if (reply.ok) return reply.result
+    this.#printBehind(visible(reply.error.message))
+    return null
   }
 
   #onDefault(name: string): void {
@@ -627,14 +628,18 @@ export class Terminal {
   #onCaptures(rest: string): void {
     const typed = rest === 'default' ? { path: defaultCaptureDir() } : typedFolder(rest)
     if ('fault' in typed) return this.#print(FOLDER_FAULTS[typed.fault])
-    this.#capturing = this.#capturing.then(() => this.#setCaptureDir(typed.path))
+    void this.#setCaptureDir(typed.path, ++this.#captureLines)
   }
 
-  async #setCaptureDir(folder: string): Promise<void> {
+  async #setCaptureDir(folder: string, line: number): Promise<void> {
+    const replaced = `A later \`captures\` line has replaced this one: ${visible(folder)}`
     const found = await tryCaptureFolder(folder, this.#config.dataDir)
+    if (line !== this.#captureLines) return this.#printBehind(replaced)
     if (found === 'inside') return this.#printBehind('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
     if (found === 'closed') return this.#printBehind("Tabganger can't write to this folder. Type `captures` with another one.")
-    if (!(await this.#update({ captureDir: folder }))) return
+    const result = await this.#update({ captureDir: folder })
+    if (!result) return
+    if ((result.replaced as string[] | undefined)?.includes('captureDir')) return this.#printBehind(replaced)
     this.#captureDir = folder
     // In one piece, like the paths at the start.
     this.#printBehind(`Screenshot folder: ${visible(folder)}`)

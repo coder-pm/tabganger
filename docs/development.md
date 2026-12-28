@@ -102,11 +102,11 @@ Type one of these lines and press Enter:
 | `allow <n>`, `deny <n>` | Answers question n, which must be the one on the screen. |
 | `stop` | Stops the engine, the same as Ctrl+C. The end of the input does it too. |
 
-The prompt does not wait for a command before it takes the next line. Lines with `captures` run one after the other, so the last one decides. The port, the default profile and the folder for captures hold until the engine stops. The start options give the same at the start. The id of a profile can stand in place of its name.
+The prompt does not wait for a command before it takes the next line. Of several lines with `captures` the last one decides, also while the folder of an earlier one is still being checked. The prompt names each folder that a later line has replaced once its check ends. The port, the default profile and the folder for captures hold until the engine stops. The start options give the same at the start. The id of a profile can stand in place of its name.
 
 When both names in `profile rename` hold the word `to`, more than one profile can fit the line. Nothing is renamed then and the terminal prints the ids to choose from. The word `none` behind `default` always means no profile. A profile with that name is set by its id, which `default none` prints.
 
-`profile delete` and `token new` ask for a second line. It is refused in the first second, so that two lines pasted together change nothing. Any other line ends the question and is not run, except `stop`, `show`, `allow` and `deny`. The question also ends after 60 seconds. A question of an agent that comes in the meantime is printed after that. For a profile that you named by its id, the second line of `profile delete` is the id.
+`profile delete` and `token new` ask for a second line. It is refused in the first second, so that two lines pasted together change nothing. Any other line ends the question and is not run, except `stop`, `show`, `allow` and `deny`. The question also ends after 60 seconds. A question of an agent that comes in the meantime is printed after that. For a profile that you named by its id, the second line of `profile delete` is the id or the name.
 
 A new token ends the calls that run. An agent that reads the token file gets the new one at its next call. An agent that was given the token itself needs the new one. A container has to be started again, because its mount still shows the old file.
 

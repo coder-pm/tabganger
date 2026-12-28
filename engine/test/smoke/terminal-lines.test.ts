@@ -59,6 +59,33 @@ function startIn(t: TestContext, folder: string): string {
   return file
 }
 
+/**
+ * A file that holds up each look at the folder while the folder is missing, or only once it is there. The prompt
+ * looks at a missing folder twice and then makes it, so the look at one that is there is the one of the engine.
+ * Without a time the look never ends.
+ */
+function holdUp(t: TestContext, folder: string, when: 'missing' | 'there', ms?: number): { first: string; held: () => Promise<unknown> } {
+  const [file, mark] = [join(tempDir(t), 'hold-up.mjs'), join(tempDir(t), 'held')]
+  writeFileSync(
+    file,
+    `import { existsSync, promises, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const { realpath } = promises
+promises.realpath = async (path, ...rest) => {
+  if (path === ${JSON.stringify(folder)} && existsSync(path) === ${when === 'there'}) {
+    writeFileSync(${JSON.stringify(mark)}, '')
+    await new Promise((resolve) => ${ms === undefined ? '{}' : `setTimeout(resolve, ${ms})`})
+  }
+  return realpath(path, ...rest)
+}
+syncBuiltinESMExports()
+`,
+  )
+  return { first: file, held: () => waitFor('the look at the folder', () => existsSync(mark)) }
+}
+
+const replacedLine = (folder: string): string => `A later \`captures\` line has replaced this one: ${folder}\n`
+
 /** Lets an agent ask to rename the profile. Returns what comes of it. */
 function askToRename(terminal: TerminalProcess, from: string, to: string, signal?: AbortSignal): Promise<number | string> {
   return terminal.agent.call('PATCH', `/profiles/${from}`, { body: { name: to }, ...(signal ? { signal } : {}) }).then(
@@ -209,6 +236,12 @@ test('the id confirms a delete that named the id and no other', async (t) => {
   await read()
   await terminal.answers(await idOf(terminal, 'work'), `Nothing was deleted. ${NOT_RUN}`)
   assert.deepEqual(await names(terminal), ['work'])
+
+  // The name confirms it in both cases.
+  await startDelete(terminal, await idOf(terminal, 'work'))
+  await read()
+  await terminal.answers('work', 'The profile work is deleted.\n')
+  assert.deepEqual(await names(terminal), [])
 })
 
 test('a line that comes together with the question deletes nothing and the question stays', async (t) => {
@@ -397,6 +430,28 @@ test('a reply is not printed below a question of the terminal', async (t) => {
     await sleep(500)
     assert.equal(terminal.stdout.slice(before), '')
     assert.equal(await terminal.answers('no', `${reply}\n`), `The token stays as it was. ${NOT_RUN}${reply}\n`)
+  }
+})
+
+test('a reply about a profile or a setting is not printed below a question of the terminal', async (t) => {
+  const terminal = await setUp(t)
+  const [folder, port] = [join(tempDir(t), 'shots'), pickPort()]
+  for (const [line, reply] of [
+    ['profile create lab-a', 'The profile lab-a is there. '],
+    ['profile ask work on', 'You are asked again before a form or a post of the profile work is sent.\n'],
+    ['profile headless work off', 'The profile work runs with a window from its next start.\n'],
+    ['default work', 'The default profile is now work. '],
+    [`captures ${folder}`, `Screenshot folder: ${folder}\n`],
+    [`port ${port}`, `The API is now at http://127.0.0.1:${port}/v1.\n`],
+  ] as const) {
+    const before = terminal.stdout.length
+    await terminal.answers([line, 'token new'], 'leaves the token as it is.\n')
+    // The reply comes while the question waits.
+    await sleep(500)
+    const shown = terminal.stdout.slice(before)
+    assert.ok(shown.startsWith('This makes a new token.') && shown.endsWith('leaves the token as it is.\n'), `${line}: ${shown}`)
+    const after = await terminal.answers('no', reply)
+    assert.ok(after.startsWith(`The token stays as it was. ${NOT_RUN}${reply}`), `${line}: ${after}`)
   }
 })
 
@@ -624,12 +679,55 @@ test('of several screenshot folders the last one that was typed stays', async (t
     const before = terminal.stdout.length
     terminal.type(...folders.map((folder) => `captures ${folder}`))
     const shown = await waitFor('five answers', () => {
-      const lines = terminal.stdout.slice(before).match(/^Screenshot folder: .*\n/gm) ?? []
+      const lines = terminal.stdout.slice(before).match(/^(Screenshot folder|A later `captures` line has replaced this one): .*\n/gm) ?? []
       return lines.length === folders.length ? lines : null
     })
-    assert.deepEqual(shown, folders.map((folder) => `Screenshot folder: ${folder}\n`))
-    await terminal.answers('status', `\nScreenshot folder: ${folders.at(-1)}\n`)
+    const last = `Screenshot folder: ${folders.at(-1)}\n`
+    assert.deepEqual(shown.sort(), [...folders.slice(0, -1).map(replacedLine), last])
+    await terminal.answers('status', `\n${last}`)
   }
+})
+
+test('a screenshot folder whose check never ends does not hold up the next line', async (t) => {
+  const [root, home] = [tempDir(t), tempDir(t)]
+  const [marked, good] = [join(root, 'marked'), join(root, 'good')]
+  const { first, held } = holdUp(t, marked, 'missing')
+  const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home }, first })
+  terminal.type(`captures ${marked}`)
+  await held()
+  await terminal.answers(`captures ${good}`, `Screenshot folder: ${good}\n`)
+  await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
+  await terminal.answers('captures default', `Screenshot folder: ${join(home, 'Pictures', 'Tabganger')}\n`)
+  terminal.type('stop')
+  assert.deepEqual(await terminal.exited, CLEAN)
+})
+
+test('a screenshot folder whose check ends after a later line was typed is not taken', async (t) => {
+  const root = tempDir(t)
+  const [marked, good] = [join(root, 'marked'), join(root, 'good')]
+  const { first, held } = holdUp(t, marked, 'missing', 1_000)
+  const terminal = await setUp(t, [], { first })
+  const before = terminal.stdout.length
+  terminal.type(`captures ${marked}`)
+  await held()
+  await terminal.answers(`captures ${good}`, `Screenshot folder: ${good}\n`)
+  const shown = await terminal.shows(/: .*marked\n/, before)
+  assert.ok(shown.startsWith(`Screenshot folder: ${good}\n`) && shown.endsWith(`\n${replacedLine(marked)}`), shown)
+  await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
+})
+
+test('a screenshot folder that the engine has replaced by a later one is not shown as the folder in use', async (t) => {
+  const root = tempDir(t)
+  const [marked, good] = [join(root, 'marked'), join(root, 'good')]
+  const { first, held } = holdUp(t, marked, 'there', 1_000)
+  const terminal = await setUp(t, [], { first })
+  const before = terminal.stdout.length
+  terminal.type(`captures ${marked}`)
+  await held()
+  await terminal.answers(`captures ${good}`, `Screenshot folder: ${good}\n`)
+  const shown = await terminal.shows(/: .*marked\n/, before)
+  assert.ok(shown.startsWith(`Screenshot folder: ${good}\n`) && shown.endsWith(`\n${replacedLine(marked)}`), shown)
+  await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
 })
 
 test('the start takes a default profile and a screenshot folder', async (t) => {
@@ -649,6 +747,13 @@ test('a tilde in --capture-dir is the home folder', async (t) => {
   const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home }, first: startIn(t, here), args: ['--capture-dir=~/shots'] })
   await terminal.answers('status', `\nScreenshot folder: ${home}/shots\n`)
   assert.deepEqual(readdirSync(here), [])
+})
+
+test('a tilde in --data-dir is the home folder', async (t) => {
+  const [home, here] = [tempDir(t), tempDir(t)]
+  const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home }, first: startIn(t, here), args: ['--data-dir=~/d'] })
+  assert.ok(terminal.stdout.includes(`\nData folder: ${home}/d\n`), terminal.stdout)
+  assert.deepEqual([readdirSync(home), readdirSync(here)], [['d'], []])
 })
 
 test('a value that begins with a dash is taken behind an equals sign', async (t) => {
