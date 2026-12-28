@@ -99,3 +99,70 @@ test('an element that is removed while it moves is not found', async (t) => {
   const removed = sleep(400).then(() => page.evaluate(`document.getElementById('go').remove()`))
   await Promise.all([acting.fails(404, 'element_not_found', CLICK), removed])
 })
+
+/** One card of a row, as wide as the part of the row that shows. */
+const card = (content = ''): string => `<div style="flex: 0 0 600px; height: 200px">${content}</div>`
+/** A row of five cards that scrolls smoothly and has no scrollbar. The button is in the last card. */
+const SMOOTH_ROW = given(`<div style="width: 600px; overflow: hidden; scroll-behavior: smooth; display: flex">${card().repeat(4)}${card(button())}</div>`)
+/** A box with its own scrollbar. The button is below its content and slides for a moment when it comes into view the first time. */
+const SLIDES_IN = given(`
+  <div style="height: 300px; width: 900px; overflow: auto">
+    <div style="height: 3000px"></div>
+    <div style="position: relative; height: 600px">${button('position: absolute; left: 100px; top: 0')}</div>
+  </div>
+  <script>
+    const go = document.getElementById('go')
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      observer.disconnect()
+      const began = performance.now()
+      const move = () => {
+        const passed = Math.min(600, performance.now() - began)
+        go.style.left = 100 + passed / 2 + 'px'
+        if (passed < 600) requestAnimationFrame(move)
+        else go.dataset.stoodAt = performance.now()
+      }
+      move()
+    })
+    observer.observe(go)
+  </script>`)
+/** A box with its own scrollbar that scrolls smoothly. The button keeps every place at which the box was. */
+const SMOOTH_BOX = given(`
+  <div id="box" style="height: 300px; width: 600px; overflow: auto; scroll-behavior: smooth">
+    <div style="height: 3000px"></div>
+    ${button()}
+    <div style="height: 600px"></div>
+  </div>
+  <script>
+    const box = document.getElementById('box')
+    const tops = new Set()
+    box.addEventListener('scroll', () => {
+      tops.add(Math.round(box.scrollTop))
+      document.getElementById('go').dataset.tops = [...tops].join()
+    })
+  </script>`)
+
+test('a button in a row that scrolls smoothly is clicked', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(SMOOTH_ROW)
+  await acting.act(CLICK)
+  assert.equal((await noted(page)).clicks, '1')
+})
+
+test('a button that slides in when it comes into view is clicked after it has stopped', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(SLIDES_IN)
+  await acting.act(CLICK)
+  const { clicks, clickedAt, stoodAt } = await noted(page)
+  assert.equal(clicks, '1')
+  assert.ok(Number(clickedAt) > Number(stoodAt), `clicked at ${clickedAt}, stood still at ${stoodAt}`)
+})
+
+test('a box that scrolls smoothly is scrolled in one step', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(SMOOTH_BOX)
+  await acting.act(CLICK)
+  const { clicks, tops } = await noted(page)
+  assert.equal(clicks, '1')
+  assert.equal(tops?.split(',').length, 1, `places of the box: ${tops}`)
+})

@@ -55,7 +55,7 @@ const NOT_READY: Record<State, string> = {
 interface PageNode {
   getBoundingClientRect(): Point & Size
   getClientRects(): Iterable<Point & Size>
-  scrollIntoViewIfNeeded(): void
+  scrollIntoView(how: { behavior: 'instant'; block: 'nearest' | 'center'; inline: 'nearest' | 'center' }): void
 }
 
 /** In the page: where an element was and whether the page has drawn a frame since. */
@@ -70,6 +70,7 @@ declare const Node: { prototype: object }
 declare const Element: { prototype: PageNode }
 declare const getComputedStyle: (node: PageNode) => { borderLeftWidth: string; borderTopWidth: string }
 declare const requestAnimationFrame: (work: () => void) => number
+declare const self: { parent: unknown }
 
 /** Where a click goes. All places are in CSS pixels. */
 export interface ClickSpot {
@@ -398,11 +399,39 @@ export class Hand {
       await this.turnWheel(Math.round(middle - height / 2))
       await this.ready(element, 'stable')
     }
-    // For boxes with their own scrollbar and for what the wheel did not reach. The browser's own function, because the
-    // one of the library waits for two drawn frames first.
+    // For boxes with their own scrollbar and for what the wheel did not reach.
+    await this.#scrollTo(element)
+  }
+
+  /**
+   * The library scrolls in one step, whatever the page says about smooth scrolling, once two drawn frames have shown
+   * the element at one place. A page that is not drawn has no frames, so there the engine waits and scrolls itself.
+   */
+  async #scrollTo(element: ElementHandle): Promise<void> {
+    let hasScrolled = false
+    const scrolled = this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() })).then(
+      () => (hasScrolled = true),
+      (error: unknown) => {
+        throw isTimeoutError(error) ? notReady('stable') : error
+      },
+    )
+    if (await within(scrolled, DRAWN_MS)) return
+    while (!(await Promise.race([scrolled, this.#isStillUndrawn(element)]))) {
+      // The answer of the library ends this, also when it is that the time is up.
+    }
+    if (hasScrolled) return
+    // The library scrolls when frames come again. The element is in view by then, so nothing moves.
+    scrolled.catch(() => {})
     const isThere = await this.with(element, () =>
       element.evaluate((node: PageNode) => {
-        Element.prototype.scrollIntoViewIfNeeded.call(node)
+        const place = (): string => {
+          const { x, y } = Element.prototype.getBoundingClientRect.call(node)
+          return `${x} ${y}`
+        }
+        const was = place()
+        Element.prototype.scrollIntoView.call(node, { behavior: 'instant', block: 'nearest', inline: 'nearest' })
+        // To the middle, as the library does, when a scroll was needed. In a frame only the page around it knows that.
+        if (place() !== was || self !== self.parent) Element.prototype.scrollIntoView.call(node, { behavior: 'instant', block: 'center', inline: 'center' })
         return Reflect.get(Node.prototype, 'isConnected', node) as boolean
       }),
     )
