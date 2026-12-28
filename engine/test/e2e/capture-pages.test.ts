@@ -93,7 +93,9 @@ test('the scrolling and the wait at the end stop after their time', async (t) =>
 
 test('the mouse leaves the window after the scrolling', async (t) => {
   const all = await setupCaptures(t)
-  const { agent, site, newest } = all
+  const { engine, agent, site, profileId, newest } = all
+  // The pointer of the system is a mouse to a page in a window. Without one, only the engine moves it.
+  await engine.ok({ type: 'profiles.update', profileId, headless: true })
   const onScreen = await measureColours(all)
   const { id } = await agent.openTab('work', `${site.url}/tall?with=card`)
   const { width, height, scale } = await windowOf(newest())

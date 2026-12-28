@@ -158,7 +158,11 @@ test('a challenge that is seen, given up and cleared has its lines', async (t) =
   const acting = await startActing(t, { challengeGraceMs: 200, challengeLookMs: 50, challengeLateLookMs: 100, challengeLateMs: 1_000 })
   await acting.open('/')
   const { agent, site, tabId } = acting
-  await agent.navigate(tabId, `${site.url}/challenge?ms=100`)
+  const passing = agent.navigate(tabId, `${site.url}/challenge`)
+  // The page goes only after the engine has seen it, however long the first look takes.
+  await waitFor('the line of the challenge', () => linesOf(acting).some(({ action }) => action === 'challenge.seen'))
+  await acting.page.evaluate(`location.replace('/challenge?sign=none')`)
+  await passing
   await agent.fails(409, 'challenge_required', 'POST', `/tabs/${tabId}/navigate`, { body: { url: `${site.url}/challenge`, challengeTimeoutMs: 0 } })
   await acting.fails(409, 'challenge_required', [{ type: 'click', selector: '#button' }], { challengeTimeoutMs: 0 })
   await acting.page.evaluate(`location.replace('/challenge?sign=none')`)

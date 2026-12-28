@@ -980,7 +980,7 @@ These are the actions:
 | `action.click` and so on, one for each type | each action of a list, up to the one that failed |
 | `form.fill`, `form.submit` | the fields were filled in, the form was sent |
 | `approval.asked`, `approval.allowed`, `approval.denied` | a question to the user and the answer. `kind` is `submit`, `post`, `upload`, `profile.rename` or `profile.delete`. `post` is a [press that sends no form](#a-press-that-sends-no-form). |
-| `challenge.seen`, `challenge.cleared` | a challenge came and went. `challenge` has its kind. |
+| `challenge.seen`, `challenge.cleared` | the engine saw a challenge and saw it go. `challenge` has its kind. A challenge that is gone before the engine's first look at the page leaves no line. |
 | `profile.create`, `profile.rename`, `profile.delete` | the calls for profiles. A profile that could not be created has no line, because it has no id. |
 | `browser.open` | the user opened the browser of a profile |
 

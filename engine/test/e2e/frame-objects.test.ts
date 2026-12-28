@@ -68,22 +68,26 @@ test('calls that are under way on frames that go do not disturb the engine', asy
   const setLimit = limitObjects(t)
   await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless: true })
   const page = await acting.open(given(`<h1>Changing</h1><script>
-    let isOver = false
+    let until = 0
     const add = (text) => {
       const frame = document.createElement('iframe')
       if (text) frame.srcdoc = text
       return document.body.appendChild(frame)
     }
     const change = () => {
-      if (isOver) return
+      if (Date.now() >= until) return
       const shown = [...document.querySelectorAll('iframe')]
       for (const frame of shown.slice(0, Math.max(0, shown.length - ${SHOWN}))) frame.remove()
       for (let n = 0; n < 100; n++) add().remove()
       add('<button>Inside</button>')
       setTimeout(change, 25)
     }
-    document.addEventListener('begin', change)
-    document.addEventListener('end', () => (isOver = true))
+    // The page stops by itself. A read takes longer the longer the page changes, so one that the test waits
+    // for before it ends the changes may never come back.
+    document.addEventListener('begin', () => {
+      until = Date.now() + ${READING_MS}
+      change()
+    })
   </script>`))
   const before = goneFrameObjects()
   setLimit(LIMIT)
@@ -104,7 +108,6 @@ test('calls that are under way on frames that go do not disturb the engine', asy
   assert.deepEqual(thrown, [])
   assert.ok(goneFrameObjects() - before >= LIMIT, 'the objects of the frames that are gone were thrown away')
 
-  await page.evaluate(`document.dispatchEvent(new Event('end'))`)
   assert.match((await acting.content()).snapshot, /Changing/)
   assert.deepEqual(thrown, [])
 })
