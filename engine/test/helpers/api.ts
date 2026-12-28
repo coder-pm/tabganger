@@ -24,8 +24,12 @@ export interface Failure {
   results: Array<ActionResult<TabView>> | undefined
   happened?: Happened<TabView>
   submitted?: true
+  mayHaveSent?: true
   headless?: true
 }
+
+/** What an error with `mayHaveSent` has behind its own words. */
+export const MAY_HAVE_SENT = 'This call may have sent data to the site before that. Read the content of the page before you repeat anything.'
 
 interface CallOptions {
   body?: unknown
@@ -85,8 +89,8 @@ export class Agent {
   ): Promise<Failure> {
     const answer = await this.call(method, path, options)
     assertError(answer, status, code)
-    const { message, tabId, index, results, happened, submitted, headless } = (answer.body as { error: Partial<Failure> & { message: string } }).error
-    return { message, tabId, index, results, ...(happened ? { happened } : {}), ...(submitted ? { submitted } : {}), ...(headless ? { headless } : {}) }
+    const { message, tabId, index, results, happened, submitted, mayHaveSent, headless } = (answer.body as { error: Partial<Failure> & { message: string } }).error
+    return { message, tabId, index, results, ...(happened ? { happened } : {}), ...(submitted ? { submitted } : {}), ...(mayHaveSent ? { mayHaveSent } : {}), ...(headless ? { headless } : {}) }
   }
 
   async openTab(profile: string, url: string, fields: Record<string, unknown> = {}): Promise<TabView> {
@@ -113,20 +117,24 @@ export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: num
   const { error = {} } = (answer.body ?? {}) as { error?: Record<string, unknown> }
   // With the answer, so that a wrong one says why it came.
   assert.deepEqual([answer.status, error.code], [status, code], `${answer.status} ${JSON.stringify(answer.body).slice(0, 600)} is not ${status} ${code}`)
-  const { message, tabId, index, results, happened, submitted, headless } = error
+  const { message, tabId, index, results, happened, submitted, mayHaveSent, headless } = error
   assert.deepEqual(Object.keys(answer.body as object), ['error'])
-  assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results, happened, submitted, headless }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
+  assert.deepEqual(Object.keys(error), ['code', 'message', ...Object.entries({ tabId, index, results, happened, submitted, mayHaveSent, headless }).flatMap(([name, value]) => (value === undefined ? [] : [name]))])
   assert.ok(typeof message === 'string' && message !== '')
   assert.doesNotMatch(message, /[\u2014;!]|, and/, 'the writing rules')
   assert.ok(tabId === undefined || typeof tabId === 'string')
   assert.ok(index === undefined || Number.isInteger(index))
   assert.ok(submitted === undefined || submitted === true)
+  assert.ok(mayHaveSent === undefined || (mayHaveSent === true && submitted === undefined))
   assert.ok(headless === undefined || headless === true)
   for (const list of happened === undefined ? [] : [happened, ...(Object.values(happened as object) as unknown[])]) assert.ok(Object.keys(list as object).length > 0, 'nothing is there without an entry')
   if (submitted) {
     assert.match(message, / This call had sent a form before that\. Read the content of the page before you do anything else\.$/)
     assert.doesNotMatch(message, /[Nn]othing was|again/)
   }
+  // Its own words stay in front.
+  if (mayHaveSent) assert.ok(message.endsWith(`. ${MAY_HAVE_SENT}`), message)
+  else assert.ok(!message.includes('may have sent data'), message)
   assert.ok(results === undefined || (Array.isArray(results) && results.length === index))
 }
 

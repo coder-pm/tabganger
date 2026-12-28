@@ -32,6 +32,10 @@ const WITHOUT_TIME: Record<string, string> = {
   'Send a larger timeoutMs or a shorter wait.': 'Send a shorter wait.',
 }
 
+const MAY_HAVE_SENT = 'This call may have sent data to the site before that.'
+/** What the engine puts behind its own message together with `mayHaveSent`. It must be the text of the engine. */
+const WARNING = ` ${MAY_HAVE_SENT} Read the content of the page before you repeat anything.`
+
 const TRY_AGAIN = 'The connection broke. Try again.'
 const BROKEN: Record<ToolName, string> = {
   profiles: TRY_AGAIN,
@@ -64,14 +68,21 @@ interface Context {
 }
 
 /** For an error that the engine answered. */
-export function failed(tool: ToolName, failure: Failure, { actions, browser, visible }: Context): ToolError {
+export function failed(tool: ToolName, answered: Failure, { actions, browser, visible }: Context): ToolError {
+  const failure = withoutWarning(answered)
   if (failure.code === 'forbidden') return new ToolError(NOT_TABGANGER)
   const isAct = tool === 'act'
   const { results, happened } = isAct ? failure : {}
   const { own, page } = actionLines(results, actions, visible, happened)
-  const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutTab(failure)]
+  const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutSending(failure), aboutTab(failure)]
   const lines = [...own, texts.filter((text) => text !== '').join(' ')]
   return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, fitted(page)))
+}
+
+/** Without the warning of the engine. The agent reads it once, from `aboutSending`, also when the message is not told. */
+function withoutWarning(failure: Failure): Failure {
+  const { message, mayHaveSent = false } = failure
+  return mayHaveSent && message.endsWith(WARNING) ? { ...failure, message: message.slice(0, -WARNING.length) } : failure
 }
 
 function whichFailed({ index, results }: Failure): string {
@@ -134,10 +145,17 @@ function sentenceFor({ code, submitted = false, headless = false }: Failure, bro
   }
 }
 
-function aboutTab({ code, tabId, submitted = false }: Failure): string {
+/** A form that went out says more, so nothing is said about other data then. */
+function aboutSending({ code, submitted = false, mayHaveSent = false }: Failure): string {
+  if (submitted || !mayHaveSent) return ''
+  // The tabs are closed then, so nothing else says what to do.
+  return code === 'shutting_down' ? `${MAY_HAVE_SENT} When Tabganger runs again, open the page and look whether the post is there before you send anything.` : MAY_HAVE_SENT
+}
+
+function aboutTab({ code, tabId, submitted = false, mayHaveSent = false }: Failure): string {
   if (code === 'shutting_down') return ''
-  if (tabId !== undefined) return `Tab ${tabId} is still open.`
-  if (!submitted) return ''
+  if (tabId !== undefined) return `Tab ${tabId} is still open.${mayHaveSent && !submitted ? ' Read it before you repeat anything.' : ''}`
+  if (!submitted && !mayHaveSent) return ''
   // The one answer that can leave a tab open without its id.
   if (code === 'unauthorized') return 'The tab may still be open. When the token works again, look whether the post is there before you send anything.'
   return 'The tab was closed. Open the page again and look whether the post is there before you send anything.'

@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { ApiError } from './api/errors.ts'
 import { cut } from './cut.ts'
 
@@ -7,6 +8,12 @@ const MAX_SHOWN_ADDRESS = 2_000
 const MAX_SHOWN_SCHEME = 50
 /** "https://", a host of 253 characters with a dot behind it and a port. No longer host can be reached. */
 const MAX_ORIGIN = 268
+
+/** Under these each name of three parts is a site of its own. The full list is much longer. These are the common ones. */
+const TWO_PART_ENDINGS = new Set([
+  ...['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp'],
+  ...['co.kr', 'co.in', 'co.za', 'com.br', 'com.mx', 'com.ar', 'com.tr', 'com.cn', 'com.hk', 'com.sg', 'com.tw'],
+])
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso)\./
@@ -112,6 +119,18 @@ export function loggedAddress(address: string): string | undefined {
 export function siteOf(address: string): string | null {
   const { hostname = '' } = URL.parse(address) ?? {}
   return hostname === '' ? null : hostname.split('.').slice(-2).join('.')
+}
+
+/**
+ * The name that a site has registered, such as "example.com" for "www.example.com". Null for an address without a
+ * host. Unlike `siteOf` it knows the common endings of two parts and that a number has no parts.
+ */
+export function registeredName(address: string): string | null {
+  const host = (URL.parse(address)?.hostname ?? '').replace(/\.$/, '').toLowerCase()
+  if (host === '') return null
+  if (host.startsWith('[') || isIP(host) !== 0) return host
+  const labels = host.split('.')
+  return labels.slice(TWO_PART_ENDINGS.has(labels.slice(-2).join('.')) ? -3 : -2).join('.')
 }
 
 function isWeb({ protocol }: URL): boolean {

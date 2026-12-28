@@ -296,18 +296,18 @@ function answer<T>(request: FastifyRequest, work: Promise<T>): Promise<T> {
 }
 
 /**
- * The same for a call that can send a form. Its own error knows whether it has and what the page did, so
+ * The same for a call that can send data. Its own error knows whether it has and what the page did, so
  * there is a moment for that one to come.
  */
 async function answerSending<T>({ caller }: FastifyRequest, start: (record: CallRecord) => Promise<T>): Promise<T> {
-  const record: CallRecord = { mayHaveSent: () => false, happened: () => undefined }
+  const record: CallRecord = { sentForm: () => false, mayHaveSent: () => false, happened: () => undefined }
   const work = start(record)
   try {
     return await unlessAborted(work, caller)
   } catch (error) {
     if (!caller.aborted || error !== caller.reason || !(error instanceof EndedError) || error.reason === 'client_gone') throw error
     await within(work, OWN_ERROR_MS)
-    const known = record.mayHaveSent() ? error.afterSubmit() : error
+    const known = record.sentForm() ? error.afterSubmit() : record.mayHaveSent() ? error.afterMaybeSending() : error
     const happened = record.happened()
     throw happened ? known.with({ happened }) : known
   }

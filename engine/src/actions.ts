@@ -516,7 +516,7 @@ export class Runner<T> {
     // Asked for now, because a page that has left with the file can't tell any more what it got.
     const watched = callPage(frame, 'watchedFile').catch(() => null)
     try {
-      await this.hand.with(element, () => this.#tools.submits.input(() => element.setInputFiles(copy)))
+      await this.hand.with(element, () => this.#tools.submits.sendingInput(() => element.setInputFiles(copy), { frame }))
     } finally {
       await within(callPage(frame, 'unwatchFile').catch(() => {}), WATCH_END_MS)
     }

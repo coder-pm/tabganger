@@ -30,7 +30,24 @@ test('an error has in its answer what the page did before it, also after a sent 
     results: [{}],
     happened,
     submitted: undefined,
+    mayHaveSent: undefined,
     headless: undefined,
   })
   assert.deepEqual(error.afterSubmit().details, { index: 1, results: [{}], happened, submitted: true })
+})
+
+test('a warning about data that may have gone out keeps the whole message', () => {
+  const warning = ' This call may have sent data to the site before that. Read the content of the page before you repeat anything.'
+  for (const message of ['The page did not answer. Nothing was pressed. Try again.', 'Nothing was sent. Read the content again, then try again.', 'No tab.']) {
+    const error = new ApiError('page_changed', message, { index: 1 })
+    const warned = error.afterMaybeSending()
+    assert.deepEqual([warned.message, warned.details], [message + warning, { index: 1, mayHaveSent: true }])
+    assert.equal((errorBody(warned).error as Record<string, unknown>).mayHaveSent, true)
+  }
+  const cut = new ApiError('page_changed', 'The page has changed. Nothing was sent. Try again.').afterSubmit()
+  assert.equal(cut.message, 'The page has changed. This call had sent a form before that. Read the content of the page before you do anything else.')
+  assert.equal(cut.details.mayHaveSent, undefined)
+  const ended = new EndedError('client_gone', 'internal', 'The client closed the connection.').afterMaybeSending()
+  assert.ok(ended instanceof EndedError)
+  assert.equal(ended.reason, 'client_gone')
 })

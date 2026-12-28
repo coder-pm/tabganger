@@ -50,6 +50,8 @@ export const FAILURE = z.object({
     happened: z.object(HAPPENED).optional(),
     /** The call had sent a form before the error. */
     submitted: z.boolean().optional(),
+    /** The call may have sent data in another way before the error. */
+    mayHaveSent: z.boolean().optional(),
     /** The user has to do something in a window and the browser of the profile has none. */
     headless: z.boolean().optional(),
   }),

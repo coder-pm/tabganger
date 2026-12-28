@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { startActing } from '../helpers/acting.ts'
+import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { bodies, brief, click, page, run, type } from '../helpers/presses.ts'
 
-const TOOK = 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.'
-const TOOK_LATER = 'The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else.'
+const TOOK = `The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else. ${MAY_HAVE_SENT}`
+const TOOK_LATER = `The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else. ${MAY_HAVE_SENT}`
 const EVENTS = `const events = []; for (const kind of ['keydown', 'keypress', 'keyup']) addEventListener(kind, (event) => { events.push(kind + ' ' + event.key); by('events').textContent = events.join(', ') }, true)`
 const AREA = '<textarea id="text"></textarea><p id="events"></p><button id="post">Post</button>'
 const EDITOR = '<div id="text" contenteditable style="min-height:20px"></div><button id="post">Post</button>'

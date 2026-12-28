@@ -16,6 +16,7 @@ import type { CountOptions } from './page-presses.ts'
 import type { CountedFields, Found, PageTools, SubmitFacts } from './page-tools.ts'
 import type { Presses } from './presses.ts'
 import { pressKeyOf } from './presses.ts'
+import { Sending } from './sending.ts'
 import { Slices } from './slices.ts'
 import type { SubmitSummary } from './submit-summary.ts'
 import { submitSummary } from './submit-summary.ts'
@@ -34,6 +35,11 @@ const STAY_LIMIT_MS = 500
 export const HELD_LOOK_MS = 500
 /** How long a page may take in a wait to say whether it holds a form. */
 const HOLDING_LIMIT_MS = 1_000
+/**
+ * How long a page may take to say whether a press counts as sending when nobody is asked. An answer comes within a few
+ * milliseconds. The press goes on without it.
+ */
+const NOTE_LIMIT_MS = 300
 /** The most fields of other frames in a question. */
 const MAX_ADDED = 500
 
@@ -96,6 +102,8 @@ interface Options {
   job: Job
   /** What the user has answered about presses in this tab. */
   presses: Presses
+  /** What the errors of the call say about data that may have gone out. */
+  sending?: Sending
   /** How long after an input a submit still counts as its effect. */
   submitMs: number
   /** How long the guard stays after the call for a page that is on its way. Without it, it does not wait for one. */
@@ -143,6 +151,7 @@ export class Submits {
   readonly #stayMs: number
   readonly #leaseMs: number
   readonly #presses: Presses
+  readonly #sending: Sending
   readonly #ask: Options['ask']
   readonly #answerMs: number | null
   readonly #waitMs: () => number
@@ -206,7 +215,7 @@ export class Submits {
   /** When this call began. */
   readonly #since = Date.now()
 
-  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, ask, answerMs = null, waitMs, isLeaving, loadedAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
+  constructor({ page, asks, hasWindow, step, job, submitMs, stayMs = 0, leaseMs, presses, sending = new Sending(), ask, answerMs = null, waitMs, isLeaving, loadedAt = () => -Infinity, stoppedAt = () => -Infinity, passChallenge }: Options) {
     this.asks = asks
     this.hasWindow = hasWindow
     this.waits = new FrameWaits(page.mainFrame())
@@ -217,6 +226,7 @@ export class Submits {
     this.#stayMs = stayMs
     this.#leaseMs = leaseMs
     this.#presses = presses
+    this.#sending = sending
     this.#ask = ask
     this.#answerMs = this.#leftMs = answerMs
     this.#waitMs = waitMs
@@ -302,6 +312,7 @@ export class Submits {
 
   /** Also guards a tab that a page of this call has opened. */
   adopt(page: Page): void {
+    this.#sending.watch(page)
     if (!this.asks || this.#over) return
     this.#watched.set(page, new Happenings<never>(page, () => false))
     if (!this.#isOut) this.#guard(page)
@@ -428,6 +439,16 @@ export class Submits {
     }
   }
 
+  /**
+   * The same for what can make a page send data without a form: a key, a press of the mouse button, a turn of the
+   * wheel, a choice and a file. A move of the mouse and a focus are none of these. `frame` is where it is done, if
+   * the call knows it from this alone. `sends` is what `sends` or `keySends` said about it.
+   */
+  async sendingInput<T>(work: () => Promise<T>, { frame, sends = false }: { frame?: Frame | null; sends?: boolean } = {}): Promise<T> {
+    if (frame) this.#sending.worksIn(frame)
+    return this.#sending.input(() => this.input(work), sends)
+  }
+
   /** What a click at this point of the frame hits. */
   async at(frame: Frame, point: Point): Promise<Hit> {
     return this.#judge(await this.#search(frame, point, (frame, { x, y }) => callPage(frame, 'at', x, y)))
@@ -435,12 +456,44 @@ export class Submits {
 
   /** What this key hits. */
   async focused(key: string): Promise<Hit> {
-    return this.#judge(await this.#search(this.#page.mainFrame(), { x: 0, y: 0 }, (frame) => callPage(frame, 'focused', key)))
+    return this.#judge(await this.#searchFocus(key))
+  }
+
+  #searchFocus(key: string): Promise<Hit> {
+    return this.#search(this.#page.mainFrame(), { x: 0, y: 0 }, (frame) => callPage(frame, 'focused', key))
+  }
+
+  /** Whether the press of what was found counts as sending. Never fails. */
+  async sends(hit: Hit): Promise<boolean> {
+    return isSending(this.asks ? hit : await this.#forNote(() => this.#count(hit)))
+  }
+
+  /** The same for a key when nothing has looked at what it hits. */
+  async keySends(key: string): Promise<boolean> {
+    return isSending(await this.#forNote(async () => this.#count(await this.#searchFocus(key))))
+  }
+
+  /**
+   * Looks at a press only for what an error would say about it. Whatever goes wrong here is no reason to hold the
+   * press. When the call has ended, the next step says so.
+   */
+  async #forNote(look: () => Promise<Hit>): Promise<Hit | null> {
+    let hit: Hit | null = null
+    const looking = look().then((found) => {
+      hit = found
+    })
+    await within(looking, NOTE_LIMIT_MS).catch(() => {})
+    return hit
+  }
+
+  /** Without questions nothing depends on the fields. */
+  async #judge(hit: Hit): Promise<Hit> {
+    return this.asks ? this.#count(hit) : hit
   }
 
   /** A press sends nothing while no field of the tab has a text that counts. */
-  async #judge(hit: Hit): Promise<Hit> {
-    if (!this.asks || hit.kind !== 'press' || hit.allowed) return hit
+  async #count(hit: Hit): Promise<Hit> {
+    if (hit.kind !== 'press' || hit.allowed) return hit
     const { frame, inPart } = hit
     const nothing: Hit = { ...hit, kind: 'other' }
     const count = this.#countOptions(frame.page())
@@ -505,6 +558,7 @@ export class Submits {
 
   /** The engine is about to type into this frame. The page can remove it with the text at any key. */
   async noteTyping(frame: Frame): Promise<void> {
+    this.#sending.worksIn(frame)
     const main = this.#page.mainFrame()
     if (frame !== main) this.#presses.writes(frame, await this.#read(main, 'documentId'))
   }
@@ -525,7 +579,10 @@ export class Submits {
     while (frame && !isServiceFrame(frame)) {
       const found: Awaited<ReturnType<PageTools['beforeKey']>> | null = await this.#read(frame, 'beforeKey', this.lastPress)
       if (found === null) return null
-      if (found !== 'frame') return { frame, hasField: found === 'field', documentId: frame === main ? null : await this.#read(main, 'documentId') }
+      if (found !== 'frame') {
+        this.#sending.worksIn(frame)
+        return { frame, hasField: found === 'field', documentId: frame === main ? null : await this.#read(main, 'documentId') }
+      }
       frame = await innerFrame(frame, this.#step).catch((error: unknown) => {
         if (error instanceof ApiError) throw error
         return null
@@ -703,7 +760,7 @@ export class Submits {
   }
 
   /** Whether the user has allowed a form and the engine does not know that it was held back. */
-  get mayHaveSent(): boolean {
+  get sentForm(): boolean {
     return this.#sent || this.#allowed !== null || this.#wasOut
   }
 
@@ -1075,6 +1132,10 @@ export class Submits {
       await protocol.detach()
     }
   }
+}
+
+function isSending(hit: Hit | null): boolean {
+  return hit?.kind === 'submit' || hit?.kind === 'press'
 }
 
 /** What the question shows of all frames. */

@@ -105,6 +105,17 @@ const ROUTES: Record<string, Handler> = {
   'POST /challenge': (_request, response) => page(response, 'Cleared', '<p>Welcome</p>'),
   // For a script. The page stays.
   'POST /sent': (_request, response) => response.end(),
+  // Takes a request of a script on another site.
+  ...Object.fromEntries(
+    ['OPTIONS', 'POST', 'DELETE'].map((method): [string, Handler] => [
+      `${method} /shared`,
+      (_request, response) => {
+        response.setHeader('Access-Control-Allow-Origin', '*')
+        response.setHeader('Access-Control-Allow-Methods', 'DELETE')
+        response.end()
+      },
+    ]),
+  ),
   // Shows it after the time in the query.
   'POST /slow': ({ query }, response) => {
     setTimeout(() => page(response, 'Posted', '<p>Posted</p>'), Number(query.get('ms'))).unref()

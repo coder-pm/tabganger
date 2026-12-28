@@ -14,7 +14,7 @@ import type { EngineConfig } from '../../src/engine.ts'
 import { EngineError } from '../../src/errors.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
-import { Agent, assertError, rawRequest, sendRaw } from '../helpers/api.ts'
+import { Agent, assertError, MAY_HAVE_SENT, rawRequest, sendRaw } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
@@ -791,7 +791,7 @@ test('a call that is ended says whether it had sent a form and what the page did
   const happened = { dialogs: [{ type: 'alert', message: 'Careful' }] }
   let isRunning = false
   const { api, agent } = await serve(t, (_name, args) => {
-    Object.assign(args.at(-1) as object, { mayHaveSent: () => true, happened: () => happened })
+    Object.assign(args.at(-1) as object, { sentForm: () => true, happened: () => happened })
     isRunning = true
     return never()
   })
@@ -805,6 +805,21 @@ test('a call that is ended says whether it had sent a form and what the page did
     failure.message,
     'The token for 127.0.0.1 was changed after 1.5 seconds. This call had sent a form before that. Read the content of the page before you do anything else.',
   )
+})
+
+test('a call that is ended says whether it may have sent data in another way', async (t) => {
+  let isRunning = false
+  const { api, agent } = await serve(t, (_name, args) => {
+    Object.assign(args.at(-1) as object, { mayHaveSent: () => true })
+    isRunning = true
+    return never()
+  })
+  const calling = agent.fails(401, 'unauthorized', 'POST', '/tabs/t/actions', { body: WAIT })
+  await waitFor('the call', () => isRunning)
+  api.endCalls(tokenChanged())
+  const { submitted, mayHaveSent, message } = await calling
+  assert.deepEqual([submitted, mayHaveSent], [undefined, true])
+  assert.equal(message, `${tokenChanged().message} ${MAY_HAVE_SENT}`)
 })
 
 test('a call that is ended has a moment for its own error', async (t) => {

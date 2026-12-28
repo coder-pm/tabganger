@@ -32,6 +32,7 @@ import { Pointer } from './pointer.ts'
 import { countsAsSent, Presses } from './presses.ts'
 import type { AttentionEntry } from './protocol.ts'
 import { restore } from './restore.ts'
+import { Sending } from './sending.ts'
 import type { SubmitSummary } from './submit-summary.ts'
 import { Submits } from './submits.ts'
 import { within } from './time.ts'
@@ -74,6 +75,8 @@ export interface Visit {
 /** Tells about a call from outside of it. */
 export interface CallRecord {
   /** Whether a form may have gone out that the user has allowed, as known now. */
+  sentForm: () => boolean
+  /** Whether the call may have made the page send data in another way, as known now. */
   mayHaveSent: () => boolean
   /** What the page did after the last action that finished, as known now. For a call that is over. */
   happened: () => Happened<TabView> | undefined
@@ -408,8 +411,11 @@ export class Tabs {
       const forAnswers = approvalMs === undefined ? null : { leftMs: approvalMs }
       // Two guards would each stop what the other lets through.
       await tab.submits?.letGo(page)
+      const sending = new Sending()
+      record.mayHaveSent = () => sending.mayHaveSent
       const happenings = new Happenings<Tab>(page, () => tab.session.isOpening(page), (request) => {
         if (countsAsSent(page.url(), request.url(), request.method(), request.resourceType())) tab.presses.noteSent()
+        sending.requested(page, request)
       })
       tab.happenings = happenings
       let rest: Happened<Tab> | null = null
@@ -420,6 +426,7 @@ export class Tabs {
       page.on('filechooser', leaveEmpty)
       const handles: JSHandle[] = []
       const end = async (): Promise<void> => {
+        sending.stop()
         await tab.submits?.end()
         for (const other of this.#of(tab.profileId)) if (other !== tab && other.submits === tab.submits) other.submits = null
         tab.submits = null
@@ -440,6 +447,7 @@ export class Tabs {
             stayMs: this.#limits.stayMs,
             leaseMs: this.#limits.guardLeaseMs,
             presses: tab.presses,
+            sending,
             ask: (summary, url, about, end, leftMs) => ask({ kind: 'submit', summary, url }, about, AbortSignal.any([signal, end]), leftMs),
             answerMs: forAnswers ? null : this.#limits.approvalMs,
             waitMs: () => (forAnswers?.leftMs ?? this.#limits.approvalMs) + this.#limits.challengeGraceMs + patience.leftMs,
@@ -456,7 +464,7 @@ export class Tabs {
             askedMs: () => submits.askedMs,
             handed: () => submits.handed(),
           }
-          record.mayHaveSent = () => submits.mayHaveSent
+          record.sentForm = () => submits.sentForm
           const settle = async (): Promise<void> => {
             await happenings.settle(step, this.#limits)
           }
@@ -502,19 +510,23 @@ export class Tabs {
         else await end()
         return answer
       } catch (cause) {
-        const error = (await tab.submits?.hasSent()) ? toApiError(cause).afterSubmit() : cause
+        const hasSent = Boolean(await tab.submits?.hasSent())
+        const error = hasSent ? toApiError(cause).afterSubmit() : cause
+        // Not as a step: when the call has ended, that would fail at once with another error.
+        if (!hasSent) await sleep(sending.waitMs)
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
         if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
         // The page can still send a form because of the last input, and so can one that comes now. The guard waits for
         // that, the caller does not.
         if (tab.submits?.lingerMs || tab.submits?.stays) later(end())
         else await end()
-        // Last, so that a tab that has come until now is named too.
+        // Last, so that a tab that has come until now is named too and a request that was made until now counts.
         const { openedTabs = [] } = left()
         // Not as a step: the call may have ended.
         await Promise.all(openedTabs.map((opened) => this.#look(opened, (work) => work())))
         const happened = this.#viewLeft(left())
-        throw happened ? toApiError(error).with({ happened }) : error
+        const known = !hasSent && sending.mayHaveSent ? toApiError(error).afterMaybeSending() : error
+        throw happened ? toApiError(known).with({ happened }) : known
       } finally {
         page.off('filechooser', leaveEmpty)
       }

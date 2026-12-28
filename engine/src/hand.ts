@@ -154,7 +154,7 @@ export class Hand {
       // A button can become one that sends the form when the mouse is over it. The next try asks.
       if (this.#mustAsk(last)) continue
       if (last.allowed) await this.#submits.confirm(last)
-      return this.#pressButton(spot)
+      return this.#pressButton(spot, last)
     }
     throw notReady('stable')
   }
@@ -196,7 +196,9 @@ export class Hand {
 
   /** Every key comes through here under its one name, as `parseKey` returns it. */
   async pressKey(key: string, holdMs = 0): Promise<void> {
-    const canSend = this.#submits.asks && (key === 'Enter' || key === 'Space')
+    const isPress = key === 'Enter' || key === 'Space'
+    const canSend = this.#submits.asks && isPress
+    let sends = false
     // Also fails when the key would go into the check of a service.
     if (canSend || this.#page.frames().some(isServiceFrame)) {
       const hit = await this.#submits.focused(key)
@@ -212,13 +214,14 @@ export class Hand {
           throw error
         }
       }
-    }
+      sends = await this.#submits.sends(hit)
+    } else if (isPress) sends = await this.#submits.keySends(key)
     const { keyboard } = this.#page
     const options = { delay: holdMs }
     // A single character may be one that the keyboard has no key for. Only `type` takes those.
     const single = [...key].length === 1 && !needsShift(key)
     const name = needsShift(key) ? `Shift+${key}` : (KEY_PRESSES[key] ?? key)
-    await this.#step(() => this.#submits.input(() => (single ? keyboard.type(key, options) : keyboard.press(name, options))))
+    await this.#step(() => this.#submits.sendingInput(() => (single ? keyboard.type(key, options) : keyboard.press(name, options)), { sends }))
   }
 
   /** Returns true when the user had to solve a challenge after the answer. What was allowed may be over then. */
@@ -266,7 +269,8 @@ export class Hand {
   /** Every choice in a select comes through here. The browser sets it, because its list is no part of the page. */
   async choose(element: ElementHandle, index: number): Promise<void> {
     await this.ready(element, 'enabled')
-    await this.with(element, () => this.#submits.input(() => element.selectOption({ index }, { timeout: this.#patience() })))
+    const frame = await this.with(element, () => element.ownerFrame())
+    await this.with(element, () => this.#submits.sendingInput(() => element.selectOption({ index }, { timeout: this.#patience() }), { frame }))
   }
 
   /** Fails at once when the time of the call is not enough for the text. */
@@ -308,7 +312,7 @@ export class Hand {
     await this.stay(element)
     // Fails when it would go into the check of a service, as for a key.
     if (this.#page.frames().some(isServiceFrame)) await this.#submits.focused('Shift+Enter')
-    await this.#step(() => this.#submits.input(() => this.#page.keyboard.insertText('\n')))
+    await this.#step(() => this.#submits.sendingInput(() => this.#page.keyboard.insertText('\n')))
   }
 
   /** Gives the element the focus if a click has not done that. */
@@ -347,7 +351,7 @@ export class Hand {
       await this.#passChallenge('now and then')
       // The page may still be moving from the turn before.
       if (!(await this.#leaveField(2 * Math.abs(turn)))) return false
-      await this.#step(() => this.#submits.input(() => this.#page.mouse.wheel(0, turn)))
+      await this.#step(() => this.#submits.sendingInput(() => this.#page.mouse.wheel(0, turn)))
       await this.#pause(between(20, 70, this.#random) * this.#limits.pace)
     }
     return true
@@ -462,10 +466,13 @@ export class Hand {
   }
 
   /** The browser library checks once more that the element can be clicked at this point. */
-  async #pressButton({ element, position }: ClickSpot): Promise<void> {
+  async #pressButton({ element, position }: ClickSpot, hit: Hit): Promise<void> {
+    const sends = await this.#submits.sends(hit)
     const delay = between(40, 110, this.#random) * this.#limits.pace
     try {
-      await this.with(element, () => this.#submits.input(() => element.click({ position, delay, timeout: this.#patience() })))
+      // The call counts as one with an input from here on. The library first checks the element and its place, so that is
+      // a little before the button goes down.
+      await this.with(element, () => this.#submits.sendingInput(() => element.click({ position, delay, timeout: this.#patience() }), { frame: hit.frame, sends }))
     } catch (error) {
       if (!isTimeoutError(error)) throw error
       // The click is done and the next page is slow.

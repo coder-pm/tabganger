@@ -567,6 +567,25 @@ The second: the engine can't hold a changed form back when a submit handler keep
 
 Another form of the same call can have been sent before an error. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. It also goes for 503 `shutting_down` when the engine stops and for 401 `unauthorized` when the token changes during the call. If a call ends while the page can't say whether it got the form that the user allowed, `submitted` is `true` too, because the form can be on its way. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
 
+A page can also send data without a form that the engine knows of. When that may have happened in a call that fails, the error has `"mayHaveSent": true` and its message says so at the end. Read the page before you repeat anything. This goes for every error of `POST /tabs/{id}/actions` and `POST /tabs/{id}/form` after one of these two things:
+
+- The call pressed what counts as sending: the button of a form, or what the user is asked about in [a press that sends no form](#a-press-that-sends-no-form). In a profile that does not ask, the same presses count and nobody is asked.
+- The page made a request that can carry a post after the first input of the call. An input is a key, a press of the mouse button, a turn of the wheel, a chosen option or a file. The request has another method than `GET`, `HEAD` or `OPTIONS`. It goes to the site of the page or of a frame that the call worked in, or it takes the tab to its next page, or its method is `PUT`, `PATCH` or `DELETE`. `www.example.com` and `api.example.com` are one site here. Beacons and the reports that a browser sends by itself do not count. A tab that the call opened counts like the page.
+
+If the last input is less than half a second old and none of this has happened, the error waits until the half second is over. Many pages fetch a token first and send the data after that. A call that works does not wait and says nothing of this. The detail can be a false alarm, for example on a page that posts to its own site by itself all the time.
+
+An error without `mayHaveSent` does not prove that nothing was sent. It does not tell of
+
+- data in the address of a `GET` request and data in a beacon
+- a click without a typed text whose script posts to another site with `POST`
+- a click without a typed text whose data goes out over a WebSocket
+- a request of a service worker or a shared worker. The same goes for a request of a web worker or of a frame of another site when the window closes at once.
+- a form that a script sends into a new tab (`target="_blank"`) after a click without a typed text
+- what another tab or the opener of the window sends after the page told it to
+- what goes out more than half a second after the last input of a call that fails at once and what goes out after the end of any call
+- what a new tab sends in its very first moment, before the engine knows the tab
+- a request after a click without a typed text while the page hangs. The browser tells of the request only when the page goes on.
+
 A page can send the form by itself after the user has allowed it, for example when the mouse comes over the button. Then the engine does not press the button and `submitted` is `true`.
 
 The engine looks at the page once more right before the button or the key goes down, after the mouse has arrived. If anything that the question showed is another one by then, for example because the page reacts to the mouse, the call gets `approval_stale` too.
@@ -624,7 +643,7 @@ The question has the kind `submit` and `post` is `true` in its summary. Besides 
 
 The fields are those that count and all others that are not empty in the same dialog, form or nearest part of the page. A field has `byAgent` when the engine wrote into it, `gone` when it is not on the page any more, `taken` when the page took its text or a part of it and `frame` when it is in another frame. A field with `taken` and a `value` still holds that value and the page took other text out of it. A field that a script of the page keeps short can have `taken` as well. So can an editor in which one `Backspace` removes a whole mention. A field that went away with its frame has no `value`. The values of the secret fields of all frames are taken out of every question, as long as those fields hold them. [What is not caught](#what-is-not-caught) has the exceptions.
 
-When the page sends a text without a form, the result of the press has no `submitted`. If the call fails at a later action, the text can be out already, so read the page before you repeat the call.
+When the page sends a text without a form, the result of the press has no `submitted`. If the call fails at a later action, the error has `mayHaveSent` and the text can be out already, so read the page before you repeat the call.
 
 After the user says no, the same press with the same fields in that tab gets 403 `approval_denied` for 60 seconds without a new question. The message says so.
 
@@ -894,7 +913,7 @@ Every error has this shape:
 { "error": { "code": "tab_not_found", "message": "This tab does not exist or was closed. Open a new tab." } }
 ```
 
-`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.happened` is there when the page showed a dialog, offered a download or opened a tab after the last action that finished or while a form was filled in, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. `error.headless` is `true` in a `login_required` or a `challenge_required` when the browser of the profile runs without a window, see [A profile without a window](#a-profile-without-a-window). Otherwise it is not there. Use the code in a program. The wording of a message can change.
+`error.tabId` is there when the call left a tab open. The one exception is the 401 after the token was changed during a call. The tab stays open but the answer can come without a `tabId`. List the tabs with the new token to find it. `error.index` and `error.results` are there when an action failed, see [Results](#results). `error.happened` is there when the page showed a dialog, offered a download or opened a tab after the last action that finished or while a form was filled in, see [Results](#results). `error.index` is also there when a field failed, see [Forms](#forms). `error.submitted` is `true` when the call had sent a form before the error, see [Forms that are sent](#forms-that-are-sent). Otherwise it is not there. `error.mayHaveSent` is `true` when the call may have sent data in another way before the error, see the same section. When both would be true, only `error.submitted` is there. `error.headless` is `true` in a `login_required` or a `challenge_required` when the browser of the profile runs without a window, see [A profile without a window](#a-profile-without-a-window). Otherwise it is not there. Use the code in a program. The wording of a message can change.
 
 | Status | Code | Meaning |
 |---|---|---|

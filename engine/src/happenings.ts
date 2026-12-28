@@ -181,7 +181,8 @@ export class Happenings<T> {
   }
 }
 
-function isIn(frame: Frame, request: Request): boolean {
+/** Whether the request is one of this frame. */
+export function isIn(frame: Frame, request: Request): boolean {
   try {
     return request.frame() === frame
   } catch {

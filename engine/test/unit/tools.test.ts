@@ -11,6 +11,7 @@ import { Tools } from '../../src/client/tools.ts'
 import { UNREACHABLE } from '../../src/guard.ts'
 import { TEXT_TOO_LONG } from '../../src/hand.ts'
 import { DEADLINE } from '../../src/jobs.ts'
+import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { setEnvironment } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import type { Played } from '../helpers/played-engine.ts'
@@ -95,6 +96,44 @@ test('an error about the time says what to do without a field that the tools do 
     ['Nothing was done. Send another timeoutMs. The page has 1.5 MB.', 'Nothing was done. The page has 1.5 MB.', `Nothing was done. The page has 1.5 MB.${open}`],
   ] as const) {
     assert.deepEqual([told('timeout', message), told('timeout', message, TAB)], [closed, kept])
+  }
+})
+
+test('an agent reads once that a call may have sent data, whatever becomes of the message', () => {
+  const sent = 'This call may have sent data to the site before that.'
+  const gone = 'The tab was closed. Open the page again and look whether the post is there before you send anything.'
+  const kept = `Tab ${TAB} is still open. Read it before you repeat anything.`
+  const stopped = 'Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.'
+  const later = 'When Tabganger runs again, open the page and look whether the post is there before you send anything.'
+  const refused = 'Tabganger refused the token. Tell the user to run `tabganger doctor` here.'
+  const pieces = 'The text is too long for the time that is left. Split the text and send each piece in a call of its own. Send every piece after the first with `clear` false, or it replaces the one before. Nothing was typed.'
+  const upload = 'A click on a file input opens a window of the system. Use the action "upload" for it.'
+  const tell = (code: string, message: string, details: object): string => failed('act', { code, message, ...details }, { actions: [CLICK], browser: 'No browser.', visible }).message
+
+  for (const [code, message, closed, open = closed] of [
+    ['element_not_found', 'No such element. Try again.', 'No such element. Try again.'],
+    ['timeout', DEADLINE, 'The call took too long and the tab was closed.', 'The call took too long.'],
+    ['timeout', TEXT_TOO_LONG, pieces],
+    ['bad_request', upload, `${upload} These tools have no action "upload". Tell the user that the page wants a file.`],
+    ['login_required', 'Send "allowLogin": true.', 'This page asks for a login. Tell the user to log in in the window of the profile, then read the tab again.'],
+    ['browser_missing', 'Install it.', 'No browser.'],
+  ] as const) {
+    const warned = `${message} ${MAY_HAVE_SENT}`
+    assert.equal(tell(code, warned, { mayHaveSent: true }), `${closed} ${sent} ${gone}`)
+    assert.equal(tell(code, warned, { mayHaveSent: true, tabId: TAB }), `${open} ${sent} ${kept}`)
+    // Without the field it reads as before.
+    assert.deepEqual([tell(code, message, {}), tell(code, message, { tabId: TAB })], [closed, `${open} Tab ${TAB} is still open.`])
+  }
+  const token = `The token was changed. ${MAY_HAVE_SENT}`
+  assert.equal(tell('unauthorized', token, { mayHaveSent: true }), `${refused} ${sent} The tab may still be open. When the token works again, look whether the post is there before you send anything.`)
+  assert.equal(tell('unauthorized', token, { mayHaveSent: true, tabId: TAB }), `${refused} ${sent} ${kept}`)
+  for (const tab of [{}, { tabId: TAB }]) {
+    assert.equal(tell('shutting_down', `It stops. ${MAY_HAVE_SENT}`, { mayHaveSent: true, ...tab }), `${stopped} ${sent} ${later}`)
+  }
+
+  const form = 'It stops. This call had sent a form before that. Read the content of the page before you do anything else.'
+  for (const code of ['timeout', 'unauthorized', 'shutting_down']) {
+    for (const tab of [{}, { tabId: TAB }]) assert.equal(tell(code, form, { submitted: true, mayHaveSent: true, ...tab }), tell(code, form, { submitted: true, ...tab }))
   }
 })
 

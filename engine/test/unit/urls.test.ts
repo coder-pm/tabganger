@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cutAddress, loggedAddress, parseWebUrl, sentToSignIn, shownAddress, siteOf } from '../../src/urls.ts'
+import { cutAddress, loggedAddress, parseWebUrl, registeredName, sentToSignIn, shownAddress, siteOf } from '../../src/urls.ts'
 
 test('web addresses pass in the form the browser gets', () => {
   assert.equal(parseWebUrl('https://example.com'), 'https://example.com/')
@@ -160,3 +160,28 @@ test('addresses of one site have the same last two labels in their host', () => 
   assert.equal(siteOf('http://localhost/'), 'localhost')
   for (const address of ['', 'about:blank', 'about:srcdoc', 'data:text/html,x']) assert.equal(siteOf(address), null, address)
 })
+
+for (const [address, name] of [
+  ['https://example.com/', 'example.com'],
+  ['https://www.example.com:8443/a?b', 'example.com'],
+  ['https://a.b.example.com/', 'example.com'],
+  ['HTTPS://App.EXAMPLE.Com/', 'example.com'],
+  ['https://app.example.com./', 'example.com'],
+  ...['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp'].map((ending) => [`https://app.example.${ending}/`, `example.${ending}`] as const),
+  ...['co.kr', 'co.in', 'co.za', 'com.br', 'com.mx', 'com.ar', 'com.tr', 'com.cn', 'com.hk', 'com.sg', 'com.tw'].map((ending) => [`https://app.example.${ending}/`, `example.${ending}`] as const),
+  ['https://co.uk/', 'co.uk'],
+  ['http://127.0.0.1:3000/', '127.0.0.1'],
+  ['http://10.1.0.1/', '10.1.0.1'],
+  ['http://[::1]:3000/', '[::1]'],
+  ['http://localhost:3000/', 'localhost'],
+  ['http://app.x.localhost/', 'x.localhost'],
+  ['http://api.x.localhost/', 'x.localhost'],
+  ['http://router/', 'router'],
+  ['about:blank', null],
+  ['data:text/html,x', null],
+  ['', null],
+] as const) {
+  test(`the registered name of ${address || 'an empty address'} is ${name}`, () => {
+    assert.equal(registeredName(address), name)
+  })
+}

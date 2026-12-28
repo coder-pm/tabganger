@@ -49,6 +49,8 @@ interface ErrorDetails {
   happened?: Happened<object>
   /** The call had sent a form before the error. */
   submitted?: true
+  /** The call may have sent data in another way before the error. Not beside `submitted`, which says more. */
+  mayHaveSent?: true
   /** The user has to do something in a window and the browser of the profile has none. */
   headless?: true
 }
@@ -86,6 +88,16 @@ export class ApiError extends Error {
     return this.copy(message, { ...this.details, submitted: true })
   }
 
+  /**
+   * The same error for a call that may have sent data in another way than with a form that it knows of. The message
+   * keeps all its words: this can be a false alarm and the agent needs the advice in them. The last sentence says
+   * what to do first. The client of the MCP server knows the new words.
+   */
+  afterMaybeSending(): ApiError {
+    const message = `${this.message} This call may have sent data to the site before that. Read the content of the page before you repeat anything.`
+    return this.copy(message, { ...this.details, mayHaveSent: true })
+  }
+
   /** The same error with other words. It stays one of its class. */
   protected copy(message: string, details: ErrorDetails): ApiError {
     return new ApiError(this.code, message, details)
@@ -107,9 +119,9 @@ export class EndedError extends ApiError {
   }
 }
 
-export function errorBody({ code, message, details: { tabId, index, results, happened, submitted, headless } }: ApiError): Record<string, unknown> {
+export function errorBody({ code, message, details: { tabId, index, results, happened, submitted, mayHaveSent, headless } }: ApiError): Record<string, unknown> {
   // JSON leaves out the fields that are undefined.
-  return { error: { code, message, tabId, index, results, happened, submitted, headless } }
+  return { error: { code, message, tabId, index, results, happened, submitted, mayHaveSent, headless } }
 }
 
 /** The code of any error, without its message. */

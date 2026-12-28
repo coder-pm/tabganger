@@ -66,7 +66,8 @@ for (const [ending, { status, code, end }] of Object.entries(ENDINGS)) {
     await waitFor('the form', () => acting.site.posts.length === 1)
     await sleep(1_000)
     const ending = end(acting)
-    const { submitted, tabId, index, results } = await failed
+    const { submitted, mayHaveSent, tabId, index, results } = await failed
+    assert.equal(mayHaveSent, undefined)
     assert.deepEqual([submitted, tabId, index, results?.map(({ submitted }) => submitted)], [true, acting.tabId, 1, [true]])
     await ending
   })
@@ -81,6 +82,17 @@ for (const [ending, { status, code, end }] of Object.entries(ENDINGS)) {
     await ending
   })
 }
+
+test('an action that fails after a form says only that the form was sent', async (t) => {
+  const acting = await start(t)
+  await acting.open(given('<form method="post" action="/posted" target="frame"><button id="send">Send</button></form><iframe name="frame"></iframe>'))
+  const failed = acting.fails(404, 'element_not_found', [{ type: 'click', selector: '#send' }, { type: 'click', selector: '#none' }])
+  await acting.answer(await acting.question(), true)
+  const { submitted, mayHaveSent, message } = await failed
+  assert.equal(acting.site.posts.length, 1)
+  assert.deepEqual([submitted, mayHaveSent], [true, undefined])
+  assert.equal(message, 'The page does not have this element, or no longer. This call had sent a form before that. Read the content of the page before you do anything else.')
+})
 
 const leads = (to: string): string => given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => { location = '${to}' }</script>`)
 /** A page whose button leads to one that comes after `ms` and sends its form 400 ms later. */
