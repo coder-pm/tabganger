@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import type { Acting } from '../helpers/acting.ts'
+import { startActing } from '../helpers/acting.ts'
+import { onCleanup } from '../helpers/cleanup.ts'
+import type { Page } from '../helpers/user.ts'
+import { processesWith, waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
+
+const CLICK = [{ type: 'click', selector: '#go' }]
+/** Counts its clicks and keeps the time of the last one, where a test can read them. */
+const button = (style = ''): string =>
+  `<button id="go" type="button" style="${style}" onclick="this.dataset.clicks = Number(this.dataset.clicks ?? 0) + 1; this.dataset.clickedAt = performance.now()">Go</button>`
+/** A button that a script of the page moves. */
+const moving = (script: string): string =>
+  given(`${button('position: absolute; left: 100px; top: 100px')}<script>const go = document.getElementById('go');${script}</script>`)
+const WITHOUT_END = moving(`
+  const move = (now) => { go.style.left = 300 + 200 * Math.sin(now / 300) + 'px'; requestAnimationFrame(move) }
+  requestAnimationFrame(move)`)
+/** Longer than three tries to click an element that moves. */
+const SLIDE_MS = 2_000
+/** Moves from the event `slide` on and keeps the time of its stop. */
+const SLIDES = moving(`
+  go.addEventListener('slide', () => {
+    const began = performance.now()
+    const move = () => {
+      const passed = Math.min(${SLIDE_MS}, performance.now() - began)
+      go.style.left = 100 + passed / 4 + 'px'
+      if (passed < ${SLIDE_MS}) requestAnimationFrame(move)
+      else go.dataset.stoodAt = performance.now()
+    }
+    move()
+  })`)
+
+const noted = (page: Page): Promise<Record<string, string>> => page.evaluate<Record<string, string>>(`({ ...document.getElementById('go').dataset })`)
+
+/** Stops the process that draws the pages of the browser, so that no page gets a frame in this time. */
+function stopDrawing(t: TestContext, acting: Acting, ms: number): void {
+  const pids = processesWith('--type=gpu-process').filter((line) => line.includes(acting.dataDir)).map((line) => Number.parseInt(line, 10))
+  assert.equal(pids.length, 1, 'one process draws')
+  const [pid = 0] = pids
+  const goOn = (): boolean => process.kill(pid, 'SIGCONT')
+  const timer = setTimeout(goOn, ms)
+  onCleanup(t, () => {
+    clearTimeout(timer)
+    goOn()
+  })
+  process.kill(pid, 'SIGSTOP')
+}
+
+test('a button in a frame of another site below the window is clicked', async (t) => {
+  const acting = await startActing(t)
+  // Another host name is another site for the browser, which does not draw such a frame while it is out of sight.
+  const address = acting.site.url.replace('127.0.0.1', 'localhost') + given(button())
+  const page = await acting.open(given(`<div style="height: 1200px"></div><iframe src="${address}" width="400" height="300"></iframe>`))
+  const frame = await waitFor('the frame', async () => {
+    const inner = page.frames()[1]
+    return (await inner?.evaluate<boolean>(`document.readyState === 'complete' && document.getElementById('go') !== null`)) ? inner : null
+  })
+  await acting.act([{ type: 'click', ref: await acting.ref('button', 'Go') }])
+  assert.equal(await frame.evaluate(`document.getElementById('go').dataset.clicks`), '1')
+})
+
+test('a first action works when the browser draws nothing for a moment', {
+  skip: process.platform === 'linux' ? false : 'stops a process of the browser with a signal, tried on Linux only',
+}, async (t) => {
+  const acting = await startActing(t, { readyMs: 500 })
+  const page = await acting.open('/form')
+  // Longer than the time that the call has for an element to be ready.
+  stopDrawing(t, acting, 1_000)
+  await acting.act([{ type: 'click', selector: '#agree' }])
+  assert.equal(await page.isChecked('#agree'), true)
+})
+
+test('an element that slides is clicked after it has stopped', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(SLIDES)
+  await page.evaluate(`void document.getElementById('go').dispatchEvent(new Event('slide'))`)
+  await acting.act(CLICK)
+  const { clicks, clickedAt, stoodAt } = await noted(page)
+  assert.equal(clicks, '1')
+  assert.ok(Number(clickedAt) > Number(stoodAt), `clicked at ${clickedAt}, stood still at ${stoodAt}`)
+})
+
+test('an element that never stops moving is refused', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(WITHOUT_END)
+  const { message } = await acting.fails(400, 'bad_request', CLICK)
+  assert.match(message, /does not stop moving/)
+  assert.equal((await noted(page)).clicks, undefined)
+})
+
+test('an element that is removed while it moves is not found', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(WITHOUT_END)
+  // The call is waiting for the element by then.
+  const removed = sleep(400).then(() => page.evaluate(`document.getElementById('go').remove()`))
+  await Promise.all([acting.fails(404, 'element_not_found', CLICK), removed])
+})

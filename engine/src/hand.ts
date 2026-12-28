@@ -29,6 +29,10 @@ const KEY_COST_MS = 2
 /** Shorter pauses than this are kept on average. The timer is not exact enough for each of them. */
 const EXACT_PAUSE_MS = 20
 const POLL_MS = 10
+/** A page that is drawn says within this time whether an element stands still. */
+const DRAWN_MS = 150
+/** How long the engine compares the places of an element on a page that is not drawn. */
+const UNDRAWN_MS = 50
 /** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
 const MOVE_LIMIT_MS = 500
 
@@ -51,12 +55,21 @@ const NOT_READY: Record<State, string> = {
 interface PageNode {
   getBoundingClientRect(): Point & Size
   getClientRects(): Iterable<Point & Size>
+  scrollIntoViewIfNeeded(): void
+}
+
+/** In the page: where an element was and whether the page has drawn a frame since. */
+interface PlaceMark {
+  hasDrawn: boolean
+  was: string
+  now(): string
 }
 
 /** In the page. An element can be a form, whose fields take the place of its own functions and properties. */
 declare const Node: { prototype: object }
 declare const Element: { prototype: PageNode }
 declare const getComputedStyle: (node: PageNode) => { borderLeftWidth: string; borderTopWidth: string }
+declare const requestAnimationFrame: (work: () => void) => number
 
 /** Where a click goes. All places are in CSS pixels. */
 export interface ClickSpot {
@@ -385,8 +398,16 @@ export class Hand {
       await this.turnWheel(Math.round(middle - height / 2))
       await this.ready(element, 'stable')
     }
-    // For boxes with their own scrollbar and for what the wheel did not reach.
-    await this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() }))
+    // For boxes with their own scrollbar and for what the wheel did not reach. The browser's own function, because the
+    // one of the library waits for two drawn frames first.
+    const isThere = await this.with(element, () =>
+      element.evaluate((node: PageNode) => {
+        Element.prototype.scrollIntoViewIfNeeded.call(node)
+        return Reflect.get(Node.prototype, 'isConnected', node) as boolean
+      }),
+    )
+    // The page answered, so the tab is there and only the element is gone.
+    if (!isThere) throw elementGone()
   }
 
   /** Waits until the element is visible, stands still and has the state. */
@@ -394,10 +415,48 @@ export class Hand {
     const end = Date.now() + this.#patience()
     for (const one of new Set<State>(['visible', state, 'stable'])) {
       try {
-        await this.with(element, () => element.waitForElementState(one, { timeout: Math.max(1, end - Date.now()) }))
+        if (one === 'stable') await this.#standStill(element, end)
+        else await this.with(element, () => element.waitForElementState(one, { timeout: Math.max(1, end - Date.now()) }))
       } catch (error) {
         throw isTimeoutError(error) ? notReady(one) : error
       }
+    }
+  }
+
+  /**
+   * The library says that an element stands still when two drawn frames show it at the same place. A page that is not
+   * drawn has no frames, so there the engine compares the places itself. Rejects as the library does when the time is up.
+   */
+  async #standStill(element: ElementHandle, end: number): Promise<void> {
+    const drawn = this.with(element, () => element.waitForElementState('stable', { timeout: Math.max(1, end - Date.now()) }))
+    // A page that is drawn answers after a few frames, and nothing else is asked then.
+    if (await within(drawn, DRAWN_MS)) return
+    const said = drawn.then(() => true)
+    while (!(await Promise.race([said, this.#isStillUndrawn(element)]))) {
+      // The answer of the library ends this, also when it is that the time is up.
+    }
+  }
+
+  /** Whether the page drew no frame for a moment and the element kept its place in that time. */
+  async #isStillUndrawn(element: ElementHandle): Promise<boolean> {
+    const mark = await this.with(element, () =>
+      element.evaluateHandle((node: PageNode): PlaceMark => {
+        const now = (): string => {
+          const { x, y, width, height } = Element.prototype.getBoundingClientRect.call(node)
+          return [x, y, width, height, Reflect.get(Node.prototype, 'isConnected', node)].join()
+        }
+        const mark = { hasDrawn: false, was: now(), now }
+        requestAnimationFrame(() => {
+          mark.hasDrawn = true
+        })
+        return mark
+      }),
+    )
+    try {
+      await this.#step(() => sleep(UNDRAWN_MS))
+      return await this.with(element, () => mark.evaluate((mark) => !mark.hasDrawn && mark.now() === mark.was))
+    } finally {
+      await mark.dispose().catch(() => {})
     }
   }
 
