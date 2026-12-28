@@ -126,9 +126,12 @@ const SLIDES_IN = given(`
     })
     observer.observe(go)
   </script>`)
-/** A box with its own scrollbar that scrolls smoothly. The button keeps every place at which the box was. */
+/**
+ * A box with its own scrollbar that scrolls smoothly. The button keeps every place at which the box was. The box is in
+ * a corner, because the wheel is turned near the middle of the window and would scroll a box below the mouse in steps.
+ */
 const SMOOTH_BOX = given(`
-  <div id="box" style="height: 300px; width: 600px; overflow: auto; scroll-behavior: smooth">
+  <div id="box" style="position: fixed; right: 0; bottom: 0; height: 30%; width: 30%; overflow: auto; scroll-behavior: smooth">
     <div style="height: 3000px"></div>
     ${button()}
     <div style="height: 600px"></div>
