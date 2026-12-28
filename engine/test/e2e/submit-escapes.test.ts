@@ -794,6 +794,9 @@ test('the call says so when a changed form could not be held back', async (t) =>
     ['because a listener on the form puts it back in the same window', scripted(FORM, PLACES + afterLook(putsBack) + cut), []],
     ['because a listener on the document puts it back in the same window', scripted(FORM, `${PLACES} document.addEventListener('formdata', () => { ${putsBack} }); ${cut}`), []],
     ['because the page takes it away at that moment', scripted(FORM, `const form = by('f'); ${queues('form.remove()')} ${cut}`), []],
+    // Nothing goes out in these two either. The first form is gone from the page after it.
+    ['because the page puts the old place of the form into the form', scripted(`<div id="home">${goingTo('_blank')}</div>`, `${PLACES} ${afterLook('form.append(home)')} ${cut}`), []],
+    ['because its handler takes the form out of the page, which the browser then never reads', scripted(FORM, onSend(`${KEEPS + CHANGES} by('f').remove()`)), []],
   ]
   for (const [what, path, posts] of rows) {
     await t.test(what, async () => {
@@ -812,6 +815,31 @@ test('the call says so when a changed form could not be held back', async (t) =>
     assert.deepEqual(fields, [['one', 'save'], ['mallory', 'save']])
     await saysYes(acting, { ...GOES_OUT, posts: NOT_HELD.posts }, [click('#s')])
   })
+})
+
+test('a submit event that a script fires once more while the browser reads the form does not end the look at that form', async (t) => {
+  const acting = await start(t)
+  const firesAgain = (before = '', after = ''): string =>
+    `let sent, isFired = false; ${beforeLook(`if (isFired) return; isFired = true; ${before} dispatchEvent(sent); ${after}`)} ${onSend(`sent = event; ${KEEPS + CHANGES}`)}`
+  for (const [what, path, expected] of [
+    ['for a new tab', scripted(goingTo('_blank'), firesAgain()), NOT_SENT],
+    ['for the same window', scripted(FORM, firesAgain()), NOT_SENT],
+    ['when the old value is back for that moment', scripted(goingTo('_blank'), firesAgain(`by('t').value = '1';`, CHANGES)), NOT_SENT],
+    ['when the page also keeps the reading to itself', scripted(goingTo('_blank'), firesAgain(KEEPS)), NOT_HELD],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, expected)
+    })
+  }
+})
+
+test('a submit event of the page\'s own making is looked at where its way ends', async (t) => {
+  const acting = await start(t)
+  // The button stops its click and fires an event that the browser did not make. A handler changes the form at that event.
+  const ownEvent = `by('s').onclick = (event) => { event.preventDefault(); by('f').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by('s') })) };`
+  await acting.openNext(scripted(FORM, ownEvent + onSend(CHANGES)))
+  await saysYes(acting, NOT_SENT)
 })
 
 test('a changed form whose reading the page keeps to itself counts as one that can have been sent, whatever its target says afterwards', async (t) => {

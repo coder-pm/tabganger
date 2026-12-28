@@ -974,7 +974,14 @@ ${PAGE_PRESSES}
     return () => {
       wasMoved ||= changesOf(watch).length > 0 || parentOf(form) !== shelf
       endWatch(watch)
-      if (!wasMoved) putBefore(parent, form, next && parentOf(next) === parent ? next : null)
+      if (!wasMoved) {
+        try {
+          putBefore(parent, form, next && parentOf(next) === parent ? next : null)
+        } catch {
+          // The page has put the old place of the form into the form. It can't go back there.
+          wasMoved = true
+        }
+      }
       if (loose.length > 0) {
         if (!attribute(form, 'id')) setAttribute(form, 'id', 'form-' + Math.random().toString(36).slice(2))
         for (const field of loose) setAttribute(field, 'form', attribute(form, 'id'))
@@ -1037,6 +1044,7 @@ ${PAGE_PRESSES}
       return
     }
     const submitter = event.submitter ?? null
+    const wasTrusted = event.isTrusted
     const closes = () => methodOf(form, submitter) === 'DIALOG'
     const isDialog = closes()
     const { sent, letters, post, pressed } = allowed ?? {}
@@ -1114,7 +1122,9 @@ ${PAGE_PRESSES}
     // again where the way of the event ends. That is its last station or the one with a handler that
     // lets the event go no further.
     const after = (now) => {
-      if (now !== event || event.defaultPrevented) return
+      // A script of the page can fire the browser's event once more when its way is over. That says nothing about the
+      // form that the browser reads.
+      if (now !== event || (wasTrusted && !event.isTrusted) || event.defaultPrevented) return
       const isEnd = event.cancelBubble || (event.currentTarget === way.at(-1) && event.eventPhase !== Event.CAPTURING_PHASE)
       if (!isEnd) {
         // To stay behind a handler that the page has just added.
