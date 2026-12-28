@@ -175,9 +175,10 @@ test('a start removes only regular files with the name of an unfinished token fi
   const target = join(tempDir(t), 'target')
   writeFileSync(target, 'precious')
   symlinkSync(target, join(linked.folder, UNFINISHED))
-  // The time of the link itself, not of its target.
+  // The link and its target are both old, so the kind of the file decides alone.
   const then = new Date(Date.now() - 120_000)
   lutimesSync(join(linked.folder, UNFINISHED), then, then)
+  age(target)
   const nested = withToken(t)
   mkdirSync(join(nested.folder, UNFINISHED))
   age(join(nested.folder, UNFINISHED))

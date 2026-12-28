@@ -56,7 +56,7 @@ for (const [requested, final] of [
   [`${site}/sso/start`, `${site}/login`],
   [`${site}/auth/settings`, `${site}/auth/login`],
   [`${site}/account`, `${site}/auth/account`],
-  [`${site}/account`, `${site}/auth/log_in`],
+  [`${site}/account`, `${site}/users/log_in`],
   // The word is at another place.
   [`${site}/app/auth/x`, `${site}/auth/x`],
   // The same word at the same place, but the path ends in one now.
@@ -67,6 +67,10 @@ for (const [requested, final] of [
   // The same word at the same place on another host.
   [`${site}/auth/settings`, 'https://id.example.org/auth/start'],
   [`${site}/sso/apps`, 'https://id.example.org/sso/saml2?SAMLRequest=x'],
+  // The same path on a host for signing in, on another site and one part shorter.
+  [`${site}/auth/a`, 'https://auth.example.com/auth/a'],
+  ['https://docs.example.com/v1/auth/a', 'https://docs.example.net/v1/auth/a'],
+  [`${site}/wiki/sso/overview`, `${site}/wiki/sso`],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -89,6 +93,13 @@ for (const [requested, final] of [
   [`${site}/Auth/settings?tab=1`, `${site}/auth/settings`],
   [`${site}/auth/a`, `${site}/auth/b`],
   ['https://www.example.com/auth/settings', `${site}/auth/settings/profile`],
+  // The same path under another host name of the site.
+  ['https://m.example.com/auth/x', `${site}/auth/x`],
+  [`${site}/docs/auth/intro`, 'https://docs.example.com/docs/auth/intro'],
+  ['http://example.com:8080/auth/x', 'https://example.com:8443/auth/x'],
+  // A folder in place of its index file.
+  [`${site}/docs/auth/index.html`, `${site}/docs/auth`],
+  [`${site}/docs/auth/index`, `${site}/docs/auth/`],
   // A visit to the sign-in page itself.
   [`${site}/login`, `${site}/login?next=/`],
   [`${site}/login`, `${site}/en/login`],

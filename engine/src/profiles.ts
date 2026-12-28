@@ -228,7 +228,7 @@ function readList(file: string): ProfileList {
     throw corrupt(file)
   }
   if (!isProfileList(value)) throw corrupt(file)
-  const twice = sameNames(value.profiles.map((profile) => profile.name))
+  const twice = sameNames(value.profiles)
   if (twice) throw sameName(file, twice)
   return { ...value, profiles: value.profiles.map((profile) => ({ ...profile, headless: profile.headless ?? false })) }
 }
@@ -251,21 +251,24 @@ function isProfileList(value: unknown): value is StoredList {
   return new Set(ids).size === ids.length
 }
 
-/** The first two names that count as one. A lookup by name could not tell their profiles apart. */
-function sameNames(names: string[]): [string, string] | null {
-  const seen = new Map<string, string>()
-  for (const name of names) {
-    const other = seen.get(nameKey(name))
-    if (other !== undefined) return [other, name]
-    seen.set(nameKey(name), name)
+type Named = Pick<Profile, 'id' | 'name'>
+
+/** The first two profiles whose names count as one. A lookup by name could not tell them apart. */
+function sameNames(profiles: Named[]): [Named, Named] | null {
+  const seen = new Map<string, Named>()
+  for (const profile of profiles) {
+    const other = seen.get(nameKey(profile.name))
+    if (other !== undefined) return [other, profile]
+    seen.set(nameKey(profile.name), profile)
   }
   return null
 }
 
-function sameName(file: string, [one, other]: [string, string]): FatalError {
+/** With the ids, because the two names can look the same. */
+function sameName(file: string, [one, other]: [Named, Named]): FatalError {
   return new FatalError(
     'profiles_corrupt',
-    `Two profiles in the list have names that count as the same: "${one}" and "${other}". The engine left ${file} as it is. Give one of them another name in that file or restore it from a backup.`,
+    `Two profiles in the list have names that count as the same: "${one.name}" (${one.id}) and "${other.name}" (${other.id}). The engine left ${file} as it is. Give one of them another name in that file or restore it from a backup.`,
     2,
   )
 }

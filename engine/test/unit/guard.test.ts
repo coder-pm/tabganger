@@ -16,6 +16,6 @@ test('a page that does not take the guard at any try rejects with what the libra
   const guard = new Guard({ page, isLeaving: () => false, until: () => 0, waits: new FrameWaits(page.mainFrame()), early, lost: () => {}, since: 0 })
   // Its timer would keep the process alive after a failure.
   t.after(() => guard.end())
-  await assert.rejects(guard.arm(), /^Error: Execution context was destroyed \d+$/)
+  await assert.rejects(guard.arm(), (error: Error) => error.message === `Execution context was destroyed ${asked}`)
   assert.ok(asked >= 3)
 })
