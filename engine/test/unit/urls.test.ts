@@ -93,13 +93,37 @@ for (const [requested, final] of [
   // The same path on a host whose name only ends like the one that was reached.
   ['https://xid.example.com/auth/x', 'https://id.example.com/auth/x'],
   // Each name of a host that signs people in, on another path.
-  ...['accounts', 'login', 'login2', 'login22', 'signin', 'auth', 'auth0', 'sso', 'idp', 'identity', 'www.login', 'www.idp'].map(
+  ...['accounts', 'login', 'login2', 'login22', 'signin', 'auth', 'auth0', 'sso', 'idp', 'www.login', 'www.idp'].map(
     (name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const,
   ),
   // Each name of such a host on the same path, where "id." and "account." count too.
   ...['accounts', 'account', 'login', 'login22', 'signin', 'auth', 'auth0', 'sso', 'id', 'idp', 'identity', 'www.account', 'www.id'].map(
     (name) => ['https://app.example.com/auth/a', `https://${name}.example.com/auth/a`] as const,
   ),
+  // A host that is all name, reached from another site.
+  ['http://wiki.lan/', 'http://auth.lan/?rd=http%3A%2F%2Fwiki.lan%2F'],
+  ['http://wiki.lan/', 'http://www.auth.lan/start'],
+  ['http://wiki.lan/', 'http://auth.lan./start'],
+  ['https://wiki.local/', 'https://sso.local/if/flow/default-authentication-flow/?next=%2F'],
+  ['http://localhost:3000/dashboard', 'http://auth.localhost:4000/?next=%2Fdashboard'],
+  ['http://intranet/inbox', 'http://sso.intranet/start'],
+  ['http://intranet/inbox', 'http://sso/start'],
+  [`${site}/inbox`, 'https://login.com/home'],
+  [`${site}/inbox`, 'https://login.gov/start'],
+  ['https://example.co.uk/inbox', 'https://login.co.uk/start'],
+  // A visit that began on a host whose name does not switch the rule off.
+  ['https://identity.example.com/profile', 'https://login.example.com/start'],
+  ['https://idp.example.com/admin', 'https://login.example.org/common/authorize'],
+  ['https://auth0.example.com/apps', 'https://login.example.com/start'],
+  ['https://login2.example.com/apps', 'https://accounts.example.com/start'],
+  ['https://www.login.example.com/apps', 'https://accounts.example.com/start'],
+  ['https://id.example.com/profile', 'https://login.example.com/start'],
+  ['https://xlogin.example.com/a', 'https://login.example.com/b'],
+  // A last dot, a part between the name and the site and a number behind "www.".
+  [`${site}/inbox`, 'https://login.example.com./start'],
+  [`${site}/inbox`, 'https://login.eu.example.com/start'],
+  [`${site}/inbox`, 'https://idp.example.com/start'],
+  [`${site}/inbox`, 'https://www.login2.example.com/start'],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -164,14 +188,30 @@ for (const [requested, final] of [
   ['https://m.login.gov/auth/x', 'https://login.gov/auth/x'],
   ['https://m.login.gov/a/x', 'https://login.gov/a/x'],
   ['https://docs.auth0.com/guide', 'https://auth0.com/guide'],
-  ['https://example.com/inbox', 'https://login.com/home'],
   // A host below the one that was reached and the same host behind "www.".
   ['https://m.id.example.com/auth/x', 'https://id.example.com/auth/x'],
   ['https://www.id.example.com/auth/x', 'https://id.example.com/auth/x'],
   // Names that only hold a word of the lists.
   ...['grid', 'valid', 'idea', 'authors', 'myidp'].map((name) => ['https://app.example.com/auth/a', `https://${name}.example.com/auth/a`] as const),
-  // On another path "id." and "account." do not count.
-  ...['idpx', 'myidp', 'id', 'account'].map((name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const),
+  // On another path "id.", "identity." and "account." do not count.
+  ...['idpx', 'myidp', 'id', 'identity', 'account'].map((name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const),
+  [`${site}/brand`, 'https://identity.example.com/'],
+  // A visit that began on the site whose own name is the name of such a host.
+  ['https://docs.login.com/', 'https://login.com/home'],
+  ['https://docs.login.co.uk/', 'https://login.co.uk/home'],
+  ['https://www.login.com/a', 'https://login.com/home'],
+  // A visit that began on the host that was reached or on a host below it.
+  ['https://login2.example.com/a', 'https://login2.example.com/b'],
+  ['http://login2.example.com:8080/a', 'https://login2.example.com/b'],
+  ['https://m.login.example.com/a', 'https://login.example.com/b'],
+  ['https://m.id.example.com/auth/x', 'https://www.id.example.com/auth/x'],
+  ['https://id.example.com./auth/x', 'https://id.example.com/auth/x'],
+  // A visit that began on a host for signing in.
+  ['https://login.example.com/apps', 'https://accounts.example.com/start'],
+  ['https://auth.lan/a', 'https://login.example.com/start'],
+  ['https://login.com/a', 'https://login.example.com/start'],
+  // The same path with the same two fields in its query.
+  [`${site}/docs/auth/x?a=1&b=2`, 'https://docs.example.com/docs/auth/x?a=1&b=2'],
 ] as const) {
   test(`not a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), false))
 }

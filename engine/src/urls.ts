@@ -17,7 +17,9 @@ const TWO_PART_ENDINGS = new Set([
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 /** What stands in front of the name of a site when the host signs people in. */
-const SIGN_IN_HOST = /^(www\.)?(accounts|login\d*|signin|auth\d*|sso|idp|identity)\./
+const SIGN_IN_HOST = /^(www\.)?(accounts|login\d*|signin|auth\d*|sso|idp)\./
+/** A visit that began on a host with one of these names was not sent to such a host. */
+const ASKED_HOST = /^(accounts|login|signin|auth|sso)\./
 /** More of them. Only for the same path on another host: "id." is also a language and "account." a page of a shop. */
 const IDENTITY_HOST = /^(www\.)?(accounts?|login\d*|signin|auth\d*|sso|id|idp|identity)\./
 /** The file that a site shows for a folder. */
@@ -57,13 +59,14 @@ export function sentToSignIn(requested: string, final: string): boolean {
   const reached = segments(to)
   // The same host on another port or behind "www." has not moved to a host that signs people in, and neither has a
   // host below the one that was reached, such as "m.id.example.com".
-  const isOtherHost = !`.${hostNameOf(from)}`.endsWith(`.${hostNameOf(to)}`) && IDENTITY_HOST.test(frontOf(to))
+  const isBelow = `.${hostNameOf(from)}`.endsWith(`.${hostNameOf(to)}`)
+  const isOtherHost = !isBelow && IDENTITY_HOST.test(frontOf(to))
   const isMoved = registeredName(requested) === registeredName(final) && !isOtherHost && isSame(asked, reached)
   const isFolder = hostOf(from) === hostOf(to) && INDEX_FILE.test(asked.at(-1) ?? '') && isSame(asked.slice(0, -1), reached)
   if (hasQueryOf(from, to) && (isMoved || isFolder)) return false
   const isAsked = (segment: string, n: number): boolean => hostOf(from) === hostOf(to) && !isSignInWord(reached.at(-1)) && segment.toLowerCase() === asked[n]?.toLowerCase()
   const isSent = reached.some((segment, n) => isSignInWord(segment) && !isAsked(segment, n))
-  return isSent || (hasSignInHost(to) && !hasSignInHost(from))
+  return isSent || (hasSignInHost(to) && !isBelow && !ASKED_HOST.test(from.hostname))
 }
 
 /** The address without what sites change in every redirect: scheme, "www." and a last slash. */
@@ -113,8 +116,10 @@ function isSignInWord(segment = ''): boolean {
   return SIGN_IN_WORDS.has(segment.toLowerCase())
 }
 
+/** A host that is all name, such as auth.lan in a home network, counts by its first part. */
 function hasSignInHost(url: URL): boolean {
-  return SIGN_IN_HOST.test(frontOf(url))
+  const front = frontOf(url)
+  return SIGN_IN_HOST.test(front === '' || front === 'www.' ? `${hostNameOf(url)}.` : front)
 }
 
 /**
