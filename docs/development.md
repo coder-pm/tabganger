@@ -306,4 +306,4 @@ Run the tests of the core in the `app/` folder:
 swift test
 ```
 
-They need Node.js 24 or later on the `PATH` and the installed engine, because some of them start it.
+They need Node.js 24 or later on the `PATH` and the installed engine, because some of them start it. They also need Xcode. With the Command Line Tools alone the app builds and the tests do not, because the test library `XCTest` comes with Xcode.
