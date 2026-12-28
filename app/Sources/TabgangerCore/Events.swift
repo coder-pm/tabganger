@@ -220,6 +220,8 @@ public struct ReplyResult: Decodable, Equatable, Sendable {
     public let dataDir: String?
     public let profile: Profile?
     public let profiles: [Profile]?
+    /// The fields of a settings change that a later change has replaced.
+    public let replaced: [String]?
 }
 
 public struct Reply: Decodable, Equatable, Sendable {

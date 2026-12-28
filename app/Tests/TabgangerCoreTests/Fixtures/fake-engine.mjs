@@ -5,6 +5,7 @@
 //   crashes         exit with code 1 after `configure` for this many starts
 //   startState      false: no first state
 //   settings        "silent": no reply to `settings.update`. "exit": the process ends
+//   replaced        the names in `replaced` of each reply to `settings.update`
 //   answers         "late": the question is gone when its answer arrives
 //   browser         the browser status of the first state
 //   ignoreShutdown  neither `shutdown` nor a closed stdin ends the process
@@ -177,7 +178,7 @@ lines.on('line', (line) => {
       if (behaviour.settings === 'exit') return process.exit(1)
       if (problem(message)) return refuse(message.id, 'bad_request', problem(message))
       if (message.token) token = message.token
-      return reply(message.id)
+      return reply(message.id, behaviour.replaced && { replaced: behaviour.replaced })
     case 'approval.resolve':
       // What the engine sent before it read the answer.
       sendState()

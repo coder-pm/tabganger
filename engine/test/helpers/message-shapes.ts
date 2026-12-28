@@ -120,6 +120,13 @@ const approval =
 
 const errorCode = oneOf(...ERROR_CODES)
 
+/** The fields of a settings change that a later one has replaced, each once. */
+const replaced: Check = (value, path) => {
+  list(oneOf('token', 'port', 'captureDir', 'defaultProfile'))(value, path)
+  const names = value as unknown[]
+  assert.ok(names.length > 0 && new Set(names).size === names.length, `${path}: ${JSON.stringify(value)}`)
+}
+
 const result: Check = (value, path) => {
   anyObject(value, path)
   const fields = Object.keys(value as object)
@@ -127,6 +134,7 @@ const result: Check = (value, path) => {
   if (fields.includes('profiles')) object({ profiles: list(profile) })(value, path)
   else if (fields.includes('profile')) object({ profile })(value, path)
   else if (fields.includes('closedTabs')) object({ closedTabs: number })(value, path)
+  else if (fields.includes('replaced')) object({ replaced })(value, path)
   else object({ version: text, protocol: oneOf(1), dataDir: text })(value, path)
 }
 

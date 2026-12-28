@@ -187,19 +187,21 @@ public final class EngineSupervisor {
 
     public func changePort(_ port: Int) async throws {
         guard AppInfo.portRange.contains(port) else { throw SettingError.portInvalid }
-        try await apply(SettingsUpdate(port: port)) { settings.port = port }
+        try await apply(SettingsUpdate(port: port), field: "port") { settings.port = port }
     }
 
     /// Nil for no default profile.
     public func setDefaultProfile(_ profileId: String?) async throws {
         let value = profileId.map { SettingsUpdate.DefaultProfile.profile(id: $0) } ?? .cleared
-        try await apply(SettingsUpdate(defaultProfile: value)) { settings.defaultProfile = profileId }
+        try await apply(SettingsUpdate(defaultProfile: value), field: "defaultProfile") {
+            settings.defaultProfile = profileId
+        }
     }
 
     /// Nil for the default folder.
     public func setCaptureDir(_ path: String?) async throws {
         let folder = path ?? AppInfo.defaultCaptureFolder.path
-        try await apply(SettingsUpdate(captureDir: folder)) { settings.captureDir = path }
+        try await apply(SettingsUpdate(captureDir: folder), field: "captureDir") { settings.captureDir = path }
     }
 
     /// Makes a new token. The old one stops working at once. After `SettingError.tokenNotApplied` the new
@@ -208,7 +210,7 @@ public final class EngineSupervisor {
         let token = APIToken.generate()
         try tokens.write(token)
         do {
-            try await apply(SettingsUpdate(token: token)) {}
+            try await apply(SettingsUpdate(token: token), field: "token") {}
         } catch EngineError.notRunning {
             // The engine ended. The next one reads the new token.
         } catch {
@@ -233,10 +235,14 @@ public final class EngineSupervisor {
     }
 
     /// Saves a setting when the running engine has accepted it, or at once when none runs.
-    private func apply(_ update: SettingsUpdate, save: () -> Void) async throws {
+    private func apply(_ update: SettingsUpdate, field: String, save: () -> Void) async throws {
         // The engine that is starting may already have the old settings.
         if status == .starting { try? await waitUntilRunning() }
-        if status == .running { try await send(.updateSettings(update)) }
+        if status == .running {
+            let result = try await send(.updateSettings(update))
+            // A later change of this setting is the one in use. Its own reply saves it.
+            if result.replaced?.contains(field) == true { return }
+        }
         save()
         onChange?()
     }

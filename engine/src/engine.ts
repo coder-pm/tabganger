@@ -436,8 +436,9 @@ export class Engine implements ApiHost {
    * has only a token or a default profile is carried out before this function waits for anything, so a new token ends
    * the calls before anything else goes on. With a folder or a port it changes nothing until both are accepted.
    */
-  async #update({ token, port, captureDir, defaultProfile }: Extract<Command, { type: 'settings.update' }>): Promise<void> {
+  async #update({ token, port, captureDir, defaultProfile }: Extract<Command, { type: 'settings.update' }>): Promise<{ replaced?: string[] }> {
     const turn = ++this.#updates
+    const replaced: string[] = []
     // Before any other field, so that a refused command changes nothing.
     checkDefaultProfile(this.#profiles, defaultProfile ?? null)
     if (captureDir !== undefined) await checkCaptureDir(captureDir, this.#paths)
@@ -448,16 +449,28 @@ export class Engine implements ApiHost {
         throw portInUse(port, failure, this.#api.view)
       }
     }
-    if (token !== undefined && this.#isLast('token', turn) && token !== this.#config.token) {
-      this.#config.token = token
-      this.#api.endCalls(new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'))
+    if (token !== undefined) {
+      if (!this.#isLast('token', turn)) replaced.push('token')
+      else if (token !== this.#config.token) {
+        this.#config.token = token
+        this.#api.endCalls(new EndedError('token_changed', 'unauthorized', 'The API token was changed during this call. Use the new one.'))
+      }
     }
-    if (captureDir !== undefined && this.#isLast('captureDir', turn)) this.#config.captureDir = captureDir
-    if (defaultProfile !== undefined && this.#isLast('defaultProfile', turn)) {
-      // The profile can have been deleted while the folder was checked or the port was opened.
-      this.#config.defaultProfile = defaultProfile !== null && hasProfile(this.#profiles, defaultProfile) ? defaultProfile : null
+    // A move that waited behind the one of a later command did nothing.
+    if (port !== undefined && this.#turns.port > turn) replaced.push('port')
+    if (captureDir !== undefined) {
+      if (this.#isLast('captureDir', turn)) this.#config.captureDir = captureDir
+      else replaced.push('captureDir')
+    }
+    if (defaultProfile !== undefined) {
+      if (this.#isLast('defaultProfile', turn)) {
+        // The profile can have been deleted while the folder was checked or the port was opened.
+        this.#config.defaultProfile = defaultProfile !== null && hasProfile(this.#profiles, defaultProfile) ? defaultProfile : null
+      } else replaced.push('defaultProfile')
     }
     this.sendState()
+    // The sender must not keep a value that the engine does not use.
+    return replaced.length > 0 ? { replaced } : {}
   }
 
   /** Whether no later `settings.update` has set the field. Notes that this one sets it now. */
@@ -513,8 +526,7 @@ export class Engine implements ApiHost {
         this.#install()
         return {}
       case 'settings.update':
-        await this.#update(command)
-        return {}
+        return this.#update(command)
       case 'approval.resolve':
         this.#approvals.resolve(command.requestId, command.allow)
         return {}

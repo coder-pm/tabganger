@@ -348,6 +348,23 @@ final class EngineSupervisorTests: XCTestCase {
         XCTAssertNil(settings.defaultProfile)
     }
 
+    func testAChangeThatALaterOneReplacedIsNotSaved() async throws {
+        settings.captureDir = "/before"
+        let folder = try makeDataFolder(behaviour: ["replaced": ["captureDir"]])
+        let supervisor = try supervisor(folder)
+        try await run(supervisor)
+        try await supervisor.setCaptureDir("/captures")
+        XCTAssertEqual(try messages(folder).last?["captureDir"] as? String, "/captures")
+        XCTAssertEqual(settings.captureDir, "/before")
+    }
+
+    func testAChangeIsSavedWhenOnlyAnotherSettingWasReplaced() async throws {
+        let supervisor = try supervisor(makeDataFolder(behaviour: ["replaced": ["port"]]))
+        try await run(supervisor)
+        try await supervisor.setCaptureDir("/captures")
+        XCTAssertEqual(settings.captureDir, "/captures")
+    }
+
     func testANewTokenIsStoredAndSent() async throws {
         try tokens.write(exampleToken)
         let folder = try makeDataFolder()

@@ -1056,6 +1056,139 @@ test('a folder that does not answer holds up only its own command', async (t) =>
   assert.deepEqual(answered, ['token', 'port'])
 })
 
+/** Holds the check of the folder until the test lets it go. */
+function holdFolder(t: TestContext, folder: string): { asked: () => Promise<unknown>; letGo: () => void } {
+  const { realpath } = fs
+  const held = Promise.withResolvers<void>()
+  let isAsked = false
+  const mocked = t.mock.method(fs, 'realpath', async (path: string) => {
+    if (path === folder) {
+      isAsked = true
+      await held.promise
+    }
+    return realpath(path)
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return { asked: () => waitFor('the check of the folder', () => isAsked), letGo: held.resolve }
+}
+
+/** A folder that is accepted and in which nothing can be saved, so a capture tells whether it is in use. */
+function unwritable(t: TestContext): string {
+  const file = join(tempDir(t), 'file')
+  writeFileSync(file, '')
+  return join(file, 'folder')
+}
+
+const CAPTURE = { url: 'http://127.0.0.1/', format: 'png' }
+
+test('of two folders the later one is in use and the reply to the first one says so', async (t) => {
+  const { engine, agent } = await setup(t)
+  await engine.ok({ type: 'settings.update', defaultProfile: await engine.create('work') })
+  const [first, last] = [tempDir(t), unwritable(t)]
+  const folder = holdFolder(t, first)
+  const waiting = engine.ok({ type: 'settings.update', captureDir: first })
+  await folder.asked()
+  assert.deepEqual(await engine.ok({ type: 'settings.update', captureDir: last }), {})
+  folder.letGo()
+  const reply = await waiting
+  // A folder that can be written gets as far as the fake browser, which has no tabs.
+  await agent.fails(400, 'bad_request', 'POST', '/capture', { body: { ...CAPTURE, save: true } })
+  assert.deepEqual(reply, { replaced: ['captureDir'] })
+})
+
+test('of two default profiles the later one is in use and the folder of the first command stays', async (t) => {
+  const { engine, agent, driver } = await setup(t)
+  const [first, last] = [await engine.create('work'), await engine.create('lab-a')]
+  const captureDir = unwritable(t)
+  const folder = holdFolder(t, captureDir)
+  const waiting = engine.ok({ type: 'settings.update', captureDir, defaultProfile: first })
+  await folder.asked()
+  assert.deepEqual(await engine.ok({ type: 'settings.update', defaultProfile: last }), {})
+  folder.letGo()
+  const reply = await waiting
+  await agent.fails(400, 'bad_request', 'POST', '/capture', { body: { ...CAPTURE, save: true } })
+  assert.equal(driver.launches.length, 0)
+  // The fake browser has no tabs, so this is as far as it gets.
+  await agent.fails(502, 'browser_launch_failed', 'POST', '/capture', { body: CAPTURE })
+  assert.equal(basename(driver.launches[0]?.userDataDir ?? ''), last)
+  assert.deepEqual(reply, { replaced: ['defaultProfile'] })
+})
+
+test('of two tokens the later one is in use and the reply to the first one says so', async (t) => {
+  const { engine, agent } = await setup(t)
+  const [first, last] = ['a'.repeat(TOKEN.length), 'b'.repeat(TOKEN.length)]
+  const captureDir = tempDir(t)
+  const folder = holdFolder(t, captureDir)
+  const waiting = engine.ok({ type: 'settings.update', captureDir, token: first })
+  await folder.asked()
+  assert.deepEqual(await engine.ok({ type: 'settings.update', token: last }), {})
+  folder.letGo()
+  const reply = await waiting
+  assert.equal((await agent.call('GET', '/status', { token: last })).status, 200)
+  await agent.fails(401, 'unauthorized', 'GET', '/status', { token: first })
+  assert.deepEqual(reply, { replaced: ['token'] })
+})
+
+test('a later port that is refused does not replace the port of an earlier command', async (t) => {
+  const { engine } = await setup(t)
+  const { port: taken } = await holdPort(t)
+  const [captureDir, port] = [tempDir(t), pickPort()]
+  const folder = holdFolder(t, captureDir)
+  const waiting = engine.ok({ type: 'settings.update', captureDir, port })
+  await folder.asked()
+  await engine.fails({ type: 'settings.update', port: taken }, 'port_in_use')
+  folder.letGo()
+  const reply = await waiting
+  assert.deepEqual(engine.state.api, { listening: true, port, error: null })
+  assert.equal(await answers(port), true)
+  assert.deepEqual(reply, {})
+})
+
+test('a move that waits behind the one of a later command does nothing and its reply says so', async (t) => {
+  const { engine } = await setup(t)
+  const [first, last] = [pickPort(), pickPort()]
+  const opening = Promise.withResolvers<void>()
+  let isOpening = false
+  const listen = Reflect.get(Server.prototype, 'listen') as (this: Server, ...args: unknown[]) => Server
+  const mocked = t.mock.method(Server.prototype, 'listen', function (this: Server, ...args: unknown[]) {
+    if ((args[0] as { port?: number } | undefined)?.port !== last) return listen.apply(this, args)
+    isOpening = true
+    void opening.promise.then(() => listen.apply(this, args))
+    return this
+  })
+  onCleanup(t, () => mocked.mock.restore())
+  // The engine waits for a move that is under way when it stops.
+  onCleanup(t, opening.resolve)
+
+  const captureDir = tempDir(t)
+  const folder = holdFolder(t, captureDir)
+  const waiting = engine.ok({ type: 'settings.update', captureDir, port: first })
+  await folder.asked()
+  const later = engine.ok({ type: 'settings.update', port: last })
+  await waitFor('the opening of the later port', () => isOpening)
+  folder.letGo()
+  // The first command gets from its folder to its port.
+  await sleep(50)
+  opening.resolve()
+  const replies = await Promise.all([waiting, later])
+  assert.deepEqual(engine.state.api, { listening: true, port: last, error: null })
+  assert.deepEqual([await answers(first), await answers(last)], [false, true])
+  assert.deepEqual(replies, [{ replaced: ['port'] }, {}])
+})
+
+test('the reply to a command that no other one replaces names no field', async (t) => {
+  const { engine } = await setup(t)
+  const defaultProfile = await engine.create('work')
+  const fields = { token: NEW_TOKEN, port: pickPort(), captureDir: tempDir(t), defaultProfile }
+  assert.deepEqual(await engine.ok({ type: 'settings.update', ...fields }), {})
+  // The same port again is no move, and no later command has replaced it.
+  assert.deepEqual(await engine.ok({ type: 'settings.update', port: fields.port }), {})
+})
+
 for (const [method, body] of [['PATCH', { name: 'lab-a' }], ['DELETE', undefined]] as const) {
   test(`${method} allowed at the moment the port and then the token change changes nothing`, async (t) => {
     const { engine, agent } = await setup(t)

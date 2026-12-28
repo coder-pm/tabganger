@@ -84,6 +84,9 @@ final class MessageTests: XCTestCase {
                 XCTAssertNil(result.profile)
                 XCTAssertNil(result.profiles)
             },
+            "reply.replaced": { [self] in
+                XCTAssertEqual(try success($0, id: "7").replaced, ["captureDir"])
+            },
             "reply.profile": { [self] in
                 let profile = try XCTUnwrap(success($0, id: "3").profile)
                 XCTAssertEqual(profile.id, profileId)

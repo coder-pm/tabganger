@@ -1,0 +1,8 @@
+{
+  "type": "reply",
+  "id": "7",
+  "ok": true,
+  "result": {
+    "replaced": ["captureDir"]
+  }
+}
