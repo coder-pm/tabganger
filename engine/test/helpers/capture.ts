@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import type { EngineConfig } from '../../src/engine.ts'
@@ -26,8 +28,20 @@ export interface CaptureSetup {
   newest: () => Page
 }
 
+/** Adds the words of TABGANGER_TEST_CAPTURE_ARGS to the arguments of the browser. */
+async function addBrowserArgs(t: TestContext): Promise<void> {
+  const words = (process.env.TABGANGER_TEST_CAPTURE_ARGS ?? '').split(/\s+/).filter((word) => word !== '')
+  if (words.length === 0) return
+  const { chromium } = await import('patchright')
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
+    launch(folder, { ...options, args: [...(options.args ?? []), ...words] }),
+  )
+}
+
 /** An engine with a default profile and a capture folder that does not exist yet. */
 export async function setupCaptures(t: TestContext, config: Partial<EngineConfig> = {}): Promise<CaptureSetup> {
+  await addBrowserArgs(t)
   const site = await startSite()
   onCleanup(t, () => site.close())
   const dataDir = tempDir(t)
@@ -129,22 +143,72 @@ export function checkLongPage(image: Pixels, onScreen: OnScreen, options: { coun
   }
 }
 
-/** Checks every row of a picture of /blocks in two columns, up to the last pixel. */
-export function checkBlocks(image: Pixels, onScreen: OnScreen, scale: number): void {
+/** What a wrong point of block `n` shows. The first kind that fits counts. */
+function kindOf(actual: string, n: number, onScreen: OnScreen): string {
+  if (actual === '255,255,255') return 'white'
+  if (actual === '0,0,0') return 'black'
+  if (`rgb(${actual})` === sectionColour(n)) return 'page colour'
+  const expected = onScreen(sectionColour(n)).split(',').map(Number)
+  if (actual.split(',').every((value, channel) => Math.abs(Number(value) - (expected[channel] ?? 0)) <= 4)) return 'near'
+  for (let m = 0; m < 28; m++) if (m !== n && actual === onScreen(sectionColour(m))) return `other block (${m})`
+  return 'other'
+}
+
+/** The wrong points of a picture of /blocks, by what they show. */
+export class WrongPoints {
+  count = 0
+  readonly #onScreen: OnScreen
+  readonly #kinds = new Map<string, { count: number; rows: [number, number]; columns: [number, number] }>()
+
+  constructor(onScreen: OnScreen) {
+    this.#onScreen = onScreen
+  }
+
+  /** Takes a point of block `n` that has the colour `actual`. */
+  add(x: number, y: number, actual: string, n: number): void {
+    this.count++
+    const name = kindOf(actual, n, this.#onScreen)
+    const kind = this.#kinds.get(name) ?? { count: 0, rows: [y, y], columns: [x, x] }
+    kind.count++
+    kind.rows = [Math.min(kind.rows[0], y), Math.max(kind.rows[1], y)]
+    kind.columns = [Math.min(kind.columns[0], x), Math.max(kind.columns[1], x)]
+    this.#kinds.set(name, kind)
+  }
+
+  kinds(withColumns = false): string {
+    const parts = [...this.#kinds].map(([name, { count, rows, columns }]) =>
+      `${name} ${count} (rows ${rows.join(' to ')}${withColumns ? `, columns ${columns.join(' to ')}` : ''})`)
+    return `kinds: ${parts.join(', ')}`
+  }
+}
+
+/** Keeps the picture of a failed check where the end of the test does not remove it. Returns the words for the message. */
+export function keepPicture(png: Buffer): string {
+  const file = join(tmpdir(), `tabganger-failed-capture-${randomUUID()}.png`)
+  writeFileSync(file, png)
+  return `the picture is ${file}`
+}
+
+/** Checks every row of a picture of /blocks in two columns, up to the last pixel. With `png` a failure keeps the picture. */
+export function checkBlocks(image: Pixels, onScreen: OnScreen, scale: number, png?: Buffer): void {
   for (const x of [0, image.width - 1]) {
-    let [wrong, first, last] = [0, 0, 0]
+    const wrong = new WrongPoints(onScreen)
+    let [first, last] = [0, 0]
     let colours = ''
     for (let y = 0; y < image.height; y++) {
       const at = (y + 0.5) / scale / BLOCK
       // Where two blocks meet inside of a pixel, it has a colour in between.
       if (Math.abs(at - Math.round(at)) * BLOCK * scale < 1) continue
-      const [actual, expected] = [pixel(image, x, y), onScreen(sectionColour(Math.floor(at)))]
+      const n = Math.floor(at)
+      const [actual, expected] = [pixel(image, x, y), onScreen(sectionColour(n))]
       if (actual === expected) continue
-      if (wrong === 0) [first, colours] = [y, `${actual}, expected ${expected}`]
-      wrong++
+      if (wrong.count === 0) [first, colours] = [y, `${actual}, expected ${expected}`]
+      wrong.add(x, y, actual, n)
       last = y
     }
-    assert.equal(wrong, 0, `wrong rows in column ${x}: ${wrong} of ${image.height}, first ${first} (${colours}), last ${last}`)
+    if (wrong.count === 0) continue
+    const message = `wrong rows in column ${x}: ${wrong.count} of ${image.height}, first ${first} (${colours}), last ${last}, ${wrong.kinds()}`
+    assert.fail(png ? `${message}, ${keepPicture(png)}` : message)
   }
 }
 

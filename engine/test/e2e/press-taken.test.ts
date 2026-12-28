@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { bodies, brief, click, page, press, run, type } from '../helpers/presses.ts'
 
@@ -14,6 +15,31 @@ const EACH_WORD = page(`<textarea id="keys"></textarea>${POST}`, `
   let kept = ''
   by('keys').oninput = () => { if (by('keys').value.endsWith(' ')) { kept += by('keys').value; by('keys').value = '' } }
   by('post').onclick = () => { post(kept + by('keys').value); kept = by('keys').value = '' }`)
+
+type DatePart = 'day' | 'month' | 'year'
+/** What a date field holds after 1, 2 and 3 in its parts from left to right. */
+const DATE_ORDERS: Record<string, DatePart[]> = {
+  '0003-01-02': ['month', 'day', 'year'],
+  '0003-02-01': ['day', 'month', 'year'],
+  '0001-02-03': ['year', 'month', 'day'],
+}
+
+/** The order of the parts of a date field. It follows the language of the browser. */
+async function dateOrder(acting: Acting): Promise<DatePart[]> {
+  const tab = await acting.openNext(page('<input id="keys" type="date">'))
+  await run(acting, [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), press('1'), press('ArrowRight'), press('2'), press('ArrowRight'), press('3')])
+  const value = await tab.evaluate<string>(`document.getElementById('keys').value`)
+  const order = DATE_ORDERS[value]
+  assert.ok(order, `no order of a date is known that gives "${value}"`)
+  return order
+}
+
+/** The keys for 25 December 2026 from the first part on. */
+function dateKeys(order: DatePart[]): object[] {
+  const digits = { day: '25', month: '12', year: '2026' }
+  // The day and the month move the focus on after their second digit. The year does not.
+  return order.flatMap((part, n) => [...digits[part], ...(part === 'year' && n < order.length - 1 ? ['ArrowRight'] : [])]).map(press)
+}
 
 test('a text that the page took still counts after the engine typed nothing into its field', async (t) => {
   const acting = await startActing(t)
@@ -171,8 +197,8 @@ test('a text that the engine takes out of a field with a key is not missing', as
     assert.deepEqual(question?.fields.map(brief), [{ value: 'k', byAgent: true }])
   })
   await t.test('a date and a number that are not complete', async () => {
+    const keys = dateKeys(await dateOrder(acting))
     await acting.openNext(page(`<input id="date" type="date"><input id="number" type="number">${POST}`))
-    const keys = [...'12252026'].map(press)
     const [question] = await run(acting, [click('#number'), press('1'), press('0'), press('ArrowDown'), press('e'), press('1'), { type: 'click', selector: '#date' }, press('ArrowLeft'), press('ArrowLeft'), ...keys, click('#post')], [false], 403)
     assert.deepEqual(question?.fields.map(brief), [{ value: '2026-12-25', byAgent: true }, { value: '9e1', byAgent: true }])
   })
@@ -233,6 +259,7 @@ test('a text that Backspace or Delete can remove is not missing', async (t) => {
   const editor = field('<div id="keys" contenteditable></div>')
   const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
   const all = [press('Control+A'), press('Backspace')]
+  const date = dateKeys(await dateOrder(acting))
   for (const [what, path, actions] of [
     ['one character', area, [click('#keys'), press('k'), press('Backspace')]],
     ['one in front of the cursor', area, [click('#keys'), press('k'), press('Home'), press('Delete')]],
@@ -245,7 +272,7 @@ test('a text that Backspace or Delete can remove is not missing', async (t) => {
     ['one digit of a number', field('<input id="keys" type="number">'), [type('#keys', '5'), press('Backspace')]],
     ['a number', field('<input id="keys" type="number">'), [type('#keys', '512'), ...all]],
     ['the sign that is left of a number', field('<input id="keys" type="number">'), [type('#keys', '-5'), press('Backspace'), press('Backspace')]],
-    ['a date part by part', field('<input id="keys" type="date">'), [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...[...'12252026'].map(press), press('Backspace'), press('ArrowLeft'), press('Backspace'), press('ArrowLeft'), press('Backspace')]],
+    ['a date part by part', field('<input id="keys" type="date">'), [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...date, press('Backspace'), press('ArrowLeft'), press('Backspace'), press('ArrowLeft'), press('Backspace')]],
     ['one character of an address', field('<input id="keys" type="email">'), [click('#keys'), press('k'), press('Backspace')]],
     ['an address', field('<input id="keys" type="email">'), [type('#keys', 'a@example.com'), ...all]],
     ['a password', field('<input id="keys" type="password">'), [type('#keys', 'hello'), ...all]],
@@ -277,12 +304,15 @@ test('a number or a date that is not complete still counts', async (t) => {
     let kept
     by('keys').oninput = () => { if (by('keys').value) kept = by('keys').value }
     by('post').onclick = () => post(kept)`)
-  const date = [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...[...'12252026'].map(press)]
+  const order = await dateOrder(acting)
+  const date = [click('#keys'), press('ArrowLeft'), press('ArrowLeft'), ...dateKeys(order)]
+  // The last key leaves the focus in the last part.
+  const toMonth = order.slice(order.indexOf('month') + 1).map(() => press('ArrowLeft'))
   for (const [what, kind, actions, sent] of [
     ['a letter after a number', 'number', [type('#keys', '512'), press('e')], '512'],
     ['the same before Tab', 'number', [type('#keys', '512'), press('e'), press('Tab')], '512'],
     ['a minus after a number', 'number', [click('#keys'), press('5'), press('-')], '5'],
-    ['another month', 'date', [...date, press('ArrowLeft'), press('ArrowLeft'), press('0')], '2026-01-25'],
+    ['another month', 'date', [...date, ...toMonth, press('0')], '2026-01-25'],
     ['a part that is removed', 'date', [...date, press('Backspace')], '2026-12-25'],
   ] as const) {
     await t.test(what, async () => {

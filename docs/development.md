@@ -251,6 +251,9 @@ These environment variables change a run:
 - `TABGANGER_TEST_BROWSERS_DIR` is the folder with the browser, if it is not `.tabganger/browsers`.
 - `TABGANGER_TEST_NO_SANDBOX=1` turns the browser sandbox off. Some containers need it.
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
+- `TABGANGER_TEST_CAPTURE_ARGS` adds arguments to the browser of the capture tests, for example `--force-device-scale-factor=2`.
+
+When `test/e2e/capture-size.test.ts` finds a wrong colour in the picture of a whole page, it keeps the picture in the temporary folder of the system and names the file.
 
 Two tests use a program that you can install in addition:
 
