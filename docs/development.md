@@ -141,7 +141,7 @@ This still differs from a browser with a window:
 
 Measured on Linux only, with the browser build that Tabganger downloads.
 
-On Linux without a screen you can also start the engine under `xvfb-run -a`, which runs every profile in a window that nobody sees and is the same browser as with a window.
+On Linux without a screen you can also start the engine under `xvfb-run -a -s "-screen 0 1440x900x24 -noreset"`, which runs every profile in a window that nobody sees and is the same browser as with a window. Keep `-noreset`. Without it the display starts over when its last window closes, and a browser that starts in that moment fails with 502 `browser_launch_failed`.
 
 ### Questions in the terminal
 
@@ -263,8 +263,10 @@ Two tests use a program that you can install in addition:
 In a Linux container without a display, use `xvfb-run`:
 
 ```sh
-TABGANGER_TEST_NO_SANDBOX=1 xvfb-run -a -s "-screen 0 1440x900x24" npm test
+TABGANGER_TEST_NO_SANDBOX=1 xvfb-run -a -s "-screen 0 1440x900x24 -noreset" npm test
 ```
+
+Keep `-noreset`. Without it the display starts over each time its last window closes, and now and then a test fails because its browser could not start.
 
 ## Check and build
 
