@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { onCleanup } from '../helpers/cleanup.ts'
+import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { click, page, type } from '../helpers/presses.ts'
 import type { TerminalProcess } from '../helpers/terminal-process.ts'
 import { startTerminal } from '../helpers/terminal-process.ts'
@@ -101,4 +103,64 @@ test('a question that waits runs out, and one whose tab closes or whose profile 
   await read()
   await terminal.answers('allow 5', 'Question 4 has ended: the page changed or the profile got another name.\n')
   assert.deepEqual([await renamed, (await rename).status], ['approval_stale', 200])
+})
+
+test('a profile that does not ask sends its form at once, also after the next start', async (t) => {
+  const { terminal: first, site } = await startWithSite(t)
+  await first.answers('profile create lab-a', 'is there.')
+  await first.answers(
+    'profile ask WORK off',
+    'Forms and posts of the profile work now go out without a question. An upload of a file still asks. This stays after a restart until you type `profile ask work on`. It counts from the next call. A question that is open now still waits for an answer.\n',
+  )
+  const send = async (terminal: TerminalProcess, profile: string): Promise<number | string> =>
+    act(terminal, (await terminal.agent.openTab(profile, site.url + FORM)).id, [click('#send')])
+  const check = async (terminal: TerminalProcess): Promise<void> => {
+    const posts = site.posts.length
+    assert.equal(await send(terminal, 'work'), 200)
+    assert.equal(site.posts.length, posts + 1)
+    assert.doesNotMatch(terminal.stdout, /Question \d/)
+    const asked = send(terminal, 'lab-a')
+    await terminal.shows('Question 1: a form')
+    terminal.type('deny 1')
+    assert.equal(await asked, 'approval_denied')
+    assert.equal(site.posts.length, posts + 1)
+  }
+  await check(first)
+  first.type('stop')
+  await first.exited
+
+  const next = await startTerminal(t, { dataDir: first.dataDir, overrides: { limits: { pace: 0.05, submitMs: 50 } } })
+  assert.match(next.stdout, /\nNo question before a form or a post is sent: work\n/)
+  await check(next)
+  await next.answers('profile ask work on', 'You are asked again before a form or a post of the profile work is sent.\n')
+  const asked = send(next, 'work')
+  await next.shows('Question 2: a form')
+  next.type('deny 2')
+  assert.equal(await asked, 'approval_denied')
+  await next.answers('profile create my lab', 'is there.')
+  await next.answers('profile ask my lab off', 'until you type `profile ask` with its name and `on`. It counts')
+})
+
+test('a capture without a profile uses the default one and lands in the folder of the user', async (t) => {
+  const { terminal: first, site } = await startWithSite(t)
+  await first.answers('profile create lab-a', 'is there.')
+  first.type('stop')
+  await first.exited
+  const home = tempDir(t)
+  const [atStart, later, usual] = [join(home, 'start'), join(home, 'later'), join(home, 'Pictures', 'Tabganger')]
+  const terminal = await startTerminal(t, { dataDir: first.dataDir, env: { HOME: home, USERPROFILE: home }, args: ['--default-profile', 'work', '--capture-dir', atStart] })
+  const { profiles } = (await terminal.agent.call('GET', '/profiles')).body as { profiles: Array<{ id: string; name: string }> }
+  /** The folder of the capture and the profile that its name holds. */
+  const capture = async (): Promise<[string, string | undefined]> => {
+    const { headers } = await terminal.agent.capture('/capture', { url: `${site.url}/`, format: 'png', fullPage: false, save: true })
+    const file = decodeURI(headers.get('x-tabganger-file') ?? '')
+    assert.ok(existsSync(file), file)
+    return [dirname(file), profiles.find(({ id }) => file.includes(id))?.name]
+  }
+  assert.deepEqual(await capture(), [atStart, 'work'])
+  await terminal.answers('default lab-a', 'The default profile is now lab-a.')
+  await terminal.answers(`captures ${later}`, `Screenshot folder: ${later}\n`)
+  assert.deepEqual(await capture(), [later, 'lab-a'])
+  await terminal.answers('captures default', `Screenshot folder: ${usual}\n`)
+  assert.deepEqual(await capture(), [usual, 'lab-a'])
 })

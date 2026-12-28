@@ -84,6 +84,10 @@ test('start takes no switch of the tests and no wrong value', () => {
     [['--data-dir='], '--data-dir needs a folder.'],
     [['--data-dir'], '--data-dir needs a folder.'],
     [['--data-dir', '--verbose'], '--data-dir needs a folder.'],
+    [['--capture-dir='], '--capture-dir needs a folder.'],
+    [['--capture-dir', '--verbose'], '--capture-dir needs a folder.'],
+    [['--default-profile'], '--default-profile needs a name.'],
+    [['--default-profile', '--verbose'], '--default-profile needs a name.'],
     [['--verbose=no'], '--verbose takes no value.'],
     [['more'], 'There is nothing to do with "more".'],
     [['--', '--verbose'], 'There is nothing to do with "--verbose".'],
@@ -145,7 +149,11 @@ test('each command at the prompt has its answer', async (t) => {
   assert.match(status, new RegExp(`^Tabganger 0\\.1\\.0\nAPI: http://127\\.0\\.0\\.1:${terminal.agent.port}/v1\nThe browser is ready\\.\nProfiles:\n-\n {2}\\| my own {2}profile\nstopped, asks`))
   await terminal.answers('profile open other\x1b[2K', 'There is no profile with the name\n  | other[ESC][2K\nType `profile list` to see them.\n')
   await terminal.answers('profile open', 'Type the name of the profile, for example `profile open work`.\n')
-  await terminal.answers('profile delete my own profile', 'Type `profile list` or `profile create`, `profile open`, `profile close` or `profile headless` with a name.\n')
+  await terminal.answers(
+    'profile delete my own  profile',
+    'This deletes the profile\n  | my own  profile\nwith its logins. Type its name again to delete it. Any other line leaves it as it is.\n',
+  )
+  await terminal.answers('no', 'Nothing was deleted. The line that you typed was not run. Type it again to run it.\n')
   await terminal.answers('hello', 'There is no such command. Type `help` for the list.\n')
   for (const command of ['show', 'allow', 'deny', 'allow it']) {
     const [word = ''] = command.split(' ')
@@ -568,7 +576,7 @@ test('a failed download says what to do and the engine goes on', async (t) => {
     overrides: { browsersDir: join(tempDir(t), 'browsers') },
     env: { TEST_DOWNLOAD_HOST: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
   })
-  await terminal.shows('\nThe download of the browser failed. Stop Tabganger and start it again to try once more.\n')
+  await terminal.shows('\nThe download of the browser failed. Type `browser install` to try once more.\n')
   await terminal.answers('status', 'The download of the browser failed.')
 })
 

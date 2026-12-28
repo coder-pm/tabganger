@@ -1,35 +1,64 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { lastLines } from '../activity.ts'
+import { captureFolder, isInside } from '../capture.ts'
 import type { EngineConfig } from '../engine.ts'
-import { FatalError } from '../errors.ts'
+import { EngineError, FatalError } from '../errors.ts'
 import { nameKey } from '../names.ts'
-import type { ApprovalClosedReason, Command, EngineMessage, ProfileView, ReplyMessage, StateMessage } from '../protocol.ts'
+import { dataPaths, defaultCaptureDir } from '../paths.ts'
+import type { ApprovalClosedReason, Command, EngineMessage, ProfileView, ReplyMessage, SettingsFields, StateMessage } from '../protocol.ts'
 import type { RunnerOverrides } from '../runner.ts'
 import { Runner } from '../runner.ts'
+import { heldToken, randomToken, replaceToken } from '../token-file.ts'
 import type { NumberedQuestion } from './question.ts'
 import { endedLine, hasDetails, questionLines, waitingLine } from './question.ts'
-import { sentence, visible } from './visible.ts'
+import { quoted, sentence, visible } from './visible.ts'
 
 /** Two lines pasted together must not allow a question that nobody has read. */
 const READ_MS = 1_000
+/** How long the terminal waits for the line that confirms. */
+const CONFIRM_MS = 60_000
+/** How many lines of the activity log are shown. */
+const LOG_LINES = 10
 const MOST_COLUMNS = 100
 /** Some terminals do not know their size. */
 const UNKNOWN_COLUMNS = 80
 
 const HELP = `help                    show these lines
-status                  the version, the address, the browser, the profiles and the open questions
+status                  the version, the address, the browser, the profiles,
+                        the settings and the open questions
 profile list            the profiles with their state
 profile create <name>   create a profile
 profile open <name>     open its window, so that you can log in by hand
 profile close <name>    close its tabs and its browser
 profile headless <name> on|off
-                        run it without a window when an agent needs it, or with one again
+                        run it without a window when an agent needs it,
+                        or with one again
+profile ask <name> on|off
+                        ask you before a form or a post is sent, or do not
+profile rename <name> to <new name>
+                        give it another name
+profile delete <name>   delete it with its logins, after a second line
+default <name>          the profile for a capture that names none
+default none            have no such profile
+captures <folder>       save captures in this folder. One that is called
+                        default is typed ./default
+captures default        save them in the usual folder again
+port <number>           move the API to another port
+token show              print the token of the API
+token new               make a new token, after a second line
+log                     the activity log: its path and its last lines
+browser install         try the download of the browser again
 show <n>                put question n on the screen, in full
 allow <n>, deny <n>     answer question n, which must be the one on the screen
 stop                    stop Tabganger, the same as Ctrl+C`
 
-const DOWNLOAD_FAILED = 'The download of the browser failed. Stop Tabganger and start it again to try once more.'
+const DOWNLOAD_FAILED = 'The download of the browser failed. Type `browser install` to try once more.'
+
+const UNTIL_STOP = 'This holds until Tabganger stops.'
+const NO_TOKEN_CHANGE = 'The token stays as it was.'
 
 const ENDINGS: Record<ApprovalClosedReason, string> = {
   timeout: 'nobody answered in time',
@@ -50,6 +79,28 @@ interface OpenQuestion extends NumberedQuestion {
   answer: Promise<boolean> | null
 }
 
+/** What a line of the user has to be confirmed with, and what waits until that is over. */
+interface Confirming {
+  confirms: (line: string) => boolean
+  run: () => void
+  /** Says that nothing has happened. */
+  kept: string
+  /** Since when it is on the screen. */
+  since: number
+  timer: NodeJS.Timeout
+  /** Texts with words of an agent that came in the meantime. */
+  held: string[]
+  /** Questions of agents that came in the meantime. */
+  arrived: OpenQuestion[]
+}
+
+interface Settings {
+  config: EngineConfig
+  browsersDir: string
+  tokenFile: string
+  isCaptureDirGiven: boolean
+}
+
 /** A person in a terminal in front of the engine: lines of text out, commands in. */
 export class Terminal {
   readonly #runner: Runner
@@ -59,6 +110,14 @@ export class Terminal {
   /** Lines that were typed before the engine was ready. Null from then on. */
   #early: string[] | null = []
   #config: { dataDir: string; tokenFile: string } = { dataDir: '', tokenFile: '' }
+  readonly #confirmMs: number
+  #confirming: Confirming | null = null
+  /** What the engine uses now. Its state does not hold these. */
+  #token = ''
+  #captureDir = ''
+  #defaultId: string | null = null
+  /** The port of the last address that was printed. */
+  #port = 0
   #state: StateMessage | null = null
   #lastNumber = 0
   #lastId = 0
@@ -68,12 +127,14 @@ export class Terminal {
   /** The last part of the download that was printed, in tenths. */
   #tenths = 0
 
-  constructor(overrides: RunnerOverrides) {
+  constructor(overrides: RunnerOverrides, confirmMs = CONFIRM_MS) {
+    this.#confirmMs = confirmMs
     this.#runner = new Runner(
       {
         message: (message) => this.#onMessage(message),
         fatal: ({ message }) => process.stderr.write(`${visible(message)}\n`),
         stopping: () => {
+          if (this.#confirming) this.#endConfirming(this.#confirming.kept)
           if (this.#early === null) this.#print('Tabganger is stopping. It closes its browsers first.')
         },
         waiting: (limitMs) =>
@@ -96,20 +157,36 @@ export class Terminal {
   }
 
   /** `settings` creates the token file and can fail like the start itself. */
-  start(settings: () => { config: EngineConfig; browsersDir: string; tokenFile: string }): void {
+  start(settings: () => Settings): void {
     this.#runner.track(
       (async () => {
         try {
-          const { config, browsersDir, tokenFile } = settings()
+          const { config, browsersDir, tokenFile, isCaptureDirGiven } = settings()
           this.#config = { dataDir: config.dataDir, tokenFile }
+          this.#token = config.token
+          this.#captureDir = config.captureDir
+          // The engine itself refuses a folder inside the data folder.
+          if (isCaptureDirGiven && (await tryCaptureFolder(config.captureDir, config.dataDir)) === 'closed') {
+            return this.#refuse(`Tabganger can't write to the screenshot folder ${visible(config.captureDir)}. Choose another one with \`--capture-dir\`.`)
+          }
+          // An engine that starts after the stop would never be stopped.
+          if (this.#runner.stopping) return
           const engine = await this.#runner.start(config, browsersDir)
+          this.#defaultId = engine?.defaultProfileId ?? null
           engine?.sendState()
         } catch (error) {
+          if (error instanceof EngineError) return this.#refuse(visible(error.message))
           if (!(error instanceof FatalError)) throw error
           this.#runner.fail(error)
         }
       })(),
     )
+  }
+
+  /** Ends the start because of a setting. */
+  #refuse(message: string): void {
+    process.stderr.write(`${message}\n`)
+    this.#runner.shutdown('settings', { code: 1 })
   }
 
   // What the engine says
@@ -139,6 +216,10 @@ export class Terminal {
       this.#printStart(state)
     }
     this.#onBrowser(state)
+    if (this.#defaultId !== null && !state.profiles.some(({ id }) => id === this.#defaultId)) {
+      this.#defaultId = null
+      this.#print('There is no default profile any more, because it was deleted.')
+    }
     if (this.#early === null) return
     const early = this.#early
     this.#early = null
@@ -157,6 +238,7 @@ export class Terminal {
 
   #printStart({ engine, api, profiles }: StateMessage): void {
     const { dataDir, tokenFile } = this.#config
+    this.#port = api.port
     this.#print(`Tabganger ${engine.version}`)
     // Each path stays in one piece, so that it can be copied. The user chose the folder.
     this.#print(`Data folder: ${visible(dataDir)}`)
@@ -179,9 +261,7 @@ export class Terminal {
     this.#browserBefore = status
     if (status === 'missing') {
       if (before === 'installing') return
-      this.#print('The browser is missing. Its download starts now.')
-      this.#tenths = 0
-      void this.#ask({ type: 'browser.install' })
+      this.#download()
     } else if (status === 'installing') {
       const tenths = Math.floor((progress ?? 0) * 10 + 1e-9)
       if (tenths <= this.#tenths) return
@@ -192,20 +272,28 @@ export class Terminal {
     }
   }
 
+  #download(): void {
+    this.#print('The browser is missing. Its download starts now.')
+    this.#tenths = 0
+    void this.#ask({ type: 'browser.install' })
+  }
+
   // Questions
 
   #onQuestion(question: OpenQuestion): void {
     const isFirst = this.#questions.size === 0
     this.#questions.set(question.number, question)
-    if (isFirst) this.#show(question, false)
+    // The terminal's own question has to stay the last thing on the screen.
+    if (this.#confirming) this.#confirming.arrived.push(question)
+    else if (isFirst) this.#show(question, false)
     else this.#print(waitingLine(question, this.#width))
   }
 
   #onEnd(question: OpenQuestion, reason: ApprovalClosedReason): void {
     const { number, wasShown } = question
-    if (wasShown) this.#print(`Question ${number} has ended: ${ENDINGS[reason]}.`)
-    else if (reason === 'timeout') this.#print(endedLine(question, this.#width, 'ran out before it was shown.'))
-    else this.#print(endedLine(question, this.#width, `ended before it was shown: ${ENDINGS[reason]}.`))
+    const how = reason === 'timeout' ? 'ran out before it was shown.' : `ended before it was shown: ${ENDINGS[reason]}.`
+    const line = wasShown ? `Question ${number} has ended: ${ENDINGS[reason]}.` : endedLine(question, this.#width, how)
+    this.#printBehind(line)
     this.#remove(question)
   }
 
@@ -213,10 +301,12 @@ export class Terminal {
     this.#questions.delete(question.number)
     if (this.#onScreen?.question === question) this.#onScreen = null
     // A moment later, because several questions can end at once.
-    setImmediate(() => {
-      const [next] = this.#questions.values()
-      if (next && !this.#onScreen) this.#show(next, false)
-    })
+    setImmediate(() => this.#showNext())
+  }
+
+  #showNext(): void {
+    const [next] = this.#questions.values()
+    if (next && !this.#onScreen && !this.#confirming) this.#show(next, false)
   }
 
   #show(question: OpenQuestion, full: boolean): void {
@@ -272,11 +362,59 @@ export class Terminal {
     return question ?? null
   }
 
+  // A line that confirms
+
+  /** Asks for a line before the work is done. The last question of this kind has to be over. */
+  #confirm(text: string, { confirms, run, kept }: Pick<Confirming, 'confirms' | 'run' | 'kept'>): void {
+    this.#print(text)
+    const timer = setTimeout(() => this.#endConfirming(`No answer came in time. ${kept}`), this.#confirmMs)
+    this.#confirming = { confirms, run, kept, since: performance.now(), timer, held: [], arrived: [] }
+  }
+
+  #onLineToConfirm(line: string, { confirms, run, kept, since }: Confirming): void {
+    // Before the commands, because a profile can be called `stop`.
+    if (confirms(line)) {
+      // The rule of `allow`, for the same reason.
+      if (performance.now() - since < READ_MS) return this.#print('The text above has only just appeared. Read it, then type the line again.')
+      return this.#endConfirming(null, run)
+    }
+    // An answer to an agent and a stop are never held up.
+    if (['stop', 'allow', 'deny', 'show'].includes(wordsOf(line).command)) return this.#endConfirming(kept, () => this.#run(line))
+    this.#endConfirming(`${kept} The line that you typed was not run. Type it again to run it.`)
+  }
+
+  /** Prints a text with words of an agent, but never below a question of the terminal that is open. */
+  #printBehind(text: string): void {
+    if (this.#confirming) this.#confirming.held.push(text)
+    else this.#print(text)
+  }
+
+  /** Does the work and then shows what agents have asked in the meantime. */
+  #endConfirming(text: string | null, work = (): void => {}): void {
+    if (!this.#confirming) return
+    const { timer, held, arrived } = this.#confirming
+    clearTimeout(timer)
+    this.#confirming = null
+    if (text !== null) this.#print(text)
+    for (const line of held) this.#print(line)
+    work()
+    if (this.#runner.stopping) return
+    this.#showNext()
+    for (const question of arrived) {
+      if (this.#questions.has(question.number) && this.#onScreen?.question !== question) this.#print(waitingLine(question, this.#width))
+    }
+  }
+
   // What the user types
 
-  /** Never waits, so that an answer is not held up by a command before it. */
   #onLine(line: string): void {
     if (this.#runner.stopping) return
+    if (this.#confirming && line.trim() !== '') this.#onLineToConfirm(line.trim(), this.#confirming)
+    else this.#run(line)
+  }
+
+  /** Never waits, so that an answer is not held up by a command before it. */
+  #run(line: string): void {
     const { command, rest } = wordsOf(line)
     switch (command) {
       case '':
@@ -287,6 +425,18 @@ export class Terminal {
         return this.#printStatus()
       case 'profile':
         return this.#onProfile(rest)
+      case 'default':
+        return this.#onDefault(rest)
+      case 'captures':
+        return this.#onCaptures(rest)
+      case 'port':
+        return this.#onPort(rest)
+      case 'token':
+        return this.#onToken(rest)
+      case 'log':
+        return void this.#printLog()
+      case 'browser':
+        return this.#onBrowserLine(rest)
       case 'show': {
         const question = this.#numbered(command, rest)
         return question ? this.#show(question, true) : undefined
@@ -304,31 +454,103 @@ export class Terminal {
   #onProfile(line: string): void {
     const { command, rest: name } = wordsOf(line)
     if (command === 'list') return this.#printProfiles()
-    if (command === 'headless') return this.#onHeadless(name)
-    if (command !== 'create' && command !== 'open' && command !== 'close') {
-      return this.#print('Type `profile list` or `profile create`, `profile open`, `profile close` or `profile headless` with a name.')
+    if (command === 'headless' || command === 'ask') return this.#onSwitch(command, name)
+    if (command === 'rename') return this.#onRename(name)
+    if (command !== 'create' && command !== 'open' && command !== 'close' && command !== 'delete') {
+      return this.#print(
+        'Type `profile list` or `profile create`, `profile open`, `profile close`, `profile headless`, `profile ask`, `profile rename` or `profile delete` with a name.',
+      )
     }
     if (name === '') return this.#print(`Type the name of the profile, for example \`profile ${command} work\`.`)
     if (command === 'create') return void this.#create(name)
     const profile = this.#named(name)
-    if (profile) void (command === 'open' ? this.#open(profile) : this.#close(profile))
+    if (!profile) return
+    if (command === 'delete') return this.#onDelete(profile)
+    void (command === 'open' ? this.#open(profile) : this.#close(profile))
   }
 
-  /** The profile with this name. Says so when there is none. */
+  /** By name or by id. No name looks like an id. */
+  #find(name: string): ProfileView | undefined {
+    return this.#state?.profiles.find((one) => one.id === name || nameKey(one.name) === nameKey(name))
+  }
+
+  /** The same. Says so when there is none. */
   #named(name: string): ProfileView | null {
-    const profile = this.#state?.profiles.find((one) => nameKey(one.name) === nameKey(name))
+    const profile = this.#find(name)
     if (!profile) this.#print(this.#text`There is no profile with the name ${name}. Type \`profile list\` to see them.`)
     return profile ?? null
   }
 
-  #onHeadless(rest: string): void {
+  #onSwitch(command: 'headless' | 'ask', rest: string): void {
     // A name can hold spaces.
     const [, name, value] = /^(.*\S)\s+(on|off)$/su.exec(rest) ?? []
     if (name === undefined) {
-      return this.#print('Type `profile headless` with the name of the profile and `on` or `off`, for example `profile headless work on`.')
+      return this.#print(`Type \`profile ${command}\` with the name of the profile and \`on\` or \`off\`, for example \`profile ${command} work on\`.`)
     }
     const profile = this.#named(name)
-    if (profile) void this.#setHeadless(profile, value === 'on')
+    if (profile) void (command === 'headless' ? this.#setHeadless(profile, value === 'on') : this.#setAsk(profile, value === 'on'))
+  }
+
+  async #setAsk({ id, name }: ProfileView, askBeforeSubmit: boolean): Promise<void> {
+    const reply = await this.#ask({ type: 'profiles.update', profileId: id, askBeforeSubmit })
+    if (!reply.ok) return this.#print(visible(reply.error.message))
+    if (askBeforeSubmit) return this.#print(this.#text`You are asked again before a form or a post of the profile ${name} is sent.`)
+    const back = this.#text`\`profile ask ${name} on\``
+    this.#print(
+      [
+        this.#text`Forms and posts of the profile ${name} now go out without a question.`,
+        'An upload of a file still asks.',
+        `This stays after a restart until you type ${back.includes('\n') ? '`profile ask` with its name and `on`' : back}.`,
+        'It counts from the next call. A question that is open now still waits for an answer.',
+      ].join(' '),
+    )
+  }
+
+  #onRename(rest: string): void {
+    const form = 'Type `profile rename` with the name, the word `to` and the new name, for example `profile rename work to lab`.'
+    if (this.#find(rest)) return this.#print(`The new name is missing. ${form}`)
+    // Both names can hold the word too.
+    const splits = [...rest.matchAll(/\sto(?=\s)/gu)].map(({ index }) => ({ from: rest.slice(0, index).trim(), to: rest.slice(index + 3).trim() }))
+    const [first] = splits
+    if (!first) return this.#print(form)
+    if (splits.length === 1) {
+      const profile = this.#named(first.from)
+      return profile ? void this.#rename(profile, first.to) : undefined
+    }
+    const fitting = splits.flatMap(({ from, to }) => {
+      const profile = this.#find(from)
+      return profile ? [{ profile, to }] : []
+    })
+    const [one] = fitting
+    if (!one) return this.#print('No profile has the name that stands before a `to` in this line. Type `profile list` to see them.')
+    if (fitting.length === 1) return void this.#rename(one.profile, one.to)
+    this.#print('More than one profile fits this line, so nothing was renamed:')
+    for (const { profile } of fitting) this.#print(sentence(this.#width, ['- ', `: ${profile.id}`], profile.name))
+    this.#print(`Type the id in place of the name, for example \`profile rename ${one.profile.id} to\` and the new name.`)
+  }
+
+  async #rename({ id, name }: ProfileView, to: string): Promise<void> {
+    const reply = await this.#ask({ type: 'profiles.rename', profileId: id, name: to })
+    if (!reply.ok) return this.#print(visible(reply.error.message))
+    const { name: stored } = reply.result.profile as ProfileView
+    this.#print(this.#text`The profile ${name} is now called ${stored}. Agents have to use the new name from now on.`)
+  }
+
+  #onDelete({ id, name }: ProfileView): void {
+    const text = this.#text`This deletes the profile ${name} with its logins. Type its name again to delete it. Any other line leaves it as it is.`
+    this.#confirm(text, {
+      confirms: (line) => nameKey(line) === nameKey(name),
+      run: () => void this.#delete(id, name),
+      kept: 'Nothing was deleted.',
+    })
+  }
+
+  async #delete(id: string, name: string): Promise<void> {
+    const profile = this.#find(id)
+    // The user has confirmed the name and not the id.
+    if (profile?.name !== name) return this.#print('The profile has another name now or is gone. Nothing was deleted.')
+    const reply = await this.#ask({ type: 'profiles.delete', profileId: id })
+    this.#print(reply.ok ? this.#text`The profile ${name} is deleted.` : visible(reply.error.message))
   }
 
   async #setHeadless({ id, name }: ProfileView, headless: boolean): Promise<void> {
@@ -364,12 +586,143 @@ export class Terminal {
     this.#print(reply.ok ? this.#text`The profile ${name} is closed.` : visible(reply.error.message))
   }
 
+  // Settings
+
+  /** Returns whether the engine took them. Prints its reason when it did not. */
+  async #update(settings: SettingsFields): Promise<boolean> {
+    const reply = await this.#ask({ type: 'settings.update', ...settings })
+    if (!reply.ok) this.#print(visible(reply.error.message))
+    return reply.ok
+  }
+
+  #onDefault(name: string): void {
+    if (name === '') return this.#print('Type `default` with the name of a profile, for example `default work`, or type `default none`.')
+    if (name === 'none') return void this.#setDefault(null)
+    const profile = this.#named(name)
+    if (profile) void this.#setDefault(profile)
+  }
+
+  async #setDefault(profile: ProfileView | null): Promise<void> {
+    if (!(await this.#update({ defaultProfile: profile?.id ?? null }))) return
+    this.#defaultId = this.#runner.engine?.defaultProfileId ?? null
+    if (profile) return this.#print(this.#text`The default profile is now ${profile.name}. This holds until Tabganger stops.`)
+    const texts = [`There is no default profile now. ${UNTIL_STOP}`]
+    // The word always belongs to the command.
+    const namesake = this.#find('none')
+    if (namesake) texts.push(`To choose the profile with the name none, type \`default ${namesake.id}\`.`)
+    this.#print(texts.join(' '))
+  }
+
+  #onCaptures(rest: string): void {
+    if (rest === '') return this.#print('Type `captures` with a folder, for example `captures ~/Pictures/work`, or type `captures default`.')
+    void this.#setCaptureDir(rest === 'default' ? defaultCaptureDir() : resolve(rest.replace(/^~(?=\/|$)/, () => homedir())))
+  }
+
+  async #setCaptureDir(folder: string): Promise<void> {
+    const found = await tryCaptureFolder(folder, this.#config.dataDir)
+    if (found === 'inside') return this.#print('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
+    if (found === 'closed') return this.#print("Tabganger can't write to this folder. Type `captures` with another one.")
+    if (!(await this.#update({ captureDir: folder }))) return
+    this.#captureDir = folder
+    // In one piece, like the paths at the start.
+    this.#print(`Screenshot folder: ${visible(folder)}`)
+    this.#print(`${found === 'made' ? 'The folder was not there and was made. ' : ''}${UNTIL_STOP}`)
+  }
+
+  #onPort(rest: string): void {
+    const port = Number(rest)
+    if (!/^\d+$/.test(rest) || port < 1 || port > 65535) {
+      return this.#print('Type `port` with a whole number from 1 to 65535, for example `port 7718`.')
+    }
+    void this.#setPort(port)
+  }
+
+  async #setPort(wanted: number): Promise<void> {
+    if (!(await this.#update({ port: wanted }))) return
+    const port = this.#state?.api.port ?? wanted
+    const isSame = port === this.#port
+    this.#port = port
+    if (isSame) return this.#print(`The API is already at ${addressOf(port)}.`)
+    this.#print(`The API is now at ${addressOf(port)}.`)
+    this.#print(
+      `${UNTIL_STOP} Use \`--port\` to start with this port. Agents need the new address: \`TABGANGER_URL=http://127.0.0.1:${port}\`. The old port is free now, so an agent that still calls it can give its token to another program.`,
+    )
+  }
+
+  #onToken(rest: string): void {
+    if (rest === 'show') return this.#showToken()
+    if (rest !== 'new') return this.#print('Type `token show` or `token new`.')
+    const text = [
+      'This makes a new token. Calls that run now end.',
+      'An agent that reads the token file gets the new token at its next call.',
+      'An agent that was given the token itself stops working.',
+      'One in a container stops working until the container is started again.',
+      'Type `token new` again to do it. Any other line leaves the token as it is.',
+    ]
+    this.#confirm(text.join('\n'), {
+      // Not a word such as yes, which the text of an agent can ask for.
+      confirms: (line) => /^token\s+new$/.test(line),
+      run: () => this.#runner.track(this.#newToken()),
+      kept: NO_TOKEN_CHANGE,
+    })
+  }
+
+  async #newToken(): Promise<void> {
+    const { tokenFile } = this.#config
+    const [old, token] = [this.#token, randomToken()]
+    // The file first. An engine with a token that no file holds would lock every agent out.
+    try {
+      replaceToken(tokenFile, token)
+    } catch {
+      return this.#print(`The token file could not be replaced. ${NO_TOKEN_CHANGE} Check that you can write to its folder and that the disk is not full.`)
+    }
+    if (await this.#update({ token })) {
+      this.#token = token
+      return this.#print(`There is a new token. Token file: ${visible(tokenFile)}`)
+    }
+    try {
+      replaceToken(tokenFile, old)
+      this.#print(`${NO_TOKEN_CHANGE} The token file holds it again.`)
+    } catch {
+      this.#print('The token file holds a new token that this engine does not take. The next start uses it.')
+    }
+  }
+
+  #showToken(): void {
+    this.#print(visible(this.#token))
+    this.#print('The token stays in this window until you clear the window.')
+    if (heldToken(this.#config.tokenFile) !== this.#token) {
+      this.#print("The token file does not hold this token, so an agent that reads the file can't get in. Type `token new` to make one for both.")
+    }
+  }
+
+  #onBrowserLine(rest: string): void {
+    if (rest !== 'install') return this.#print('Type `browser install` to try the download of the browser again.')
+    const { status, progress } = this.#state?.browser ?? {}
+    if (status === 'ready') return this.#print('The browser is there already.')
+    if (status === 'installing') return this.#print(`The download runs already (${Math.floor((progress ?? 0) * 100)} percent).`)
+    this.#download()
+  }
+
+  async #printLog(): Promise<void> {
+    const { activityFile } = dataPaths(this.#config.dataDir)
+    const lines = await lastLines(activityFile, LOG_LINES).catch(() => null)
+    const texts = [`Activity log: ${visible(activityFile)}`]
+    if (lines === null) texts.push("It can't be read. Its place must hold a regular file that you can read.")
+    else if (lines.length === 0) texts.push('Nothing was written into it yet.')
+    else texts.push(...lines.flatMap((line) => quoted(line, this.#width)))
+    this.#printBehind(texts.join('\n'))
+  }
+
   #printStatus(): void {
     if (!this.#state) return
     this.#print(`Tabganger ${this.#state.engine.version}`)
     this.#print(`API: ${addressOf(this.#state.api.port)}`)
     this.#print(this.#browserText())
     this.#printProfiles()
+    const chosen = this.#defaultId === null ? undefined : this.#find(this.#defaultId)
+    this.#print(chosen ? this.#text`Default profile: ${chosen.name}` : 'Default profile: none')
+    this.#print(`Screenshot folder: ${visible(this.#captureDir)}`)
     if (this.#questions.size === 0) return this.#print('No question is open.')
     for (const question of this.#questions.values()) {
       if (question === this.#onScreen?.question) {
@@ -447,6 +800,19 @@ function wordsOf(line: string): { command: string; rest: string } {
 
 function addressOf(port: number): string {
   return `http://127.0.0.1:${port}/v1`
+}
+
+/** Makes the folder when it is missing and tries a write, except inside the data folder. */
+async function tryCaptureFolder(folder: string, dataDir: string): Promise<'inside' | 'closed' | 'there' | 'made'> {
+  try {
+    if (await isInside(folder, dataDir)) return 'inside'
+    const isThere = existsSync(folder)
+    await captureFolder(folder, dataDir)
+    return isThere ? 'there' : 'made'
+  } catch {
+    // Its text speaks to an agent.
+    return 'closed'
+  }
 }
 
 /** Whether a folder above it is a project. The folder exists. */

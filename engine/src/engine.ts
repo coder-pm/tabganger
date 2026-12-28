@@ -48,6 +48,8 @@ export interface EngineConfig {
   captureDir: string
   downloadsDir: string
   defaultProfile: string | null
+  /** The name or the id of the default profile, for a caller that does not know the profiles yet. Wins over the id. */
+  defaultProfileName?: string
   sandbox: boolean
   approve: ApproveMode
   /** Standalone only. The file may be inside the data folder. */
@@ -188,6 +190,11 @@ export class Engine implements ApiHost {
   /** Why the port of the API could not be opened. Null when it is open. */
   get listenError(): string | null {
     return this.#api.listenError
+  }
+
+  /** Null when there is none. */
+  get defaultProfileId(): string | null {
+    return this.#config.defaultProfile
   }
 
   sendState(): void {
@@ -365,6 +372,8 @@ export class Engine implements ApiHost {
       this.#activity.start()
       await this.#checkBrowser()
       signal.throwIfAborted()
+      const { defaultProfileName } = this.#config
+      if (defaultProfileName !== undefined) this.#config.defaultProfile = idOfDefault(store, defaultProfileName)
       checkDefaultProfile(store, this.#config.defaultProfile)
       await checkCaptureDir(this.#config.captureDir, paths, !this.#config.managed, this.#config.captureDirHint)
       this.#store = store
@@ -807,6 +816,14 @@ export class Engine implements ApiHost {
 function checkDefaultProfile(store: ProfileStore, profileId: string | null): void {
   if (profileId === null || store.all().some(({ id }) => id === profileId)) return
   throw new EngineError('bad_request', 'The default profile does not exist. Choose another one or send null for none.')
+}
+
+function idOfDefault(store: ProfileStore, name: string): string {
+  try {
+    return store.find(name).id
+  } catch {
+    throw new EngineError('bad_request', 'There is no profile with the name given in --default-profile. Choose another one or leave the option out.')
+  }
 }
 
 /** The logins are in the data folder and the engine deletes files there. */

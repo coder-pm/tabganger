@@ -100,9 +100,9 @@ curl -H "Authorization: Bearer $TOKEN" $API/profiles
 }
 ```
 
-`status` is `stopped`, `starting`, `running` or `closing`. `askBeforeSubmit` can't be changed through the API.
+`status` is `stopped`, `starting`, `running` or `closing`. `askBeforeSubmit` can't be changed through the API. The user changes it at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt).
 
-`headless` is the setting that the browser of the profile starts without a window when an agent needs it. It can't be changed through the API. `hasWindow` is `true` only while the browser runs with a window. Both can be `true` at the same time. The user always gets a window with `profile open` and a change of the setting counts from the next start. [Development](development.md#run-a-profile-without-a-window) says how the user changes it and how a browser without a window differs.
+`headless` is the setting that the browser of the profile starts without a window when an agent needs it. It can't be changed through the API either. The user changes it at the same prompt. `hasWindow` is `true` only while the browser runs with a window. Both can be `true` at the same time. The user always gets a window with `profile open` and a change of the setting counts from the next start. [Development](development.md#run-a-profile-without-a-window) says how the user changes it and how a browser without a window differs.
 
 Create a profile:
 
@@ -524,7 +524,7 @@ If a script sends a form while the fields are filled in and the user allows that
 
 ## Forms that are sent
 
-What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it. There is no call for it in this API. A change counts from the next call on.
+What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it, at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt). There is no call for it in this API. A change counts from the next call on.
 
 The user is asked before:
 
@@ -750,7 +750,7 @@ The fields of both calls:
 
 A field that does not fit the format gets 400 `bad_request`.
 
-`POST /capture` also takes `url` and `allowLogin` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The engine started alone has no default profile until it gets one with a `settings.update` line on stdin.
+`POST /capture` also takes `url` and `allowLogin` as described under [Tabs](#tabs). `profile` is the id or the name of a profile. Without it the call uses the default profile. If none is set, it gets 400 `bad_request`. The user sets it with `default <name>` at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt) or with `--default-profile` at its start. The engine started alone gets one with a `settings.update` line on stdin.
 
 If the site asks for a login, `POST /capture` gets 409 `login_required` and keeps its tab. Ask the user to sign in there, then call `POST /tabs/{tabId}/capture`. After 409 `challenge_required` and `page_changed` the tab stays open too. After any other error it is closed.
 
@@ -780,7 +780,7 @@ A PNG has the colours as the display shows them. They follow the colour profile 
 
 ### Saved files
 
-With `"save": true` the file is in the answer and in the capture folder. The folder is `~/Pictures/Tabganger` or the one from `--capture-dir`. If it is missing, the engine creates it with access only for you. It must not be the data folder of the engine or a folder in it. A folder that can't be used gets 400 `bad_request` before the page is opened. The header `X-Tabganger-File` has the full path, percent-encoded.
+With `"save": true` the file is in the answer and in the capture folder. The folder is `~/Pictures/Tabganger`, the one from the start option `--capture-dir` or the one that the user set with `captures <folder>` at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt). If it is missing, the engine creates it with access only for you. It must not be the data folder of the engine or a folder in it. A folder that can't be used gets 400 `bad_request` before the page is opened. The header `X-Tabganger-File` has the full path, percent-encoded.
 
 A name is made of the time in UTC, the id of the profile and six random characters, for example `2026-12-24T09-30-00Z_p_k3v5x2m4q7ab_x7k2m4.png`. Nothing from the page or the call is in it. Only you can read the file. The engine never deletes saved files. While it writes one, the name starts with a dot and ends in `.part`. If the engine is killed at that moment, the `.part` file stays. A later save removes it once it is an hour old.
 

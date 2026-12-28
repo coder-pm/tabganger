@@ -41,6 +41,11 @@ test('the client imports nothing from the rest of the engine', () => {
   assert.deepEqual(others.filter((name) => ![...MODULES, ...PACKAGES].includes(name)), [])
 })
 
+test('no text for an agent says how to turn the questions off', () => {
+  const texts = [...client.map((file) => join(SRC, file)), join(SRC, '../../docs/api.md')]
+  for (const path of texts) assert.doesNotMatch(readFileSync(path, 'utf8'), /profile ask/, path)
+})
+
 test('only start loads the engine', () => {
   const { files, others } = walk(['cli/main.ts'], ['cli/start.ts'])
   assert.ok(files.includes('client/http.ts'), 'the walk follows import()')

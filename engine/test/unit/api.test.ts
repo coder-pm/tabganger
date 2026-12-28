@@ -309,6 +309,35 @@ test('a body with a wrong or an unknown field is refused and changes nothing', a
   }
 })
 
+test('no call takes a setting of the user', async (t) => {
+  const { engine, agent } = await setup(t, { approve: 'allow' })
+  const id = await engine.create('work')
+  const url = 'http://127.0.0.1/'
+  const calls: Array<[string, string, object]> = [
+    ['POST', '/profiles', { name: 'x' }],
+    ['PATCH', `/profiles/${id}`, { name: 'x' }],
+    ['DELETE', `/profiles/${id}`, {}],
+    ['POST', `/profiles/${id}/tabs`, { url }],
+    ['DELETE', '/tabs/t_example', {}],
+    ['POST', '/tabs/t_example/navigate', { url }],
+    ['POST', '/tabs/t_example/actions', WAIT],
+    ['POST', '/tabs/t_example/form', { fields: [{ ref: 'e1', value: 'x' }] }],
+    ['POST', '/tabs/t_example/capture', { format: 'png' }],
+    ['POST', '/capture', { url, format: 'png', profile: id }],
+  ]
+  // A call that is added later has to be in the list.
+  const routes = readFileSync(join(import.meta.dirname, '../../src/api/routes.ts'), 'utf8')
+  assert.equal(routes.match(/^ {2}api\.(post|patch|delete|put)\b/gm)?.length, calls.length)
+  const settings = { askBeforeSubmit: false, headless: true, token: 'x'.repeat(40), port: 7718, defaultProfile: id, captureDir: '/tmp' }
+  for (const [method, path, body] of calls) {
+    for (const [name, value] of Object.entries(settings)) {
+      const { message } = await agent.fails(400, 'bad_request', method, path, { body: { ...body, [name]: value } })
+      assert.match(message, /a field this call does not take/, `${method} ${path} ${name}`)
+    }
+  }
+  assert.deepEqual(engine.state.profiles.map(({ name, askBeforeSubmit, headless }) => [name, askBeforeSubmit, headless]), [['work', true, false]])
+})
+
 test('a wrong form is refused with the position of its field', async (t) => {
   const { agent } = await setup(t)
   const good = { ref: 'e1', value: 'x' }

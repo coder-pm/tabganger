@@ -10,9 +10,11 @@ const USAGE = `Usage:
   tabganger --version                      show the version
 
 Options for start:
-  --data-dir <folder>   profiles, logins, browser and token
-  --port <number>       port of the API, 7717 if not given
-  --verbose             show every line of the log
+  --data-dir <folder>        profiles, logins, browser and token
+  --port <number>            port of the API, 7717 if not given
+  --default-profile <name>   profile of a capture that names none
+  --capture-dir <folder>     folder for saved captures
+  --verbose                  show every line of the log
 
 Options for mcp:
   --question-wait <minutes>   how long a call may wait for your answers, 1 to 20,

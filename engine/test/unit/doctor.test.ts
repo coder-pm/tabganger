@@ -12,7 +12,7 @@ import { pickPort } from '../helpers/ports.ts'
 
 const UNAUTHORIZED: Answer = { isConnected: true, status: 401, body: { error: { code: 'unauthorized', message: 'No.' } } }
 const RUNNING = { state: 'running', version: '0.1.0', browser: { status: 'ready', progress: null }, profiles: 2, tabs: 0, attention: [] }
-const REPLACE = 'To replace the token, stop Tabganger, delete its token file, start it again and give the new token to the agent.'
+const REPLACE = 'To replace the token, start Tabganger (with `--port` when the port is taken), type `token new` at its prompt and give the new token to the agent.'
 const ANOTHER = `Another program answers on this port, not Tabganger. If a tool call went there, that program has seen the token. ${REPLACE}`
 const DOCKER = 'http://host.docker.internal:7717'
 

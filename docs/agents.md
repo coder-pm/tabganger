@@ -120,7 +120,7 @@ The question depends on how a page is built and some ways to send data are not c
 - Pages on the host itself and in its local network can be opened.
 - You are not asked before a page is read. You are not asked about data that leaves in the address of a page either.
 - Each tab can have one open question. Nothing limits the number of questions for a token.
-- A program on the host that can type into the terminal of the engine can answer a question. An agent that started the engine itself can do that too.
+- A program on the host that can type into the terminal of the engine can do everything that its prompt can. It can answer a question, delete a profile, turn the questions of a profile off for good and make a new token. An agent that started the engine itself can do that too.
 - `node src/main.ts --standalone --approve allow` opens a data folder that the terminal has used and asks nothing. An agent that can start programs on the host and read the data folder can do that.
 - The token and the pages cross the network between the container and the host in plain HTTP.
 

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { createToken, readOrCreateToken, TEMPORARY } from '../../src/token-file.ts'
+import { createToken, heldToken, randomToken, readOrCreateToken, replaceToken, TEMPORARY } from '../../src/token-file.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 
@@ -32,7 +32,7 @@ function withToken(t: TestContext): { folder: string; file: string } {
 }
 
 /** Lets a function of the file system fail until it is given back. */
-function failing(t: TestContext, name: 'linkSync' | 'writeFileSync', code: string): () => void {
+function failing(t: TestContext, name: 'linkSync' | 'renameSync' | 'writeFileSync', code: string): () => void {
   const mocked = t.mock.method(fs, name, () => {
     throw Object.assign(new Error(code), { code })
   })
@@ -274,4 +274,49 @@ test('two processes that start at once get the same token', async (t) => {
     const token = readFileSync(file, 'utf8')
     assert.deepEqual([one.stdout, two.stdout], [token, token], `round ${n}`)
   }
+})
+
+test('a token is replaced by a whole new file with mode 0600', (t) => {
+  const { folder, file } = withToken(t)
+  const token = randomToken()
+  assert.equal(Buffer.from(token, 'base64url').length, 32)
+  const rename = fs.renameSync
+  const written: string[] = []
+  const renaming = t.mock.method(fs, 'renameSync', (...args: Parameters<typeof rename>) => {
+    written.push(String(args[0]))
+    assert.deepEqual([readFileSync(args[0], 'utf8'), readFileSync(file, 'utf8')], [`${token}\n`, TOKEN])
+    rename(...args)
+  })
+  syncBuiltinESMExports()
+  onCleanup(t, () => {
+    renaming.mock.restore()
+    syncBuiltinESMExports()
+  })
+  replaceToken(file, token)
+  // Only a file with this name is removed by a later start when a crash leaves it.
+  assert.ok(written[0]?.startsWith(file) && TEMPORARY.test(written[0].slice(file.length)), written[0])
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readOrCreateToken(file), token)
+  assert.deepEqual(readdirSync(folder), ['token'])
+})
+
+test('a replacement that fails leaves the old token and no other file', (t) => {
+  for (const name of ['renameSync', 'writeFileSync'] as const) {
+    const { folder, file } = withToken(t)
+    const restore = failing(t, name, 'EIO')
+    assert.throws(() => replaceToken(file, randomToken()), { code: 'EIO' })
+    restore()
+    assert.equal(readFileSync(file, 'utf8'), TOKEN)
+    assert.deepEqual(readdirSync(folder), ['token'])
+  }
+})
+
+test('a look at the token makes no file and follows no link', (t) => {
+  const { folder, file } = withToken(t)
+  assert.equal(heldToken(file), TOKEN)
+  assert.equal(heldToken(join(folder, 'missing')), null)
+  symlinkSync(file, join(folder, 'link'))
+  assert.equal(heldToken(join(folder, 'link')), null)
+  assert.equal(heldToken(folder), null)
+  assert.deepEqual(readdirSync(folder).sort(), ['link', 'token'])
 })

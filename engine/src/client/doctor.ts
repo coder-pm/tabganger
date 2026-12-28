@@ -11,7 +11,7 @@ const DOCKER_HOST = 'host.docker.internal'
 const DOCKER_SOCKET = '/var/run/docker.sock'
 
 const REPLACE_TOKEN =
-  'To replace the token, stop Tabganger, delete its token file, start it again and give the new token to the agent.'
+  'To replace the token, start Tabganger (with `--port` when the port is taken), type `token new` at its prompt and give the new token to the agent.'
 const ANOTHER_PROGRAM = `Another program answers on this port, not Tabganger. If a tool call went there, that program has seen the token. ${REPLACE_TOKEN}`
 
 /** How many addresses of a name are listed. */

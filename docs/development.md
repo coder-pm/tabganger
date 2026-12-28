@@ -41,7 +41,7 @@ Some calls of the API wait for the user, for example before a form is sent. The 
 {"type":"approval.resolve","id":"3","requestId":"<requestId of the question>","allow":true}
 ```
 
-With `npm start -- --approve=allow` or `--approve=deny` the engine answers by itself. To let forms go out of one profile without a question, turn its setting off:
+With `npm start -- --approve=allow` or `--approve=deny` the engine answers by itself. To let forms go out of one profile without a question, type `profile ask work off` at the [prompt of the terminal](#run-the-engine-in-a-terminal-with-a-prompt). The engine alone has no such prompt and takes this line:
 
 ```json
 {"type":"profiles.update","id":"4","profileId":"<id of the profile>","askBeforeSubmit":false}
@@ -69,9 +69,11 @@ After `npm run build` the same command is `node bin/tabganger.js start --foregro
 |---|---|
 | `--data-dir <folder>` | Uses this data folder. Without it the engine takes the one in [The data folder](#the-data-folder). |
 | `--port <n>` | Opens the API on this port and not on 7717. |
+| `--default-profile <name>` | Uses this profile for a [capture](api.md#captures) that names none. When there is no such profile, the start ends with exit code 1. |
+| `--capture-dir <folder>` | Saves captures in this folder and not in `~/Pictures/Tabganger`. The start makes it when it is missing. When it can't be written, the start ends with exit code 1. |
 | `--verbose` | Shows every line of the log. Without it only warnings and errors are printed, on stderr. |
 
-It needs a terminal for its input and its output. It has no option that answers questions by itself or turns the sandbox of the browser off. When another engine uses the data folder, the start says so and waits up to 15 seconds for it to end. `stop` and Ctrl+C work during that time. When the port can't be opened, the start ends with exit code 1. The start prints the data folder, the address of the API and the path of the token file. It never prints the token. It warns when the data folder lies inside a folder with a `.git`, as `.tabganger/` does, because an agent that works in that project can read the logins.
+It needs a terminal for its input and its output. It has no option that answers questions by itself or turns the sandbox of the browser off. When another engine uses the data folder, the start says so and waits up to 15 seconds for it to end. `stop` and Ctrl+C work during that time. When the port can't be opened, the start ends with exit code 1. The start prints the data folder, the address of the API and the path of the token file. It never prints the token. Only the line `token show` does. The start warns when the data folder lies inside a folder with a `.git`, as `.tabganger/` does, because an agent that works in that project can read the logins.
 
 When the browser is missing, its download starts by itself. A line is printed for every ten percent.
 
@@ -86,11 +88,27 @@ Type one of these lines and press Enter:
 | `profile open <name>` | Opens its window, so that you can log in by hand. |
 | `profile close <name>` | Closes its tabs and its browser. |
 | `profile headless <name> on`, `profile headless <name> off` | Runs the profile without a window when an agent needs it, or with one again. See [Run a profile without a window](#run-a-profile-without-a-window). |
+| `profile ask <name> off`, `profile ask <name> on` | Lets forms and posts of the profile go out without a question, or asks again. An upload of a file always asks. It counts from the next call and stays after a restart. |
+| `profile rename <name> to <new name>` | Gives the profile another name. Agents have to use the new one. |
+| `profile delete <name>` | Deletes the profile with its logins after you have typed its name again. |
+| `default <name>`, `default none` | Sets the profile for a capture that names none, or takes it away. |
+| `captures <folder>`, `captures default` | Saves captures in this folder, or in `~/Pictures/Tabganger` again. A path that is not absolute begins in the folder where you started the engine. A folder with the name `default` is typed `./default`. |
+| `port <number>` | Moves the API to another port. When it can't be opened, the API stays where it was. |
+| `token show` | Prints the token. It stays in the window until you clear the window. |
+| `token new` | Makes a new token after you have typed the line again. |
+| `log` | Prints the path of the [activity log](api.md#activity-log) and its last ten lines. |
+| `browser install` | Tries the download of the browser again. |
 | `show <n>` | Puts question n on the screen, in full. |
 | `allow <n>`, `deny <n>` | Answers question n, which must be the one on the screen. |
 | `stop` | Stops the engine, the same as Ctrl+C. The end of the input does it too. |
 
-The prompt does not wait for a command before it takes the next line. Renaming and deleting a profile, the setting that turns questions off and a new token are not at this prompt.
+The prompt does not wait for a command before it takes the next line. The port, the default profile and the folder for captures hold until the engine stops. The start options give the same at the start. The id of a profile can stand in place of its name.
+
+When both names in `profile rename` hold the word `to`, more than one profile can fit the line. Nothing is renamed then and the terminal prints the ids to choose from. The word `none` behind `default` always means no profile. A profile with that name is set by its id, which `default none` prints.
+
+`profile delete` and `token new` ask for a second line. It is refused in the first second, so that two lines pasted together change nothing. Any other line ends the question and is not run, except `stop`, `show`, `allow` and `deny`. The question also ends after 60 seconds. A question of an agent that comes in the meantime is printed after that.
+
+A new token ends the calls that run. An agent that reads the token file gets the new one at its next call. An agent that was given the token itself needs the new one. A container has to be started again, because its mount still shows the old file.
 
 ### Run a profile without a window
 
@@ -141,7 +159,7 @@ The lines are wrapped for the width that the window has when they are printed, u
 
 Ctrl+S holds the output of a terminal. From the next line that Tabganger prints, the whole engine then waits: calls of agents get no answer, questions do not run out and the engine does not stop on a signal. Ctrl+Q lets it go on and nothing is allowed in the meantime.
 
-A program that can type into this terminal can answer a question.
+A program that can type into this terminal can do everything that this prompt can. It can answer a question, delete a profile, turn the questions of a profile off for good and make a new token.
 
 ## Run the MCP server
 

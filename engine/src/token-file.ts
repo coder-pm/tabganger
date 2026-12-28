@@ -4,12 +4,14 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -42,9 +44,7 @@ function removeLeftovers(file: string): void {
 function readToken(file: string, creates: boolean): string {
   let fd: number
   try {
-    // Refuses a symlink: whoever placed it would choose which file is read. Without O_NONBLOCK
-    // opening a named pipe would hang.
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    fd = openToRead(file)
   } catch (error) {
     if (creates && (error as NodeJS.ErrnoException).code === 'ENOENT') return createToken(file)
     throw invalid(file, 'it must be a regular file that you can read')
@@ -64,9 +64,46 @@ function readToken(file: string, creates: boolean): string {
   }
 }
 
+function openToRead(file: string): number {
+  // Refuses a symlink: whoever placed it would choose which file is read. Without O_NONBLOCK
+  // opening a named pipe would hang.
+  return openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+}
+
+/** What the file holds now. Null when there is no regular file that can be read. Never makes one. */
+export function heldToken(file: string): string | null {
+  try {
+    const fd = openToRead(file)
+    try {
+      return fstatSync(fd).isFile() ? readFileSync(fd, 'utf8').trim() : null
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
+/** A token of 256 bits. */
+export function randomToken(): string {
+  return randomBytes(32).toString('base64url')
+}
+
+/** Puts the token in the place of the one in the file. A crash leaves the old one or the new one. When it fails, the file stays as it was. */
+export function replaceToken(file: string, token: string): void {
+  const temporary = temporaryOf(file)
+  try {
+    writeNew(temporary, `${token}\n`)
+    renameSync(temporary, file)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
+  }
+}
+
 /** Makes the file with a fresh token. When another start was faster, its file is read and stays. */
 export function createToken(file: string): string {
-  const token = randomBytes(32).toString('base64url')
+  const token = randomToken()
   let isMade: boolean
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -82,9 +119,13 @@ export const TEMPORARY = /^\.[0-9a-f]{16}\.tmp$/
 /** No start takes that long to put its file in place. */
 const LEFTOVER_MS = 60_000
 
+function temporaryOf(file: string): string {
+  return `${file}.${randomBytes(8).toString('hex')}.tmp`
+}
+
 /** Puts a whole file in place, so that nobody reads half of it. Returns false when one is there already. */
 function putFile(file: string, content: string): boolean {
-  const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`
+  const temporary = temporaryOf(file)
   try {
     writeNew(temporary, content)
     try {
@@ -113,6 +154,7 @@ function writeNew(file: string, content: string): void {
   try {
     fchmodSync(fd, 0o600)
     writeFileSync(fd, content)
+    fsyncSync(fd)
   } catch (error) {
     rmSync(file, { force: true })
     throw error

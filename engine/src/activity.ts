@@ -13,6 +13,8 @@ const MODE = 0o600
 const STOP_LIMIT_MS = 1_500
 /** So many lines may wait for the disk. */
 const MAX_WAITING = 10_000
+/** Enough for the last lines that are shown. */
+const TAIL_BYTES = 64 * 1024
 
 export type ActivityAction =
   | 'tab.open'
@@ -165,12 +167,37 @@ export class ActivityLog {
     }
   }
 
-  /** Fails for everything but a regular file. Without waiting, because a pipe would hold it for good. */
-  async #open(): Promise<FileHandle> {
-    const { O_RDWR, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = constants
-    const file = await open(this.#file, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, MODE)
-    if ((await file.stat()).isFile()) return file
-    await file.close()
-    throw new Error('not a file')
+  #open(): Promise<FileHandle> {
+    return openRegular(this.#file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT)
   }
+}
+
+/** The last lines of a log, none when it is missing or empty. Fails for everything but a regular file. */
+export async function lastLines(path: string, most: number): Promise<string[]> {
+  let file: FileHandle
+  try {
+    file = await openRegular(path, constants.O_RDONLY)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  try {
+    const { size } = await file.stat()
+    const length = Math.min(size, TAIL_BYTES)
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, size - length)
+    const lines = buffer.toString('utf8', 0, bytesRead).split('\n')
+    // The first one begins somewhere in its middle.
+    if (size > length) lines.shift()
+    return lines.filter((line) => line !== '').slice(-most)
+  } finally {
+    await file.close()
+  }
+}
+
+/** Fails for everything but a regular file. Without waiting, because a pipe would hold it for good. */
+async function openRegular(path: string, flags: number): Promise<FileHandle> {
+  const file = await open(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, MODE)
+  if ((await file.stat()).isFile()) return file
+  await file.close()
+  throw new Error('not a file')
 }
