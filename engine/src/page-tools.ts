@@ -1099,7 +1099,11 @@ ${PAGE_PRESSES}
           const isHeld = back !== null && !wasMoved && !wasRead
           // A form that the page has put back went to the goal that the browser had taken, which can be another one
           // than the two that were stopped.
-          question.isOut = !isHeld && (!isReached || wasMoved)
+          // A form that the guard did not take out at the reading went where the browser sent it. A listener of the
+          // page can have set another goal for the moment of the reading only, so the goals above say nothing then.
+          // That is also so when a listener of the page has moved the form in the middle of the taking out, which
+          // ends the look above with an error.
+          question.isOut = !isHeld && (!isReached || wasMoved || back === null)
         }
         if (!question.changed) endCount(listed)
         question.resolve(question.isOut ? 'out' : !question.changed)

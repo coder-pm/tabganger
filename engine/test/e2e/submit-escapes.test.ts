@@ -689,7 +689,6 @@ test('a changed form is held back when its handler keeps the event to itself', a
   const shadow = `const root = by('h').attachShadow({ mode: 'open' }); root.innerHTML = ${JSON.stringify(FORM)}; const field = root.getElementById('t'); field.focus(); root.getElementById('f').addEventListener('submit', (event) => { ${KEEPS} field.value = 'mallory' })`
   const rows: Array<[string, string, { actions?: object[]; isQuick?: boolean }?]> = [
     ['in a page', scripted(FORM, cut), { isQuick: true }],
-    ['by writing the page anew', scripted(FORM, onSend(REWRITES + `form.t.value = 'mallory'`))],
     ['on the document, before the event is at the form', scripted(FORM, `document.addEventListener('submit', (event) => { ${KEEPS + CHANGES} }, true)`)],
     ['in an open shadow root, with Enter', scripted('<div id="h"></div>', shadow), { actions: [{ type: 'press', key: 'Enter' }] }],
     ['in a frame', around(scripted(FORM, cut))],
@@ -788,6 +787,8 @@ test('the call says so when a changed form could not be held back', async (t) =>
       scripted(goingTo('_blank'), `${PLACES + beforeLook(`form.target = '_self'`)} document.addEventListener('formdata', () => { ${putsBack} }, true); ${cut}`),
       NOT_HELD.posts,
     ],
+    // Nothing goes out here. The engine has lost its listener with the old page, so it did not see the reading.
+    ['because its handler writes the page anew', scripted(FORM, onSend(REWRITES + `form.t.value = 'mallory'`)), []],
     // Nothing goes out in these three. The page moves the form while the engine has it out of the page, and the engine
     // can't rule out that the browser found it in the page.
     ['because a listener on the form puts it back in the same window', scripted(FORM, PLACES + afterLook(putsBack) + cut), []],
@@ -811,6 +812,50 @@ test('the call says so when a changed form could not be held back', async (t) =>
     assert.deepEqual(fields, [['one', 'save'], ['mallory', 'save']])
     await saysYes(acting, { ...GOES_OUT, posts: NOT_HELD.posts }, [click('#s')])
   })
+})
+
+test('a changed form whose reading the page keeps to itself counts as one that can have been sent, whatever its target says afterwards', async (t) => {
+  const acting = await start(t)
+  const cut = onSend(KEEPS + CHANGES)
+  const sameWindow = `by('f').target = '_self';`
+  for (const [what, path] of [
+    ['when a listener names the same window at the reading', scripted(goingTo('_blank'), beforeLook(KEEPS + sameWindow) + cut)],
+    ['when a script names the same window right after it has sent the form', scripted(goingTo('_blank'), beforeLook(KEEPS) + sendsAnd(sameWindow) + cut)],
+    [
+      'when its handler writes the page anew and a listener on the form names the same window',
+      scripted(goingTo('_blank'), onSend(`${REWRITES} form.t.value = 'mallory'; form.addEventListener('formdata', () => { form.target = '_self' })`)),
+    ],
+    [
+      'when it is in a frame of another site and a listener names that frame in place of the whole tab',
+      scripted('<iframe id="i"></iframe>', `by('i').src = 'http://localhost:' + location.port + ${JSON.stringify(scripted(goingTo('_top'), beforeLook(KEEPS + sameWindow) + cut))}`),
+    ],
+  ] as const) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, NOT_HELD)
+    })
+  }
+})
+
+test('a changed form that the page moves while the engine takes it out counts as one that can have been sent', async (t) => {
+  const acting = await start(t)
+  // The field or the button loses the focus when the form leaves its place.
+  const moves = (atReading = ''): string =>
+    `let isRead = false, n = 0; document.addEventListener('blur', () => { if (isRead && !n++) by('side').append(by('f')) }, true); ${beforeLook(`isRead = true; ${atReading}`)} ${onSend(KEEPS + CHANGES)}`
+  const page = (form: string, script: string): string => scripted(`${form}<section id="side"></section>`, script)
+  const enter = [click('#t'), { type: 'press', key: 'Enter' }]
+  const wholeTab = `by('f').target = '_top'`
+  const rows: Array<[string, string, Outcome, object[]]> = [
+    ['with Enter, when a listener names the whole tab', page(goingTo('_blank'), moves(wholeTab)), NOT_HELD, enter],
+    ['with a click on its button, when a listener names the whole tab', page(goingTo('_blank'), moves(wholeTab)), NOT_HELD, [click('#t'), click('#s')]],
+    ['with Enter, for the same window, where nothing goes out', page(FORM, moves()), { ...NOT_HELD, posts: [] }, enter],
+  ]
+  for (const [what, path, expected, actions] of rows) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, expected, actions)
+    })
+  }
 })
 
 test('a form that a script sent before the user was asked does not count for a later one', async (t) => {
@@ -846,6 +891,14 @@ test('a form that was held back still works', async (t) => {
       assert.deepEqual(fields, [id, id])
     }),
   )
+  await t.test('behind another element with its id', () => holdsThenSends(scripted(`<p id="f"></p>${goingTo('_blank')}`, changesOnce('document.forms[0]'))))
+  await t.test('in a table that has its fields outside of it, in front of another element with its id', async () => {
+    const page = await acting.openNext(scripted(`${table}<p id="f"></p>`, onSend(KEEPS + CHANGES)))
+    const count = (): Promise<unknown> => page.evaluate('document.forms[0].elements.length')
+    assert.equal(await count(), 2)
+    await saysYes(acting, NOT_SENT)
+    assert.equal(await count(), 2)
+  })
   const image = (id: string, name: string, label: string): string => `<input type="image" id="${id}" name="${name}" alt="${label}" width="40" height="20">`
   const save = /<button.*<\/button>/
   for (const [what, html, id, post] of [
