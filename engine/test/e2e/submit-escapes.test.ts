@@ -707,20 +707,86 @@ test('a changed form is held back when its handler keeps the event to itself', a
   }
 })
 
-test('the call says so when a changed form could not be held back', async (t) => {
+/** What the field of the form holds, for each such form in the page and in its frames. */
+const fieldsIn = async (page: Page): Promise<unknown[]> => (await Promise.all(page.frames().map((frame) => frame.evaluate(`[...document.querySelectorAll('#f #t')].map((field) => field.value)`)))).flat()
+
+test('a changed form is not sent where the stop does not reach', async (t) => {
   const acting = await start(t)
   const cut = onSend(KEEPS + CHANGES)
   const rows: Array<[string, string, object[]?]> = [
-    ['because it goes to a new tab', scripted(goingTo('_blank'), cut)],
-    ['because it goes from a frame to the page of another site', scripted('<iframe id="i"></iframe>', `by('i').src = 'http://localhost:' + location.port + ${JSON.stringify(scripted(goingTo('_top'), cut))}`)],
-    ['because a script sends it to a new tab', scripted(goingTo('_blank') + GO, onGo(SEND) + cut), [click('#go')]],
-    ['because it moved to a page with a new tab as default target', around(scripted(FORM, onSend(`${KEEPS + CHANGES} parent.document.body.append(by('f'))`)), NEW_TAB)],
+    ['in a new tab', scripted(goingTo('_blank'), cut)],
+    ['in the page of another site around its frame', scripted('<iframe id="i"></iframe>', `by('i').src = 'http://localhost:' + location.port + ${JSON.stringify(scripted(goingTo('_top'), cut))}`)],
+    ['in a new tab, for a form that a script sends', scripted(goingTo('_blank') + GO, onGo(SEND) + cut), [click('#go')]],
+    ['in a new tab that is the default target of the page it moved to', around(scripted(FORM, onSend(`${KEEPS + CHANGES} parent.document.body.append(by('f'))`)), NEW_TAB)],
+    ['in a window with a name that no frame has', scripted(goingTo('elsewhere'), cut)],
+    ['in a new tab that is the default target in its frame', around(scripted(NEW_TAB + FORM, cut))],
+    ['in a new tab that its button names', scripted(FORM.replace('id="s"', 'id="s" formtarget="_blank"'), cut)],
   ]
   for (const [what, path, actions] of rows) {
     await t.test(what, async () => {
-      await acting.openNext(path)
-      await saysYes(acting, NOT_HELD, actions)
+      const page = await acting.openNext(path)
+      const tabs = (await acting.agent.tabs(acting.profileId)).length
+      await saysYes(acting, NOT_SENT, actions)
+      assert.equal((await acting.agent.tabs(acting.profileId)).length, tabs)
+      assert.deepEqual(await fieldsIn(page), ['mallory'])
     })
+  }
+})
+
+test('the call says so when a changed form could not be held back', async (t) => {
+  const acting = await start(t)
+  const cut = onSend(KEEPS + CHANGES)
+  const other = `<form id="g" method="post" action="/posted" target="in"><input name="u" value="two"></form><iframe name="in"></iframe>`
+  const onSave = (script: string): string => `by('s').addEventListener('click', () => ${script});`
+  const rows: Array<[string, string, string[]]> = [
+    ['because the page puts it back', scripted(goingTo('_blank'), `const form = by('f'); document.addEventListener('formdata', () => { if (!form.isConnected) document.body.append(form) }); ${cut}`), NOT_HELD.posts],
+    [
+      'because the page puts it back for a moment',
+      scripted(goingTo('_blank'), `const form = by('f'); let shelf; form.addEventListener('formdata', () => { if (!form.isConnected) { shelf = form.parentNode; document.body.append(form) } }); ${sendsAnd('shelf?.append(form)')} ${cut}`),
+      NOT_HELD.posts,
+    ],
+    ['because a script had sent it before the change', scripted(goingTo('_blank'), onSave(`by('f').submit()`) + cut), ['/posted t=1']],
+    ['because a script had sent another form', scripted(goingTo('_blank') + other, onSave(`by('g').submit()`) + cut), ['/posted u=two']],
+  ]
+  for (const [what, path, posts] of rows) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, { ...NOT_HELD, posts })
+    })
+  }
+})
+
+test('a form that was held back still works', async (t) => {
+  const acting = await start(t)
+  const changesOnce = (form = `by('f')`): string => `let n = 0; ${form}.addEventListener('submit', (event) => { ${KEEPS} if (!n++) { ${CHANGES} } });`
+  const table = `<table>${goingTo('_blank').replace('<input', '<tr><td><input').replace('</form>', '</td></tr></form>')}</table>`
+  const holdsThenSends = async (path: string, check?: (page: Page) => Promise<void>): Promise<void> => {
+    const page = await acting.openNext(path)
+    await saysYes(acting, NOT_SENT)
+    await check?.(page)
+    await saysYes(acting, { ...GOES_OUT, posts: NOT_HELD.posts })
+  }
+  await t.test('in its old place', () =>
+    holdsThenSends(scripted(`<p id="before"></p>${goingTo('_blank')}<p id="after"></p>`, changesOnce()), async (page) => {
+      const beside = await page.evaluate(`(({ previousSibling, nextSibling }) => [previousSibling.id, nextSibling.id])(document.getElementById('f'))`)
+      assert.deepEqual(beside, ['before', 'after'])
+    }),
+  )
+  await t.test('in a table that has its fields outside of it', () => holdsThenSends(scripted(table, changesOnce())))
+  await t.test('in such a table and without an id', () => holdsThenSends(scripted(table.replace(' id="f"', ''), changesOnce('document.forms[0]'))))
+  for (const [what, form, loads] of [
+    ['with a frame that loads again when the form was to go to a new tab', goingTo('_blank'), '2'],
+    ['with a frame that stays when the form was to go to the same window', FORM, '1'],
+  ] as const) {
+    await t.test(what, () =>
+      holdsThenSends(scripted(form.replace('</form>', '<iframe id="i" src="/text?n=1" onload="this.title = Number(this.title) + 1"></iframe></form>'), changesOnce()), async (page) => {
+        const loaded = (): Promise<string> => page.evaluate<string>(`document.getElementById('i').title`)
+        // A frame that stays has nothing to wait for, so it gets a moment in which it could load again.
+        if (loads === '1') await sleep(300)
+        else await waitFor('the frame to load again', async () => (await loaded()) === loads)
+        assert.equal(await loaded(), loads)
+      }),
+    )
   }
 })
 
@@ -728,6 +794,8 @@ test('a form is not sent when its submit handler takes its frame away', async (t
   const acting = await start(t)
   const out = `const form = by('f'); parent.document.body.append(form);`
   const [change, away] = [`form.t.value = 'mallory';`, `frameElement.remove();`]
+  const awayFirst = `const form = by('f'), { body } = parent.document; ${away} body.append(form);`
+  const passive = ', { passive: true }'
   for (const [what, script, options, form = FORM] of [
     ['after a change', out + change + away, ''],
     ['before a change', out + away + change, ''],
@@ -735,6 +803,11 @@ test('a form is not sent when its submit handler takes its frame away', async (t
     ['before a change, in a passive listener', out + away + change, ', { passive: true }'],
     ['without a change', out + away, ''],
     ['after a change, when it goes to a new tab', out + change + away, '', goingTo('_blank')],
+    ['after a change, in a passive listener, when it goes to a new tab', out + change + away, passive, goingTo('_blank')],
+    ['without a change, in a passive listener, when it goes to a new tab', out + away, passive, goingTo('_blank')],
+    ['after a change, in a passive listener, when it goes to a window with a name that no frame has', out + change + away, passive, goingTo('elsewhere')],
+    ['before the form moves out, in a passive listener', awayFirst, passive],
+    ['before the form moves out, in a passive listener, when it goes to a new tab', awayFirst, passive, goingTo('_blank')],
   ] as const) {
     await t.test(what, async () => {
       await acting.openNext(around(scripted(form, onSend(script, options))))
@@ -763,6 +836,12 @@ test('a form that did not change before the browser read it is sent once', async
       await saysYes(acting, expected, actions)
     })
   }
+})
+
+test('a listener of the page that changes a form while the browser reads it does not stop an allowed form', async (t) => {
+  const acting = await start(t)
+  await acting.openNext(scripted(FORM, `addEventListener('formdata', () => by('f').insertAdjacentHTML('beforeend', '<input type="hidden" name="more" value="2">'), true)`))
+  await saysYes(acting, GOES_OUT)
 })
 
 test('a disabled button is not in the question about a form that a script sends', async (t) => {

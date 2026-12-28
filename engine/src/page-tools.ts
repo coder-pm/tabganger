@@ -299,6 +299,13 @@ export const PAGE_TOOLS = String.raw`(() => {
   const namespaceOf = reader(Element, 'namespaceURI')
   const documentOf = reader(Node, 'ownerDocument')
   const parentOf = reader(Node, 'parentNode')
+  const nextOf = reader(Node, 'nextSibling')
+  const putBefore = caller(Node, 'insertBefore')
+  const shelfIn = caller(Document, 'createDocumentFragment')
+  const Changes = MutationObserver
+  const watchChanges = caller(MutationObserver, 'observe')
+  const changesOf = caller(MutationObserver, 'takeRecords')
+  const endWatch = caller(MutationObserver, 'disconnect')
   const childrenOf = reader(Node, 'childNodes')
   const contentOf = reader(Node, 'textContent')
   const isConnected = reader(Node, 'isConnected')
@@ -309,6 +316,7 @@ export const PAGE_TOOLS = String.raw`(() => {
   const isEditable = reader(HTMLElement, 'isContentEditable')
   const innerTextOf = reader(HTMLElement, 'innerText')
   const attributeOf = caller(Element, 'getAttribute')
+  const setAttribute = caller(Element, 'setAttribute')
   const matches = caller(Element, 'matches')
   const boxOf = caller(Element, 'getBoundingClientRect')
   const boxesOf = caller(Element, 'getClientRects')
@@ -899,6 +907,19 @@ ${PAGE_PRESSES}
   let hiddenAt = -Infinity
   /** When the user said yes, on the same clock. */
   let allowedAt = 0
+  /**
+   * How often the browser has put the data of a form together, and the event of the last time. It does that for a
+   * submit of its own and when a script asks for it, which is also what form.submit() does.
+   */
+  let reads = 0
+  let lastRead = null
+  /** That number when the user said yes. */
+  let readsThen = 0
+  const onRead = (event) => {
+    if (!event.isTrusted) return
+    reads++
+    lastRead = event
+  }
   const noteHidden = (entries) => {
     for (const { name, startTime } of entries) if (name === 'hidden') hiddenAt = Math.max(hiddenAt, startTime)
   }
@@ -923,17 +944,46 @@ ${PAGE_PRESSES}
     if (expecting?.form === form) expecting.resolve(true)
   }
   /**
-   * Ends the way of a form to its answer before the browser begins it. The ways of the frames inside of that window
-   * end with it, and so does what the window still loads. Returns false when the answer goes where the guard can't
-   * reach: a new tab, another tab or a window of another site.
+   * Takes a form out of its document until the task that follows. The browser does not send a form that is in no
+   * document once it has read its data. What this returns puts the form back and says whether the page has moved it in
+   * between. Then the form can have gone out.
    */
-  const endMove = (form, submitter) => {
+  const lift = (form) => {
+    const parent = parentOf(form)
+    // The browser does not send it as it is.
+    if (!parent) return () => false
+    const next = nextOf(form)
+    // The parser gives a form in a table fields that are not inside of it. They lose the form when it goes.
+    const loose = [...elementsIn(form)].filter((field) => !contains(form, field) && !attributeOf(field, 'form'))
+    const shelf = shelfIn(documentOf(form))
+    putBefore(shelf, form, null)
+    let wasMoved = false
+    const watch = new Changes(() => {
+      wasMoved = true
+    })
+    watchChanges(watch, shelf, { childList: true })
+    return () => {
+      wasMoved ||= changesOf(watch).length > 0 || parentOf(form) !== shelf
+      endWatch(watch)
+      if (!wasMoved) putBefore(parent, form, next && parentOf(next) === parent ? next : null)
+      if (loose.length > 0) {
+        if (!attribute(form, 'id')) setAttribute(form, 'id', 'form-' + Math.random().toString(36).slice(2))
+        for (const field of loose) setAttribute(field, 'form', attribute(form, 'id'))
+      }
+      return wasMoved
+    }
+  }
+  /**
+   * The window that a form goes to and whether the guard can end its way there. It can't in a new tab, in another tab
+   * and in a window of another site. A window with a name can be anywhere in the tab.
+   */
+  const goalOf = (form, submitter) => {
     const page = documentOf(form)
     const view = page.defaultView
     // A form of a document without a window is not sent.
-    if (!view) return true
+    if (!view) return { view: null, isReached: true }
     const name = windowOf(form, submitter, page)
-    if (name === '_blank') return false
+    if (name === '_blank') return { view: null, isReached: false }
     const goals = new Map([['_self', view], ['_parent', view.parent], ['_top', view.top]])
     const hasName = (one) => {
       try {
@@ -942,13 +992,24 @@ ${PAGE_PRESSES}
         return false
       }
     }
+    const goal = goals.get(name) ?? view.top
     try {
-      // A window with a name can be anywhere in the tab.
-      const goal = goals.get(name) ?? view.top
-      goal.stop()
+      // A window of another site does not let the guard read this.
+      return { view: goal, isReached: Boolean(goal.document) && (goals.has(name) || hasName(view.top)) }
+    } catch {
+      return { view: null, isReached: false }
+    }
+  }
+  /**
+   * Ends the way of a form to its answer before the browser begins it. The ways of the frames inside of that window
+   * end with it, and so does what the window still loads. Returns false when the guard can't reach that window.
+   */
+  const endMove = ({ view, isReached }) => {
+    try {
+      view?.stop()
       // The browser library waits for the new page that the press had announced for the tab. This ends its wait.
-      if (goal === view.top) goal.history.replaceState(goal.history.state, '')
-      return goals.has(name) || hasName(view.top)
+      if (view && view === view.top) view.history.replaceState(view.history.state, '')
+      return isReached
     } catch {
       return false
     }
@@ -988,17 +1049,45 @@ ${PAGE_PRESSES}
       // The browser puts together what it sends right after the event. What the page does later is not in it. A
       // script of the page can ask for this event too, so only the first one after the event counts.
       let wasAsAllowed = null
+      /** Where the answer was to go when the browser read the form. */
+      let goalThen = null
+      /** Puts the form back when the guard has taken it out of the page. */
+      let back = null
+      /** The browser's own reading for this submit, and whether it is in the count above. */
+      let own = null
+      let isCounted = false
       const onData = (now) => {
-        if (now.isTrusted && event.eventPhase === Event.NONE && now.composedPath()[0] === form) wasAsAllowed ??= isAsAllowed()
+        if (!now.isTrusted || own || event.eventPhase !== Event.NONE || event.defaultPrevented || now.composedPath()[0] !== form) return
+        own = now
+        isCounted = lastRead === now
+        if (looked) return
+        wasAsAllowed = isAsAllowed()
+        if (wasAsAllowed) return
+        // The browser is about to send a form that is not the one of the question. Where the stop below can't end its
+        // way, it does not go when it is out of the page. Elsewhere it stays, so that the page still finds it.
+        goalThen = goalOf(form, submitter)
+        if (!goalThen.isReached) back = lift(form)
       }
       for (const node of [window, form]) listen(node, 'formdata', onData)
       soon(() => {
         for (const node of [window, form]) ignore(node, 'formdata', onData)
-        // The page kept the event from the second look below, or wrote itself anew, and did not stop the submit. A
-        // page that was written anew has lost the listener, so the form is looked at as it is now.
-        if (!looked && !event.defaultPrevented && !(wasAsAllowed ?? isAsAllowed())) {
+        // Without that look: the page kept the event from the second look below, or wrote itself anew, and did not
+        // stop the submit. A page that was written anew has lost the listener, so the form is looked at as it is now.
+        const isChanged = wasAsAllowed === false || (wasAsAllowed === null && !looked && !event.defaultPrevented && !isAsAllowed())
+        // The stop also ends what else the handlers have planned for that window, and it keeps the page for the answer.
+        // A listener of the page can have set another goal since the reading, and only the browser knows which one
+        // counts. So both ways end and both have to be in reach. This comes before the form is back, so that it does
+        // not end what the form loads when it is in the page again.
+        const goals = isChanged ? [goalThen, goalOf(form, submitter)].filter(Boolean) : []
+        const isReached = goals.map(endMove).every(Boolean)
+        const wasMoved = back?.() ?? false
+        if (isChanged) {
           question.changed = true
-          question.isOut = !endMove(form, submitter)
+          // A script has asked for the data of a form since the user said yes. It can have sent that form by itself.
+          const wasRead = reads - readsThen > (isCounted ? 1 : 0)
+          // A form that was out of the page all the time did not go, wherever its answer was to go.
+          const isHeld = back !== null && !wasMoved && !wasRead
+          question.isOut = !isReached && !isHeld
         }
         if (!question.changed) endCount(listed)
         question.resolve(question.isOut ? 'out' : !question.changed)
@@ -1052,8 +1141,18 @@ ${PAGE_PRESSES}
       going.preventDefault()
       // The browser does not let a passive listener do that. The form can be in another window by now, and the guard
       // of that one ends its way.
+      if (going.defaultPrevented) continue
       const [form] = going.composedPath()
-      if (!going.defaultPrevented) documentOf(form).defaultView?.[key]?.endSoon(form, going.submitter)
+      // The handler can also move the form after this, into a window around this frame.
+      const views = new Set([documentOf(form).defaultView])
+      for (let one = window; one !== one.parent; one = one.parent) views.add(one.parent)
+      for (const view of views) {
+        try {
+          view?.[key]?.endSoon(form, going.submitter)
+        } catch {
+          // A window of another site. The form can't get there.
+        }
+      }
     }
     held = []
     closeQuestion()
@@ -1062,6 +1161,7 @@ ${PAGE_PRESSES}
   const arm = (forms) => {
     listen(window, 'submit', onSubmit)
     listen(window, 'pagehide', onHide)
+    listen(window, 'formdata', onRead)
     // The event of a form in a shadow root does not come out of it.
     const trees = new Set([document, ...roots, ...forms.map(rootOf).filter(hostOf)])
     let known = 0
@@ -1070,10 +1170,13 @@ ${PAGE_PRESSES}
       if (tree !== document) {
         if (!isConnected(tree)) {
           ignore(tree, 'submit', onSubmit)
+          ignore(tree, 'formdata', onRead)
           roots.delete(tree)
           continue
         }
         listen(tree, 'submit', onSubmit)
+        // This event does not come out of a shadow root either.
+        listen(tree, 'formdata', onRead)
         roots.add(tree)
       }
       known += all(tree, 'form').length
@@ -1113,7 +1216,11 @@ ${PAGE_PRESSES}
   const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
     ignore(window, 'pagehide', onHide)
-    for (const root of roots) ignore(root, 'submit', onSubmit)
+    ignore(window, 'formdata', onRead)
+    for (const root of roots) {
+      ignore(root, 'submit', onSubmit)
+      ignore(root, 'formdata', onRead)
+    }
     roots.clear()
     held = []
     found = null
@@ -1435,6 +1542,7 @@ ${PAGE_PRESSES}
       const { one } = question
       allowed = { ...one, sent: sentBy(one), letters: new Set([...letters, ...lettersIn(countedFor(one))]), beside: besideForm(one) }
       allowedAt = performance.now()
+      readsThen = reads
       return true
     },
     confirm(id, press) {
@@ -1455,7 +1563,20 @@ ${PAGE_PRESSES}
     },
     passed: (id) => questionOf(id)?.promise ?? false,
     /** For the guard of a frame that goes while a submit of its form is under way. */
-    endSoon: (form, submitter) => soon(() => endMove(form, submitter)),
+    endSoon(form, submitter) {
+      let back = null
+      const onData = (now) => {
+        // Nobody can look at the form any more, so it does not go where the stop below can't reach, changed or not.
+        // The guard of another window can have taken it out already.
+        if (now.isTrusted && now.composedPath()[0] === form && isConnected(form) && !goalOf(form, submitter).isReached) back ??= lift(form)
+      }
+      for (const node of [window, form]) listen(node, 'formdata', onData)
+      soon(() => {
+        for (const node of [window, form]) ignore(node, 'formdata', onData)
+        endMove(goalOf(form, submitter))
+        back?.()
+      })
+    },
     hasPassed(id) {
       const { went, changed } = questionOf(id) ?? {}
       return Boolean(went && !changed)
