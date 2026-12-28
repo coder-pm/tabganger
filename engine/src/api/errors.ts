@@ -80,20 +80,25 @@ export class ApiError extends Error {
 
   /**
    * The same error for a call that had sent a form before. What the message says after its first sentence
-   * goes: it can say that nothing was sent or to try again and an agent would send the form twice.
+   * goes: it can say that nothing was sent or to try again and an agent would send the form twice. `submitted` says
+   * more than `mayHaveSent`, so that one goes too.
    */
   afterSubmit(): ApiError {
     const [what = this.message] = FIRST_SENTENCE.exec(this.message) ?? []
     const message = `${what} This call had sent a form before that. Read the content of the page before you do anything else.`
-    return this.copy(message, { ...this.details, submitted: true })
+    const details: ErrorDetails = { ...this.details, submitted: true }
+    delete details.mayHaveSent
+    return this.copy(message, details)
   }
 
   /**
    * The same error for a call that may have sent data in another way than with a form that it knows of. The message
    * keeps all its words: this can be a false alarm and the agent needs the advice in them. The last sentence says
-   * what to do first. The client of the MCP server knows the new words.
+   * what to do first. The client of the MCP server knows the new words. An error that has the detail already says it in
+   * its own words and stays as it is.
    */
   afterMaybeSending(): ApiError {
+    if (this.details.mayHaveSent) return this
     const message = `${this.message} This call may have sent data to the site before that. Read the content of the page before you repeat anything.`
     return this.copy(message, { ...this.details, mayHaveSent: true })
   }

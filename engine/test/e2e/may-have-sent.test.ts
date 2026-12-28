@@ -33,9 +33,9 @@ async function startQuiet(t: TestContext, limits: Partial<Limits> = {}): Promise
 /** A button outside of every form. Its script runs at a click. */
 const button = (script: string, more = ''): string => page(`${more}<button id="go" type="button">Go</button>`, `by('go').onclick = () => { ${script} }`)
 
-/** Opens a page that opens another one in a tab of its own. The other one is the tab of the calls that come. */
-async function openFromPage(acting: Acting, path: string): Promise<void> {
-  await acting.open(button(`open(${JSON.stringify(path)})`))
+/** Opens a page that opens another one in a tab of its own with this script. The other one is the tab of the calls that come. */
+async function openFromPage(acting: Acting, script: string): Promise<void> {
+  await acting.open(button(script))
   const { results } = await acting.act([GO])
   const id = results[0]?.openedTabs?.[0]?.id
   assert.ok(id)
@@ -97,7 +97,7 @@ for (const { what, asks, isOpened, path, actions, isAsked, body, status, code, o
 ]) {
   test(`an error says that the call may have sent data after ${what}`, async (t) => {
     const acting = await (asks ? startActing(t) : startQuiet(t))
-    const open = (): Promise<unknown> => (isOpened ? openFromPage(acting, path) : acting.open(path))
+    const open = (): Promise<unknown> => (isOpened ? openFromPage(acting, `open(${JSON.stringify(path)})`) : acting.open(path))
     const allow = async (): Promise<void> => {
       if (isAsked) await acting.answer(await acting.question(acting.questions.length), true)
     }
@@ -153,6 +153,53 @@ test('a request after a click counts by where it goes and by its method', async 
   assert.deepEqual(acting.questions, [])
 })
 
+test('in a window without an address every request that can carry a post counts', async (t) => {
+  const acting = await startActing(t)
+  const sends = JSON.stringify(`<button id="go" type="button" onclick="fetch('${acting.site.url}/sent', { method: 'POST', body: 'hi' })">Go</button>`)
+  for (const [what, script, address] of [
+    ['a window that a script wrote', `open('').document.body.innerHTML = ${sends}`, /^about:blank$/],
+    ['a window with an address of a blob', `open(URL.createObjectURL(new Blob([${sends}], { type: 'text/html' })))`, /^blob:/],
+  ] as const) {
+    await t.test(what, async () => {
+      const before = acting.site.posts.length
+      await openFromPage(acting, script)
+      assert.match(acting.page.url(), address)
+      const { mayHaveSent } = await acting.fails(404, 'element_not_found', [GO, NONE])
+      assert.deepEqual([mayHaveSent, bodies(acting).slice(before)], [true, ['hi']])
+    })
+  }
+  assert.deepEqual(acting.questions, [])
+})
+
+test('a file that the call gave to the page counts', async (t) => {
+  const acting = await startActing(t)
+  const path = join(tempDir(t), 'note.txt')
+  writeFileSync(path, 'note')
+  const upload = { type: 'upload', selector: '#file', path }
+  await t.test('also when the page sends nothing', async () => {
+    await acting.open(page('<input type="file" id="file">'))
+    const failed = acting.fails(404, 'element_not_found', [upload, NONE])
+    await acting.answer(await acting.question(), true)
+    assert.equal((await failed).mayHaveSent, true)
+  })
+  await t.test('and one that did not reach the page does not', async (t) => {
+    const main = (await acting.open(page('<input type="file" id="file">'))).mainFrame()
+    const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
+    // The page takes the input away when the engine has looked at it for the last time.
+    t.mock.method(main, 'evaluate', (async (...args: unknown[]) => {
+      const answer = await evaluate(...args)
+      if (Array.isArray(args[1]) && args[1][1] === 'watchFile') await evaluate(`document.getElementById('file').remove()`)
+      return answer
+    }) as Page['evaluate'])
+    const failed = acting.fails(409, 'approval_stale', [upload])
+    await acting.answer(await acting.question(1), true)
+    const { message, mayHaveSent } = await failed
+    assert.match(message, /took the file input away before/)
+    assert.equal(mayHaveSent, undefined)
+  })
+  assert.deepEqual(acting.site.posts, [])
+})
+
 test('a request to the site of the frame that the call works in counts', async (t) => {
   const acting = await startActing(t)
   const file = join(tempDir(t), 'note.txt')
@@ -190,19 +237,27 @@ test('what a page sends at a turn of the wheel counts', async (t) => {
   assert.deepEqual([mayHaveSent, bodies(acting)], [true, ['scrolled']])
 })
 
+test('what a page sends when the mouse comes over a button counts', async (t) => {
+  const acting = await startQuiet(t)
+  await acting.open(page('<button id="go" type="button">Go</button>', `by('go').onmouseover = () => { post('hovered'); by('go').remove() }`))
+  const { mayHaveSent } = await acting.fails(404, 'element_not_found', [GO])
+  assert.deepEqual([mayHaveSent, bodies(acting)], [true, ['hovered']])
+})
+
 test('what a page sends by itself before the first input does not count', async (t) => {
   const acting = await startActing(t, { pace: 1 })
-  // The browser can tell a new page once where the mouse of the computer is. The page stops when it moves.
-  await acting.open(
+  // The mouse is an input too, so the page has stopped long before it moves.
+  const tab = await acting.open(
     page(
       '<button id="go" type="button">Go</button>',
-      `let place = null
-      const timer = setInterval(() => post('still here'), 50)
-      addEventListener('mousemove', ({ clientX, clientY }) => { const now = clientX + ' ' + clientY; if (place !== null && place !== now) clearInterval(timer); place = now })`,
+      `addEventListener('begin', () => { const timer = setInterval(() => post('still here'), 50); setTimeout(() => clearInterval(timer), 300) })`,
     ),
   )
   const before = acting.site.posts.length
-  const { mayHaveSent } = await acting.fails(404, 'element_not_found', [{ type: 'wait', ms: 500 }, GO, NONE])
+  const failed = acting.fails(404, 'element_not_found', [{ type: 'wait', ms: 1_000 }, GO, NONE])
+  await sleep(100)
+  await tab.evaluate(`void dispatchEvent(new Event('begin'))`)
+  const { mayHaveSent } = await failed
   assert.ok(acting.site.posts.length > before + 2, 'it has posted during the call')
   assert.equal(mayHaveSent, undefined)
 })
@@ -258,40 +313,56 @@ test('a press counts in a profile that does not ask when the call has typed a te
   assert.deepEqual(acting.site.posts, [])
 })
 
+/** Lets the page never say which texts it has, or fail to. Returns how often it was asked and what ends the open questions. */
+function withoutCount(t: TestContext, tab: Page, answer: 'never' | 'fails'): { asked: () => number; endAll: () => void } {
+  const main = tab.mainFrame()
+  const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
+  // The engine asks again and again as long as a question is open, so each of them is ended here.
+  const open: Array<(error: Error) => void> = []
+  const endAll = (): void => {
+    for (const reject of open.splice(0)) reject(new Error('Execution context was destroyed'))
+  }
+  let asked = 0
+  const broken = t.mock.method(main, 'evaluate', ((...args: unknown[]) => {
+    if (!Array.isArray(args[1]) || args[1][1] !== 'counted') return evaluate(...args)
+    asked++
+    const { promise, reject } = Promise.withResolvers()
+    open.push(reject)
+    if (answer === 'fails') endAll()
+    return promise
+  }) as Page['evaluate'])
+  t.after(() => {
+    endAll()
+    broken.mock.restore()
+  })
+  return { asked: () => asked, endAll }
+}
+
 for (const [what, answer] of [
   ['does not say', 'never'],
   ['fails to say', 'fails'],
 ] as const) {
+  test(`a press counts in a profile that does not ask when the page ${what} which texts it has`, async (t) => {
+    const acting = await startQuiet(t)
+    const { asked } = withoutCount(t, await acting.open(page('<textarea>draft</textarea><button id="go" type="button">Go</button>')), answer)
+    // The click leaves the focus on the button for the key.
+    for (const [n, action] of [GO, press('Enter')].entries()) {
+      const { mayHaveSent } = await acting.fails(404, 'element_not_found', [action, NONE])
+      assert.deepEqual([asked(), mayHaveSent], [n + 1, true])
+    }
+  })
+
   test(`a press goes on in a profile that does not ask when the page ${what} which texts it has`, async (t) => {
     const acting = await startQuiet(t)
     const tab = await acting.open(page('<textarea>draft</textarea><button id="go" type="button" onclick="document.body.dataset.count = Number(document.body.dataset.count ?? 0) + 1">Go</button>'))
-    const main = tab.mainFrame()
-    const evaluate = main.evaluate.bind(main) as (...args: unknown[]) => Promise<unknown>
-    // The engine asks again and again as long as a question is open, so each of them is ended here.
-    const open: Array<(error: Error) => void> = []
-    const endAll = (): void => {
-      for (const reject of open.splice(0)) reject(new Error('Execution context was destroyed'))
-    }
-    let asked = 0
-    const broken = t.mock.method(main, 'evaluate', ((...args: unknown[]) => {
-      if (!Array.isArray(args[1]) || args[1][1] !== 'counted') return evaluate(...args)
-      asked++
-      const { promise, reject } = Promise.withResolvers()
-      open.push(reject)
-      if (answer === 'fails') endAll()
-      return promise
-    }) as Page['evaluate'])
-    t.after(() => {
-      endAll()
-      broken.mock.restore()
-    })
+    const { asked, endAll } = withoutCount(t, tab, answer)
     for (const [n, action] of [GO, press('Enter')].entries()) {
       const began = performance.now()
       await acting.act([action], { timeoutMs: 15_000 })
       const took = performance.now() - began
       t.diagnostic(`${Math.round(took)} ms`)
       assert.ok(took < 8_000, `${took} ms`)
-      assert.deepEqual([asked, await tab.getAttribute('body', 'data-count')], [n + 1, String(n + 1)])
+      assert.deepEqual([asked(), await tab.getAttribute('body', 'data-count')], [n + 1, String(n + 1)])
     }
     endAll()
   })

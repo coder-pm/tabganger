@@ -553,7 +553,7 @@ export class Hand {
     for (const [n, point] of path.entries()) {
       const due = performance.now() + between(8, 20, this.#random) * this.#limits.pace
       await this.#step(() =>
-        this.#submits.input(async () => {
+        this.#submits.sendingInput(async () => {
           const moved = this.#pointer.move(point)
           // The page at the end of the way has to know. A frame on the way can hang.
           if (n === path.length - 1) return moved

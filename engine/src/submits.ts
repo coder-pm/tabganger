@@ -440,13 +440,18 @@ export class Submits {
   }
 
   /**
-   * The same for what can make a page send data without a form: a key, a press of the mouse button, a turn of the
-   * wheel, a choice and a file. A move of the mouse and a focus are none of these. `frame` is where it is done, if
-   * the call knows it from this alone. `sends` is what `sends` or `keySends` said about it.
+   * The same for what can make a page send data without a form: a move of the mouse, a key, a press of the mouse
+   * button, a turn of the wheel, a choice and a file. A focus is none of these. `frame` is where it is done, if the
+   * call knows it from this alone. `sends` is what `sends` or `keySends` said about it.
    */
   async sendingInput<T>(work: () => Promise<T>, { frame, sends = false }: { frame?: Frame | null; sends?: boolean } = {}): Promise<T> {
     if (frame) this.#sending.worksIn(frame)
     return this.#sending.input(() => this.input(work), sends)
+  }
+
+  /** The page has a file of the user. Many pages send it at once and often to a host for files. */
+  noteFile(): void {
+    this.#sending.notePress()
   }
 
   /** What a click at this point of the frame hits. */
@@ -463,19 +468,20 @@ export class Submits {
     return this.#search(this.#page.mainFrame(), { x: 0, y: 0 }, (frame) => callPage(frame, 'focused', key))
   }
 
-  /** Whether the press of what was found counts as sending. Never fails. */
+  /** Whether the press of what was found counts as sending. When the page does not say which texts it has, it can have one. Never fails. */
   async sends(hit: Hit): Promise<boolean> {
-    return isSending(this.asks ? hit : await this.#forNote(() => this.#count(hit)))
+    return isSending(this.asks ? hit : ((await this.#forNote(() => this.#count(hit))) ?? hit))
   }
 
-  /** The same for a key when nothing has looked at what it hits. */
+  /** The same for a key when nothing has looked at what it hits. Without an answer nobody knows, so the key counts. */
   async keySends(key: string): Promise<boolean> {
-    return isSending(await this.#forNote(async () => this.#count(await this.#searchFocus(key))))
+    const hit = await this.#forNote(async () => this.#count(await this.#searchFocus(key)))
+    return hit === null || isSending(hit)
   }
 
   /**
    * Looks at a press only for what an error would say about it. Whatever goes wrong here is no reason to hold the
-   * press. When the call has ended, the next step says so.
+   * press. When the call has ended, the next step says so. Null without an answer in time.
    */
   async #forNote(look: () => Promise<Hit>): Promise<Hit | null> {
     let hit: Hit | null = null
@@ -1134,8 +1140,8 @@ export class Submits {
   }
 }
 
-function isSending(hit: Hit | null): boolean {
-  return hit?.kind === 'submit' || hit?.kind === 'press'
+function isSending({ kind }: Hit): boolean {
+  return kind === 'submit' || kind === 'press'
 }
 
 /** What the question shows of all frames. */

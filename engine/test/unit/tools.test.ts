@@ -101,7 +101,8 @@ test('an error about the time says what to do without a field that the tools do 
 
 test('an agent reads once that a call may have sent data, whatever becomes of the message', () => {
   const sent = 'This call may have sent data to the site before that.'
-  const gone = 'The tab was closed. Open the page again and look whether the post is there before you send anything.'
+  const again = 'Open the page again and look whether the post is there before you send anything.'
+  const gone = `The tab was closed. ${again}`
   const kept = `Tab ${TAB} is still open. Read it before you repeat anything.`
   const stopped = 'Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.'
   const later = 'When Tabganger runs again, open the page and look whether the post is there before you send anything.'
@@ -119,11 +120,18 @@ test('an agent reads once that a call may have sent data, whatever becomes of th
     ['browser_missing', 'Install it.', 'No browser.'],
   ] as const) {
     const warned = `${message} ${MAY_HAVE_SENT}`
-    assert.equal(tell(code, warned, { mayHaveSent: true }), `${closed} ${sent} ${gone}`)
+    assert.equal(tell(code, warned, { mayHaveSent: true }), `${closed} ${sent} ${message === DEADLINE ? again : gone}`)
     assert.equal(tell(code, warned, { mayHaveSent: true, tabId: TAB }), `${open} ${sent} ${kept}`)
     // Without the field it reads as before.
     assert.deepEqual([tell(code, message, {}), tell(code, message, { tabId: TAB })], [closed, `${open} Tab ${TAB} is still open.`])
   }
+  // The engine has said it in its own words.
+  const took = 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.'
+  assert.equal(tell('page_changed', took, { mayHaveSent: true, tabId: TAB }), `${took} Tab ${TAB} is still open.`)
+  assert.equal(tell('page_changed', took, { mayHaveSent: true }), `${took} ${gone}`)
+  // The agent does not read these messages, so the tools say it.
+  assert.equal(tell('timeout', DEADLINE, { mayHaveSent: true, tabId: TAB }), `The call took too long. ${sent} ${kept}`)
+  assert.equal(tell('shutting_down', took, { mayHaveSent: true }), `${stopped} ${sent} ${later}`)
   const token = `The token was changed. ${MAY_HAVE_SENT}`
   assert.equal(tell('unauthorized', token, { mayHaveSent: true }), `${refused} ${sent} The tab may still be open. When the token works again, look whether the post is there before you send anything.`)
   assert.equal(tell('unauthorized', token, { mayHaveSent: true, tabId: TAB }), `${refused} ${sent} ${kept}`)

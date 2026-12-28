@@ -25,15 +25,48 @@ for (const [what, facts, counts] of [
   })
 }
 
+const pageAt = (url: string): Page => ({ url: () => url, mainFrame: () => null }) as unknown as Page
+const requestTo = (url: string, method = 'POST', resourceType = 'fetch'): Request =>
+  ({ method: () => method, resourceType: () => resourceType, isNavigationRequest: () => false, url: () => url }) as Request
+const nothing = (): Promise<void> => Promise.resolve()
+
+for (const [what, address, request, counts] of [
+  ['a post from a page without a site', 'about:blank', requestTo('https://example.net/'), true],
+  ['a post from a page of a blob', 'blob:https://example.com/1', requestTo('https://example.net/'), true],
+  ['a request that only reads from a page without a site', 'about:blank', requestTo('https://example.net/', 'GET'), false],
+  ['a beacon from a page without a site', 'about:blank', requestTo('https://example.net/', 'POST', 'ping'), false],
+  ['a post from a page with a site to another one', 'https://example.com/', requestTo('https://example.net/'), false],
+] as const) {
+  test(`${what} ${counts ? 'counts' : 'does not count'}`, async () => {
+    const sending = new Sending()
+    await sending.input(nothing, false)
+    sending.requested(pageAt(address), request)
+    assert.equal(sending.mayHaveSent, counts)
+  })
+}
+
 test('only a call with an input waits for what the page may still send, and not when it knows already', async () => {
-  const page = { url: () => 'https://example.com/' } as Page
-  const request = { method: () => 'POST', resourceType: () => 'fetch', isNavigationRequest: () => false, url: () => 'https://example.com/posts' } as Request
+  const [page, request] = [pageAt('https://example.com/'), requestTo('https://example.com/posts')]
   const sending = new Sending()
   sending.requested(page, request)
-  assert.deepEqual([sending.waitMs, sending.mayHaveSent], [0, false])
-  await sending.input(() => Promise.resolve(), false)
-  assert.ok(sending.waitMs > 0 && sending.waitMs <= 500, String(sending.waitMs))
+  assert.deepEqual([sending.waitMs(Infinity), sending.mayHaveSent], [0, false])
+  await sending.input(nothing, false)
+  const waitMs = sending.waitMs(Infinity)
+  assert.ok(waitMs > 0 && waitMs <= 500, String(waitMs))
   assert.equal(sending.mayHaveSent, false)
   sending.requested(page, request)
-  assert.deepEqual([sending.waitMs, sending.mayHaveSent], [0, true])
+  assert.deepEqual([sending.waitMs(Infinity), sending.mayHaveSent], [0, true])
+})
+
+test('the wait counts from the end of the last input and ends before the time that is left', async (t) => {
+  let now = 1_000
+  t.mock.method(performance, 'now', () => now)
+  const sending = new Sending()
+  await sending.input(() => {
+    now += 600
+    return Promise.resolve()
+  }, false)
+  assert.equal(sending.waitMs(Infinity), 500)
+  now += 100
+  assert.deepEqual([10_000, 400, 150, 0, -100].map((leftMs) => sending.waitMs(leftMs)), [400, 400, 150, 0, 0])
 })

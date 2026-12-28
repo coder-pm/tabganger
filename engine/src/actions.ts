@@ -407,6 +407,7 @@ export class Runner<T> {
         isAll
           ? 'The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else.'
           : 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.',
+        { mayHaveSent: true },
       )
     }
   }
@@ -501,6 +502,7 @@ export class Runner<T> {
           'The page took the file input away before the file reached it. Read the content, then decide how to go on.',
         )
       }
+      this.#tools.submits.noteFile()
     } catch (error) {
       await copies.drop()
       throw error instanceof ApiError && error.code === 'element_not_found' ? stale() : error

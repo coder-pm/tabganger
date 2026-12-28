@@ -20,10 +20,13 @@ export interface RequestFacts {
   url: string
 }
 
-/** Whether a request can carry a post of the user. `sites` are the registered names of the sites that the call worked on. */
+/**
+ * Whether a request can carry a post of the user. `sites` are the registered names of the sites that the call worked on.
+ * Without any, as in a window that a script wrote, nobody knows which site is a foreign one.
+ */
 export function canCarryPost({ method, resourceType, isNavigation, url }: RequestFacts, sites: ReadonlySet<string>): boolean {
   if (READS.has(method) || NO_POSTS.has(resourceType)) return false
-  if (isNavigation || CHANGES.has(method)) return true
+  if (isNavigation || CHANGES.has(method) || sites.size === 0) return true
   const site = registeredName(url)
   return site !== null && sites.has(site)
 }
@@ -43,15 +46,20 @@ export class Sending {
     return this.#hasPressed || this.#hasRequested
   }
 
-  /** How long the page can still send because of the last input. 0 when that would change nothing. */
-  get waitMs(): number {
-    return this.mayHaveSent ? 0 : Math.max(0, this.#lastInput + SEND_MS - performance.now())
+  /** How long the page can still send because of the last input, within the time that is left. 0 when that would change nothing. */
+  waitMs(leftMs: number): number {
+    return this.mayHaveSent ? 0 : Math.max(0, Math.min(leftMs, this.#lastInput + SEND_MS - performance.now()))
+  }
+
+  /** The page has something that counts like a press that sends. */
+  notePress(): void {
+    this.#hasPressed = true
   }
 
   /** Does something that can make the page send. `sends` says that it is a press that counts as sending. */
   async input<T>(work: () => Promise<T>, sends: boolean): Promise<T> {
     this.#lastInput = performance.now()
-    if (sends) this.#hasPressed = true
+    if (sends) this.notePress()
     try {
       return await work()
     } finally {

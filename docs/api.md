@@ -568,22 +568,26 @@ The second: a changed form that goes to a new tab, to another tab or to a window
 
 Another form of the same call can have been sent before an error. Then the error has `"submitted": true` beside its message. This goes for every error of a call after such a form, also for 504 `timeout` when the site takes long to answer. It also goes for 503 `shutting_down` when the engine stops and for 401 `unauthorized` when the token changes during the call. If a call ends while the page can't say whether it got the form that the user allowed, `submitted` is `true` too, because the form can be on its way. In a profile that does not ask, the engine knows this only of the button that `POST /tabs/{id}/form` presses. Read the page before you do anything else, because the same actions could send the form twice. If the tab was closed, open the page again and look there.
 
-A page can also send data without a form that the engine knows of. When that may have happened in a call that fails, the error has `"mayHaveSent": true` and its message says so at the end. Read the page before you repeat anything. This goes for every error of `POST /tabs/{id}/actions` and `POST /tabs/{id}/form` after one of these two things:
+A page can also send data without a form that the engine knows of. When that may have happened in a call that fails, the error has `"mayHaveSent": true` and its message says so at the end. An error whose own message already says that the page may have sent the text has the detail without the added sentences. Read the page before you repeat anything. This goes for every error of `POST /tabs/{id}/actions` and `POST /tabs/{id}/form` after one of these two things:
 
-- The call pressed what counts as sending: the button of a form, or what the user is asked about in [a press that sends no form](#a-press-that-sends-no-form). In a profile that does not ask, the same presses count and nobody is asked.
-- The page made a request that can carry a post after the first input of the call. An input is a key, a press of the mouse button, a turn of the wheel, a chosen option or a file. The request has another method than `GET`, `HEAD` or `OPTIONS`. It goes to the site of the page or of a frame that the call worked in, or it takes the tab to its next page, or its method is `PUT`, `PATCH` or `DELETE`. `www.example.com` and `api.example.com` are one site here. Beacons and the reports that a browser sends by itself do not count. A tab that the call opened counts like the page.
+- The call pressed what counts as sending: the button of a form, or what the user is asked about in [a press that sends no form](#a-press-that-sends-no-form). In a profile that does not ask, the same presses count and nobody is asked. A file that reached the page counts like such a press. When the page does not say in time what a press would send, the press counts.
+- The page made a request that can carry a post after the first input of the call. An input is a move of the mouse, a key, a press of the mouse button, a turn of the wheel, a chosen option or a file. The request has another method than `GET`, `HEAD` or `OPTIONS`. It goes to the site of the page or of a frame that the call worked in, or it takes the tab to its next page, or its method is `PUT`, `PATCH` or `DELETE`. A frame counts as one that the call worked in after a click, a key, a choice or a file in it. A window without a web address of its own, such as one that a script wrote, has no site. There every such request counts. `www.example.com` and `api.example.com` are one site here. Beacons and the reports that a browser sends by itself do not count. A tab that the call opened counts like the page.
 
-If the last input is less than half a second old and none of this has happened, the error waits until the half second is over. Many pages fetch a token first and send the data after that. A call that works does not wait and says nothing of this. The detail can be a false alarm, for example on a page that posts to its own site by itself all the time.
+If the last input is less than half a second old and none of this has happened, the error waits until the half second is over. Many pages fetch a token first and send the data after that. The error does not wait past the time limit of the call. The next call on the same tab waits until it has answered. A call that works does not wait and says nothing of this.
+
+The detail can be a false alarm. A site that counts clicks, reads its data with `POST`, saves a draft or asks for search hints with `POST` gives it after any input, and so does a page that posts to its own site by itself all the time. When the error has no `tabId`, the tab was closed, unless the error is 401 `unauthorized`. Open the page again and read it before you repeat anything.
 
 An error without `mayHaveSent` does not prove that nothing was sent. It does not tell of
 
 - data in the address of a `GET` request and data in a beacon
-- a click without a typed text whose script posts to another site with `POST`
-- a click without a typed text whose data goes out over a WebSocket
+- a typed text, a chosen option or a click without a typed text whose script posts to another site with `POST`
+- a typed text, a chosen option or a click without a typed text whose data goes out over a WebSocket
+- a click on a control that never counts as sending, such as one that opens a menu, whose script sends a typed text to another site or over a WebSocket
+- what a page sends at the moment it is left, from `pagehide` or `visibilitychange`. The browser does not tell of it.
 - a request of a service worker or a shared worker. The same goes for a request of a web worker or of a frame of another site when the window closes at once.
 - a form that a script sends into a new tab (`target="_blank"`) after a click without a typed text
 - what another tab or the opener of the window sends after the page told it to
-- what goes out more than half a second after the last input of a call that fails at once and what goes out after the end of any call
+- what goes out more than half a second after the last input of a call that fails at once, what goes out after the time limit of a call and what goes out after the end of any call
 - what a new tab sends in its very first moment, before the engine knows the tab
 - a request after a click without a typed text while the page hangs. The browser tells of the request only when the page goes on.
 

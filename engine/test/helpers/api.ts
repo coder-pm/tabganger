@@ -28,7 +28,7 @@ export interface Failure {
   headless?: true
 }
 
-/** What an error with `mayHaveSent` has behind its own words. */
+/** What an error with `mayHaveSent` has behind its own words, unless these say it already. */
 export const MAY_HAVE_SENT = 'This call may have sent data to the site before that. Read the content of the page before you repeat anything.'
 
 interface CallOptions {
@@ -132,8 +132,8 @@ export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: num
     assert.match(message, / This call had sent a form before that\. Read the content of the page before you do anything else\.$/)
     assert.doesNotMatch(message, /[Nn]othing was|again/)
   }
-  // Its own words stay in front.
-  if (mayHaveSent) assert.ok(message.endsWith(`. ${MAY_HAVE_SENT}`), message)
+  // Its own words stay in front. It says it once.
+  if (mayHaveSent) assert.ok(message.endsWith(`. ${MAY_HAVE_SENT}`) !== message.includes('may have sent it.'), message)
   else assert.ok(!message.includes('may have sent data'), message)
   assert.ok(results === undefined || (Array.isArray(results) && results.length === index))
 }

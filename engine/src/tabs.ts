@@ -46,6 +46,8 @@ const CLOSED_SIGN_MS = 250
 /** What an action may still need to end after the time it waits for its element. */
 const LEFTOVER_MS = 1_000
 const HANDLES_LIMIT_MS = 1_000
+/** An error that waits for the page leaves this much of the time of the call, for the end of the call and its answer. */
+const ANSWER_MS = 100
 
 /** After these the tab stays open: the user has to do something there, or it has another page to look at. */
 const KEEPS_TAB = new Set<ApiErrorCode>(['login_required', 'challenge_required', 'page_changed'])
@@ -513,7 +515,7 @@ export class Tabs {
         const hasSent = Boolean(await tab.submits?.hasSent())
         const error = hasSent ? toApiError(cause).afterSubmit() : cause
         // Not as a step: when the call has ended, that would fail at once with another error.
-        if (!hasSent) await sleep(sending.waitMs)
+        if (!hasSent) await sleep(sending.waitMs(job.remainingMs - ANSWER_MS))
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
         if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
         // The page can still send a form because of the last input, and so can one that comes now. The guard waits for

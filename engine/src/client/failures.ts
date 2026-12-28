@@ -70,11 +70,12 @@ interface Context {
 /** For an error that the engine answered. */
 export function failed(tool: ToolName, answered: Failure, { actions, browser, visible }: Context): ToolError {
   const failure = withoutWarning(answered)
+  const isTold = tellsItself(answered)
   if (failure.code === 'forbidden') return new ToolError(NOT_TABGANGER)
   const isAct = tool === 'act'
   const { results, happened } = isAct ? failure : {}
   const { own, page } = actionLines(results, actions, visible, happened)
-  const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutSending(failure), aboutTab(failure)]
+  const texts = [isAct ? whichFailed(failure) : '', messageOf(failure, visible), sentenceFor(failure, browser), aboutSending(failure, isTold), aboutTab(failure, isTold)]
   const lines = [...own, texts.filter((text) => text !== '').join(' ')]
   return new ToolError(page.length === 0 ? lines.join('\n') : result(lines, fitted(page)))
 }
@@ -85,18 +86,33 @@ function withoutWarning(failure: Failure): Failure {
   return mayHaveSent && message.endsWith(WARNING) ? { ...failure, message: message.slice(0, -WARNING.length) } : failure
 }
 
+/** Whether the agent reads in the message of the engine itself that data may have gone out. Then nothing says it again. */
+function tellsItself(answered: Failure): boolean {
+  const { message, mayHaveSent = false } = answered
+  return mayHaveSent && !message.endsWith(WARNING) && isShown(answered)
+}
+
 function whichFailed({ index, results }: Failure): string {
   if (results !== undefined) return `Action ${results.length + 1} failed.`
   return index === undefined ? '' : `Nothing was done. Action ${index + 1} is not valid.`
 }
 
-/** The message of the engine, unless it names something that the tools do not have. */
-function messageOf({ code, message, tabId, submitted = false }: Failure, visible: Visible): string {
+/** Whether the agent reads the message of the engine. */
+function isShown({ code, message, submitted = false }: Failure): boolean {
   // What the server says about these is all that the agent needs. The engine would tell it to do the work of the user.
-  if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return ''
+  if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return false
   // It names a header. After a form it says that the form was sent.
-  if (code === 'unauthorized' && !submitted) return ''
-  if (message === DEADLINE) return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
+  if (code === 'unauthorized' && !submitted) return false
+  return message !== DEADLINE
+}
+
+/** The message of the engine, unless it names something that the tools do not have. */
+function messageOf(failure: Failure, visible: Visible): string {
+  const { code, message, tabId } = failure
+  if (!isShown(failure)) {
+    if (message !== DEADLINE) return ''
+    return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
+  }
   return [oneLine(withoutTime(message), MAX_MESSAGE, visible), insteadOf(code, message)].filter((text) => text !== '').join(' ')
 }
 
@@ -146,19 +162,21 @@ function sentenceFor({ code, submitted = false, headless = false }: Failure, bro
 }
 
 /** A form that went out says more, so nothing is said about other data then. */
-function aboutSending({ code, submitted = false, mayHaveSent = false }: Failure): string {
-  if (submitted || !mayHaveSent) return ''
+function aboutSending({ code, submitted = false, mayHaveSent = false }: Failure, isTold: boolean): string {
+  if (submitted || !mayHaveSent || isTold) return ''
   // The tabs are closed then, so nothing else says what to do.
   return code === 'shutting_down' ? `${MAY_HAVE_SENT} When Tabganger runs again, open the page and look whether the post is there before you send anything.` : MAY_HAVE_SENT
 }
 
-function aboutTab({ code, tabId, submitted = false, mayHaveSent = false }: Failure): string {
+function aboutTab({ code, message, tabId, submitted = false, mayHaveSent = false }: Failure, isTold: boolean): string {
   if (code === 'shutting_down') return ''
-  if (tabId !== undefined) return `Tab ${tabId} is still open.${mayHaveSent && !submitted ? ' Read it before you repeat anything.' : ''}`
+  if (tabId !== undefined) return `Tab ${tabId} is still open.${mayHaveSent && !submitted && !isTold ? ' Read it before you repeat anything.' : ''}`
   if (!submitted && !mayHaveSent) return ''
   // The one answer that can leave a tab open without its id.
   if (code === 'unauthorized') return 'The tab may still be open. When the token works again, look whether the post is there before you send anything.'
-  return 'The tab was closed. Open the page again and look whether the post is there before you send anything.'
+  const look = 'Open the page again and look whether the post is there before you send anything.'
+  // What stands for that message has said already that the tab was closed.
+  return message === DEADLINE ? look : `The tab was closed. ${look}`
 }
 
 function seconds(ms: number): string {

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { startActing } from '../helpers/acting.ts'
-import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { bodies, brief, click, page, run, type } from '../helpers/presses.ts'
 
-const TOOK = `The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else. ${MAY_HAVE_SENT}`
-const TOOK_LATER = `The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else. ${MAY_HAVE_SENT}`
+const TOOK = 'The page took the text at a line break and may have sent it. The rest was not typed. Read the content of the page before you do anything else.'
+const TOOK_LATER = 'The page took a part of the text after it was typed and may have sent it. All of it was typed. Read the content of the page before you do anything else.'
 const EVENTS = `const events = []; for (const kind of ['keydown', 'keypress', 'keyup']) addEventListener(kind, (event) => { events.push(kind + ' ' + event.key); by('events').textContent = events.join(', ') }, true)`
 const AREA = '<textarea id="text"></textarea><p id="events"></p><button id="post">Post</button>'
 const EDITOR = '<div id="text" contenteditable style="min-height:20px"></div><button id="post">Post</button>'
@@ -36,8 +35,8 @@ test('typing stops when the page takes the text at a line break', async (t) => {
     await t.test(what, async () => {
       const posts = acting.site.posts.length
       const tab = await acting.openNext(path)
-      const { message, index, tabId } = await acting.fails(409, 'page_changed', [type('#text', 'one\ntwo')])
-      assert.deepEqual([message, index, tabId], [TOOK, 0, acting.tabId])
+      const { message, mayHaveSent, index, tabId } = await acting.fails(409, 'page_changed', [type('#text', 'one\ntwo')])
+      assert.deepEqual([message, mayHaveSent, index, tabId], [TOOK, true, 0, acting.tabId])
       assert.ok(!(await tab.content()).includes('two'))
       assert.deepEqual(bodies(acting).slice(posts), [sent])
       const [question] = await run(acting, [click('#post')], [false], 403)
@@ -47,8 +46,8 @@ test('typing stops when the page takes the text at a line break', async (t) => {
   }
   await t.test('a call that fills a form', async () => {
     await acting.openNext(page(AREA, `by('text').oninput = () => { ${empties} }`))
-    const { message, index } = await acting.formFails(409, 'page_changed', { fields: [{ selector: '#text', value: 'one\ntwo' }] })
-    assert.deepEqual([message, index], [TOOK, 0])
+    const { message, mayHaveSent, index } = await acting.formFails(409, 'page_changed', { fields: [{ selector: '#text', value: 'one\ntwo' }] })
+    assert.deepEqual([message, mayHaveSent, index], [TOOK, true, 0])
   })
   await t.test('and the question shows no value for a field that is empty', async () => {
     await acting.openNext(page(AREA, `by('text').oninput = () => { ${empties} }`))
@@ -110,8 +109,8 @@ test('typing stops at the next line break when the page takes the text a moment 
     await t.test(`${ms} ms`, async () => {
       const posts = acting.site.posts.length
       await acting.openNext(editor(ms))
-      const { message } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line\nthird line')])
-      assert.equal(message, TOOK)
+      const { message, mayHaveSent } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line\nthird line')])
+      assert.deepEqual([message, mayHaveSent], [TOOK, true])
       assert.deepEqual(bodies(acting).slice(posts), ['first line'])
     })
   }
@@ -127,8 +126,8 @@ test('typing stops at the next line break when the page takes the text a moment 
       }`,
     )
     await acting.openNext(atNextKey)
-    const { message } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
-    assert.equal(message, TOOK_LATER)
+    const { message, mayHaveSent } = await acting.fails(409, 'page_changed', [type('#text', 'first line\nsecond line')])
+    assert.deepEqual([message, mayHaveSent], [TOOK_LATER, true])
     const [question] = await run(acting, [click('#post')], [false], 403)
     assert.deepEqual([question?.fields[0]?.byAgent, question?.fields[0]?.taken], [true, true])
   })
@@ -169,8 +168,8 @@ test('typing stops when a later line has the letters of the line that the page t
       await t.test(`${what}, ${lines.slice(0, 2).join(' and ')}`, async () => {
         const posts = acting.site.posts.length
         await acting.openNext(path)
-        const { message } = await acting.fails(409, 'page_changed', [type('#text', lines.join('\n'))])
-        assert.equal(message, TOOK)
+        const { message, mayHaveSent } = await acting.fails(409, 'page_changed', [type('#text', lines.join('\n'))])
+        assert.deepEqual([message, mayHaveSent], [TOOK, true])
         assert.deepEqual(bodies(acting).slice(posts), lines.slice(0, 1))
       })
     }

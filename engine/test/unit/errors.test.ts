@@ -47,6 +47,11 @@ test('a warning about data that may have gone out keeps the whole message', () =
   const cut = new ApiError('page_changed', 'The page has changed. Nothing was sent. Try again.').afterSubmit()
   assert.equal(cut.message, 'The page has changed. This call had sent a form before that. Read the content of the page before you do anything else.')
   assert.equal(cut.details.mayHaveSent, undefined)
+  const told = new ApiError('page_changed', 'The page took the text and may have sent it. The rest was not typed.', { index: 1, mayHaveSent: true })
+  const same = told.afterMaybeSending()
+  assert.deepEqual([same.message, same.details], [told.message, told.details])
+  // A form that went out says more.
+  assert.deepEqual(told.afterSubmit().details, { index: 1, submitted: true })
   const ended = new EndedError('client_gone', 'internal', 'The client closed the connection.').afterMaybeSending()
   assert.ok(ended instanceof EndedError)
   assert.equal(ended.reason, 'client_gone')
