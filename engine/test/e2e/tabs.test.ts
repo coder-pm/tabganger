@@ -508,6 +508,15 @@ for (const [what, errorStatus, code, end] of [
   ['closing the profile', 404, 'tab_not_found', ({ engine, profileId }) => engine.ok({ type: 'profile.close', profileId })],
   ['deleting the profile', 404, 'tab_not_found', ({ engine, profileId }) => engine.ok({ type: 'profiles.delete', profileId })],
   ['the browser ending by itself', 502, 'browser_ended', ({ engine, profileId }) => process.kill(engine.profile(profileId)?.pid ?? 0, 'SIGTERM')],
+  [
+    'the user quitting the browser',
+    502,
+    'browser_ended',
+    async ({ engine, profileId }) => {
+      const browser = await engine.context(profileId).browser()?.newBrowserCDPSession()
+      void browser?.send('Browser.close').catch(() => {})
+    },
+  ],
 ] as Array<[string, number, string, (setup: Setup) => unknown]>) {
   test(`${what} ends its tabs and their calls`, async (t) => {
     // A browser that is ended from outside can't remove its own temporary files. Here they go with

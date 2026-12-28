@@ -274,6 +274,8 @@ export class PatchrightSession implements BrowserSession {
   readonly #userDataDir: string
   readonly #downloadsDir: string
   readonly #ended: Promise<void>
+  /** Settles when the browser has reported its end. Its process can still be there. */
+  readonly #over: Promise<void>
   /** Fires when the browser process is gone. */
   readonly #gone = new AbortController()
   readonly #saving = new Set<Promise<void>>()
@@ -317,8 +319,10 @@ export class PatchrightSession implements BrowserSession {
     this.#downloadsDir = options.downloadsDir
     // The context reports its end a moment before the process is gone. A new browser on the same
     // folder must wait for the process.
-    this.#ended = ended.then(async () => {
+    this.#over = ended.then(() => {
       this.#isOver = true
+    })
+    this.#ended = this.#over.then(async () => {
       await waitForExit(pid)
       this.#gone.abort(new Error('the browser has ended'))
       await removeFolder(downloadsPath)
@@ -417,11 +421,15 @@ export class PatchrightSession implements BrowserSession {
     if (this.#isOver) return true
     if (!this.#browser) return false
     let isRefused = false
-    const asking = this.#browser.send('Browser.getVersion').catch(() => {
-      isRefused = true
+    // A browser that the user quits closes its tabs first and still answers for a moment. So an answer does not say
+    // that it lives. Only a refusal or the news of its end ends the wait.
+    const refusal = new Promise<void>((resolve) => {
+      this.#browser?.send('Browser.getVersion').catch(() => {
+        isRefused = true
+        resolve()
+      })
     })
-    await within(asking, ENDED_MS)
-    // The answer can have crossed with the news of the end.
+    await within(Promise.race([refusal, this.#over]), ENDED_MS)
     return !this.isClosing && (this.#isOver || isRefused)
   }
 
