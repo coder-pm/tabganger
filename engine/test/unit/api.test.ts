@@ -8,8 +8,10 @@ import { basename, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import Fastify from 'fastify'
 import { ApiError, EndedError } from '../../src/api/errors.ts'
 import type { ApiHost } from '../../src/api/routes.ts'
+import { addRoutes } from '../../src/api/routes.ts'
 import { ApiServer } from '../../src/api/server.ts'
 import type { EngineConfig } from '../../src/engine.ts'
 import { EngineError } from '../../src/errors.ts'
@@ -314,23 +316,44 @@ test('no call takes a setting of the user', async (t) => {
   const { engine, agent } = await setup(t, { approve: 'allow' })
   const id = await engine.create('work')
   const url = 'http://127.0.0.1/'
-  const calls: Array<[string, string, object]> = [
+  /** Every call of the API with a body that it takes. */
+  const calls: Array<[string, string, object?]> = [
+    ['GET', '/status'],
+    ['GET', '/profiles'],
     ['POST', '/profiles', { name: 'x' }],
-    ['PATCH', `/profiles/${id}`, { name: 'x' }],
-    ['DELETE', `/profiles/${id}`, {}],
-    ['POST', `/profiles/${id}/tabs`, { url }],
-    ['DELETE', '/tabs/t_example', {}],
-    ['POST', '/tabs/t_example/navigate', { url }],
-    ['POST', '/tabs/t_example/actions', WAIT],
-    ['POST', '/tabs/t_example/form', { fields: [{ ref: 'e1', value: 'x' }] }],
-    ['POST', '/tabs/t_example/capture', { format: 'png' }],
+    ['PATCH', '/profiles/:id', { name: 'x' }],
+    ['DELETE', '/profiles/:id', {}],
+    ['GET', '/profiles/:id/tabs'],
+    ['POST', '/profiles/:id/tabs', { url }],
+    ['DELETE', '/tabs/:id', {}],
+    ['GET', '/tabs/:id/content'],
+    ['POST', '/tabs/:id/navigate', { url }],
+    ['POST', '/tabs/:id/actions', WAIT],
+    ['POST', '/tabs/:id/form', { fields: [{ ref: 'e1', value: 'x' }] }],
+    ['POST', '/tabs/:id/capture', { format: 'png' }],
     ['POST', '/capture', { url, format: 'png', profile: id }],
   ]
   // A call that is added later has to be in the list.
-  const routes = readFileSync(join(import.meta.dirname, '../../src/api/routes.ts'), 'utf8')
-  assert.equal(routes.match(/^ {2}api\.(post|patch|delete|put)\b/gm)?.length, calls.length)
+  const routes: string[] = []
+  const server = Fastify({ exposeHeadRoutes: false })
+  server.addHook('onRoute', ({ method, url }) => void routes.push(...[method].flat().map((one) => `${one} ${url}`)))
+  addRoutes(server, { limits: DEFAULT_LIMITS } as unknown as ApiHost)
+  assert.deepEqual(routes.sort(), calls.map(([method, route]) => `${method} ${route}`).sort())
+  // The server itself adds no other call.
+  const text = readFileSync(join(import.meta.dirname, '../../src/api/server.ts'), 'utf8')
+  assert.equal(text.split('addRoutes(').length, 2)
+  assert.equal(text.match(/(?<!Promise)\.(get|post|put|patch|route|all)\(.*/g), null)
+
+  const pathOf = (route: string): string => route.replace(':id', route.startsWith('/tabs') ? 't_example' : id)
   const settings = { askBeforeSubmit: false, headless: true, token: 'x'.repeat(40), port: 7718, defaultProfile: id, captureDir: '/tmp' }
-  for (const [method, path, body] of calls) {
+  for (const [method, route, body] of calls) {
+    const path = pathOf(route)
+    if (method === 'GET') {
+      const answer = await agent.call(method, path)
+      assert.equal(answer.status, route.startsWith('/tabs') ? 404 : 200, path)
+      assert.ok(!JSON.stringify([...answer.headers, answer.body]).includes(TOKEN), path)
+      continue
+    }
     for (const [name, value] of Object.entries(settings)) {
       const { message } = await agent.fails(400, 'bad_request', method, path, { body: { ...body, [name]: value } })
       assert.match(message, /a field this call does not take/, `${method} ${path} ${name}`)

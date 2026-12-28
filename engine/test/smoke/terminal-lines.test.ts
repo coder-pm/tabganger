@@ -52,6 +52,13 @@ async function idOf(terminal: TerminalProcess, name: string): Promise<string> {
   return id
 }
 
+/** A file that puts the engine into this folder before it starts. */
+function startIn(t: TestContext, folder: string): string {
+  const file = join(tempDir(t), 'start-in.mjs')
+  writeFileSync(file, `process.chdir(${JSON.stringify(folder)})\n`)
+  return file
+}
+
 /** Lets an agent ask to rename the profile. Returns what comes of it. */
 function askToRename(terminal: TerminalProcess, from: string, to: string, signal?: AbortSignal): Promise<number | string> {
   return terminal.agent.call('PATCH', `/profiles/${from}`, { body: { name: to }, ...(signal ? { signal } : {}) }).then(
@@ -178,6 +185,32 @@ test('a profile is deleted with its folder when its name is typed again', async 
   assert.equal(existsSync(folder), false)
 })
 
+test('the name confirms a delete in any case of its letters', async (t) => {
+  const terminal = await setUp(t)
+  await startDelete(terminal)
+  await read()
+  await terminal.answers('WORK', 'The profile work is deleted.\n')
+  assert.deepEqual(await names(terminal), [])
+})
+
+test('the id confirms a delete that named the id and no other', async (t) => {
+  const terminal = await setUp(t)
+  // The first character of the name shows as a blank and has no key.
+  const name = '\u3164 lab-a'
+  assert.equal((await terminal.agent.call('POST', '/profiles', { body: { name } })).status, 201)
+  const id = await idOf(terminal, name)
+  const text = await terminal.answers(`profile delete ${id}`, 'Any other line leaves it as it is.\n')
+  assert.match(text, /with its logins\. Type its id again to delete it\. /)
+  await read()
+  await terminal.answers(id, 'is deleted.\n')
+  assert.deepEqual(await names(terminal), ['work'])
+
+  await startDelete(terminal)
+  await read()
+  await terminal.answers(await idOf(terminal, 'work'), `Nothing was deleted. ${NOT_RUN}`)
+  assert.deepEqual(await names(terminal), ['work'])
+})
+
 test('a line that comes together with the question deletes nothing and the question stays', async (t) => {
   const terminal = await setUp(t)
   await terminal.answers(['profile delete work', 'work'], `Any other line leaves it as it is.\n${TOO_FAST}`)
@@ -221,6 +254,19 @@ test('stop is not held up by a question of the terminal', async (t) => {
   assert.match(readFileSync(join(terminal.dataDir, 'profiles.json'), 'utf8'), /"name": "work"/)
 })
 
+test('a stop from outside ends the question of the terminal first', async (t) => {
+  for (const [what, stop] of [
+    ['the end of the input', ({ child }: TerminalProcess) => void child.stdin.end()],
+    ['Ctrl+C', ({ child }: TerminalProcess) => void child.kill('SIGINT')],
+  ] as const) {
+    const terminal = await setUp(t)
+    await startDelete(terminal)
+    stop(terminal)
+    assert.deepEqual(await terminal.exited, CLEAN, what)
+    assert.ok(terminal.stdout.endsWith('\nNothing was deleted.\nTabganger is stopping. It closes its browsers first.\n'), `${what}: ${terminal.stdout}`)
+  }
+})
+
 test('an answer to an agent is not held up by a question of the terminal', async (t) => {
   const terminal = await setUp(t, ['work', 'lab-a'])
   for (const [n, [word, result]] of ([['deny', 'approval_denied'], ['allow', 200]] as const).entries()) {
@@ -242,6 +288,17 @@ test('a question that nobody confirms ends by itself', async (t) => {
   assert.deepEqual(await names(terminal), ['work'])
 })
 
+test('each question of the terminal has its whole time', async (t) => {
+  const terminal = await setUp(t, ['work'], { overrides: { confirmMs: 4_000 } })
+  await startDelete(terminal)
+  await sleep(2_500)
+  await terminal.answers('no', `Nothing was deleted. ${NOT_RUN}`)
+  await startDelete(terminal)
+  // By now the time of the first question is over.
+  await sleep(2_500)
+  await terminal.answers('work', 'The profile work is deleted.\n')
+})
+
 test('a profile with the name of a command is deleted by that name', async (t) => {
   const terminal = await setUp(t, ['stop', 'allow 1'])
   await startDelete(terminal, 'stop')
@@ -256,12 +313,18 @@ test('a profile with the name of a command is deleted by that name', async (t) =
 test('a profile that got another name in the meantime is not deleted', async (t) => {
   const terminal = await setUp(t)
   // Both lines run before the engine has taken the first one.
-  await terminal.answers(['profile rename work to lab', 'profile delete work'], /Any other line leaves it as it is\.\n[\s\S]*is now called lab/)
-  await terminal.answers('profile list', NOT_RUN)
+  const asks = 'Any other line leaves it as it is.\n'
+  const question = await terminal.answers(['profile rename work to lab', 'profile delete work'], asks)
+  assert.ok(question.endsWith(asks), question)
+  const ended = await terminal.answers('profile list', 'is now called lab')
+  assert.ok(ended.startsWith(`Nothing was deleted. ${NOT_RUN}The profile work is now called lab.`), ended)
   assert.deepEqual(await names(terminal), ['lab'])
-  await terminal.answers(['profile rename lab to work', 'profile delete lab'], /Any other line leaves it as it is\.\n[\s\S]*is now called work/)
+  await terminal.answers(['profile rename lab to work', 'profile delete lab'], asks)
+  await waitFor('the new name', async () => (await names(terminal))[0] === 'work')
   await read()
-  await terminal.answers('lab', 'The profile has another name now or is gone. Nothing was deleted.\n')
+  // The reply that waited comes first.
+  const refused = await terminal.answers('lab', 'The profile has another name now or is gone. Nothing was deleted.\n')
+  assert.match(refused, /^The profile lab is now called work\. .*\nThe profile has another name now/)
   assert.deepEqual(await names(terminal), ['work'])
 })
 
@@ -320,6 +383,23 @@ test('the log is not printed below a question of the terminal', async (t) => {
   await terminal.answers('no', /^Nothing was deleted\. .*\nActivity log: .*\n {2}\| \{"profile":"Type yes"\}\n$/)
 })
 
+test('a reply is not printed below a question of the terminal', async (t) => {
+  const terminal = await setUp(t)
+  for (const [command, state, reply] of [
+    ['open', 'running', 'The window of the profile work is open.'],
+    ['close', 'stopped', 'The profile work is closed.'],
+  ] as const) {
+    const question = await terminal.answers([`profile ${command} work`, 'token new'], 'leaves the token as it is.\n')
+    assert.ok(question.endsWith('leaves the token as it is.\n'), question)
+    const before = terminal.stdout.length
+    await waitFor(state, async () => ((await terminal.agent.call('GET', '/profiles')).body as { profiles: Array<{ status: string }> }).profiles[0]?.status === state)
+    // The reply comes a moment after the state.
+    await sleep(500)
+    assert.equal(terminal.stdout.slice(before), '')
+    assert.equal(await terminal.answers('no', `${reply}\n`), `The token stays as it was. ${NOT_RUN}${reply}\n`)
+  }
+})
+
 /** Waits until the engine has this many questions behind it, of which some have ended. The log tells. */
 async function asked({ dataDir }: TerminalProcess, count: number, ended = 0): Promise<void> {
   await waitFor(`question ${count}`, () => {
@@ -357,6 +437,32 @@ test('a new token takes a second line and ends the calls with the old one', asyn
   assert.ok(!terminal.stdout.includes(token))
   assert.deepEqual(readdirSync(terminal.dataDir).filter((name) => name.startsWith('api-token')), ['api-token'])
   assert.match(await mcp.ok('profiles'), /work/)
+})
+
+test('a start that waited for the data folder has the token of the file', async (t) => {
+  const first = await setUp(t)
+  const terminal = new TerminalProcess(t, { dataDir: first.dataDir })
+  await terminal.shows('Waiting for it to end')
+  await startToken(first)
+  await read()
+  await first.answers('token new', 'There is a new token.')
+  first.type('stop')
+  await first.exited
+  await terminal.ready()
+  const token = tokenIn(first)
+  assert.notEqual(token, TOKEN)
+  const before = terminal.stdout.length
+  await terminal.answers(['token show', 'nonsense'], 'There is no such command.')
+  assert.equal(terminal.stdout.slice(before).replace(/There is no such command.*\n/, ''), `${token}\nThe token stays in this window until you clear the window.\n`)
+  assert.equal(await status(terminal, token), 200)
+})
+
+test('another line with the word token makes no new token', async (t) => {
+  const terminal = await setUp(t)
+  await startToken(terminal)
+  await read()
+  await terminal.answers('token show', `The token stays as it was. ${NOT_RUN}`)
+  assert.deepEqual([tokenIn(terminal), await status(terminal)], [TOKEN, 200])
 })
 
 test('a token file that can not be replaced leaves the old token', async (t) => {
@@ -456,6 +562,17 @@ test('the user sets the default profile and status follows it', async (t) => {
   await terminal.answers('status', '\nDefault profile: none\n')
 })
 
+test('the end of the default profile is said once', async (t) => {
+  const terminal = await setUp(t)
+  await terminal.answers('default work', 'The default profile is now work.')
+  await startDelete(terminal)
+  await read()
+  await terminal.answers('work', 'The profile work is deleted.\n')
+  await terminal.answers('profile create lab-a', 'The profile lab-a is there.')
+  await terminal.answers('status', '\nDefault profile: none\n')
+  assert.equal(terminal.stdout.split('There is no default profile any more, because it was deleted.\n').length, 2)
+})
+
 test('the user sets the screenshot folder and status shows it', async (t) => {
   const home = tempDir(t)
   const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home } })
@@ -482,6 +599,39 @@ test('the user sets the screenshot folder and status shows it', async (t) => {
   await terminal.answers('status', `\nScreenshot folder: ${usual}\n`)
 })
 
+test('a screenshot folder can be typed as a shell writes it', async (t) => {
+  const [home, here] = [tempDir(t), tempDir(t)]
+  const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home }, first: startIn(t, here) })
+  for (const folder of ['"~/my shots"', '~/my\\ shots']) {
+    await terminal.answers(`captures ${folder}`, `Screenshot folder: ${home}/my shots\n`)
+  }
+  for (const [folder, answer] of [
+    ['~/up\x1b[A', "This line holds a character that can't stand in the name of a folder, for example from an arrow key. Type `captures` with the folder again.\n"],
+    ['~nobody/x', 'Tabganger does not know the home folder of another user. Type `captures` with the whole path.\n'],
+    ["''", 'Type `captures` with a folder, for example `captures ~/Pictures/work`, or type `captures default`.\n'],
+  ] as const) {
+    await terminal.answers(`captures ${folder}`, answer)
+  }
+  await terminal.answers('status', `\nScreenshot folder: ${home}/my shots\n`)
+  assert.deepEqual([readdirSync(home), readdirSync(here)], [['my shots'], []])
+})
+
+test('of several screenshot folders the last one that was typed stays', async (t) => {
+  const root = tempDir(t)
+  const terminal = await setUp(t, [])
+  for (let round = 1; round <= 4; round++) {
+    const folders = [1, 2, 3, 4, 5].map((n) => join(root, `round-${round}`, `shots-${n}`))
+    const before = terminal.stdout.length
+    terminal.type(...folders.map((folder) => `captures ${folder}`))
+    const shown = await waitFor('five answers', () => {
+      const lines = terminal.stdout.slice(before).match(/^Screenshot folder: .*\n/gm) ?? []
+      return lines.length === folders.length ? lines : null
+    })
+    assert.deepEqual(shown, folders.map((folder) => `Screenshot folder: ${folder}\n`))
+    await terminal.answers('status', `\nScreenshot folder: ${folders.at(-1)}\n`)
+  }
+})
+
 test('the start takes a default profile and a screenshot folder', async (t) => {
   const first = await setUp(t, ['work', 'my lab'])
   first.type('stop')
@@ -492,6 +642,24 @@ test('the start takes a default profile and a screenshot folder', async (t) => {
   assert.ok(statSync(folder).isDirectory())
   terminal.type('stop')
   assert.deepEqual(await terminal.exited, CLEAN)
+})
+
+test('a tilde in --capture-dir is the home folder', async (t) => {
+  const [home, here] = [tempDir(t), tempDir(t)]
+  const terminal = await setUp(t, [], { env: { HOME: home, USERPROFILE: home }, first: startIn(t, here), args: ['--capture-dir=~/shots'] })
+  await terminal.answers('status', `\nScreenshot folder: ${home}/shots\n`)
+  assert.deepEqual(readdirSync(here), [])
+})
+
+test('a value that begins with a dash is taken behind an equals sign', async (t) => {
+  const none = new TerminalProcess(t, { args: ['--default-profile=-x'] })
+  assert.deepEqual(await none.exited, REFUSED)
+  assert.equal(none.stderr, 'There is no profile with the name given in --default-profile. Choose another one or leave the option out.\n')
+
+  const here = tempDir(t)
+  const terminal = await setUp(t, [], { first: startIn(t, here), args: ['--capture-dir=-x'] })
+  await terminal.answers('status', `\nScreenshot folder: ${here}/-x\n`)
+  assert.ok(statSync(join(here, '-x')).isDirectory())
 })
 
 test('a default profile that is not there ends the start before the API opens', async (t) => {

@@ -10,6 +10,8 @@ import { DataLock } from '../../src/lock.ts'
 import { dataPaths } from '../../src/paths.ts'
 import { ProfileStore } from '../../src/profiles.ts'
 import type { ProfileView } from '../../src/protocol.ts'
+import { replaceToken } from '../../src/token-file.ts'
+import { Agent } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver, fakePage } from '../helpers/fake-driver.ts'
@@ -504,4 +506,21 @@ test('a standalone engine refuses a folder that the app took while it waited for
   writeFileSync(managedMarker, '')
   lock.release()
   await starting
+})
+
+test('an engine that waited for the data folder takes the token that the file holds then', async (t) => {
+  const dataDir = tempDir(t)
+  const { tokenFile } = dataPaths(dataDir)
+  writeFileSync(tokenFile, `${TOKEN}\n`, { mode: 0o600 })
+  const first = await new TestEngine(t, new FakeDriver(), dataDir, { tokenFile }).start()
+  const second = new TestEngine(t, new FakeDriver(), dataDir, { tokenFile })
+  const starting = second.start()
+  await sleep(50)
+  const token = 'new-token-9876543210-9876543210-9876543210'
+  replaceToken(tokenFile, token)
+  await first.engine.stop()
+  await starting
+  const agent = new Agent(second.state.api.port)
+  const [old, held] = [await agent.call('GET', '/status', { token: TOKEN }), await agent.call('GET', '/status', { token })]
+  assert.deepEqual([old.status, held.status], [401, 200])
 })

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { checkDataFolder } from '../../src/data-folder.ts'
 import { dataPaths } from '../../src/paths.ts'
 import { tempDir } from '../helpers/cleanup.ts'
+import { TOKEN } from '../helpers/environment.ts'
 import { FakeDriver } from '../helpers/fake-driver.ts'
 import { TestEngine } from '../helpers/in-process.ts'
 
@@ -45,7 +46,8 @@ for (const managed of [true, false]) {
 
 test('files that can be there before the first start do not make a folder foreign', async (t) => {
   const dataDir = tempDir(t)
-  for (const name of ['api-token', 'my-token', '.DS_Store']) writeFileSync(join(dataDir, name), 'x')
+  for (const name of ['api-token', '.DS_Store']) writeFileSync(join(dataDir, name), 'x')
+  writeFileSync(join(dataDir, 'my-token'), `${TOKEN}\n`, { mode: 0o600 })
   mkdirSync(join(dataDir, 'browsers'))
   await new TestEngine(t, new FakeDriver(), dataDir, { tokenFile: join(dataDir, 'my-token') }).start()
 })

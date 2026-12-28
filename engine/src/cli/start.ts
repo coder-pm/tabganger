@@ -6,6 +6,7 @@ import { cut } from '../cut.ts'
 import { setLogLevel } from '../log.ts'
 import type { RunnerOverrides } from '../runner.ts'
 import { prepareProcess, standaloneConfig } from '../runner.ts'
+import { withHome } from './folder.ts'
 import { Terminal } from './terminal.ts'
 import { visible } from './visible.ts'
 
@@ -101,8 +102,8 @@ function parseOptions(argv: string[]): StartArgs | string {
       port,
       approve: 'ask',
       sandbox: true,
-      ...(dataDir === undefined ? {} : { dataDir: resolve(dataDir) }),
-      ...(captureDir === undefined ? {} : { captureDir: resolve(captureDir) }),
+      ...(dataDir === undefined ? {} : { dataDir: resolve(withHome(dataDir)) }),
+      ...(captureDir === undefined ? {} : { captureDir: resolve(withHome(captureDir)) }),
     },
   }
 }

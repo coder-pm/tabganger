@@ -1,6 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { lastLines } from '../activity.ts'
 import { captureFolder, isInside } from '../capture.ts'
@@ -12,6 +11,7 @@ import type { ApprovalClosedReason, Command, EngineMessage, ProfileView, ReplyMe
 import type { RunnerOverrides } from '../runner.ts'
 import { Runner } from '../runner.ts'
 import { heldToken, randomToken, replaceToken } from '../token-file.ts'
+import { typedFolder } from './folder.ts'
 import type { NumberedQuestion } from './question.ts'
 import { endedLine, hasDetails, questionLines, waitingLine } from './question.ts'
 import { quoted, sentence, visible } from './visible.ts'
@@ -56,6 +56,12 @@ allow <n>, deny <n>     answer question n, which must be the one on the screen
 stop                    stop Tabganger, the same as Ctrl+C`
 
 const DOWNLOAD_FAILED = 'The download of the browser failed. Type `browser install` to try once more.'
+
+const FOLDER_FAULTS = {
+  character: "This line holds a character that can't stand in the name of a folder, for example from an arrow key. Type `captures` with the folder again.",
+  empty: 'Type `captures` with a folder, for example `captures ~/Pictures/work`, or type `captures default`.',
+  user: 'Tabganger does not know the home folder of another user. Type `captures` with the whole path.',
+}
 
 const UNTIL_STOP = 'This holds until Tabganger stops.'
 const NO_TOKEN_CHANGE = 'The token stays as it was.'
@@ -115,6 +121,8 @@ export class Terminal {
   /** What the engine uses now. Its state does not hold these. */
   #token = ''
   #captureDir = ''
+  /** The `captures` line that is under way, with those that wait behind it. The check of a folder takes a while, and the last line has to decide. */
+  #capturing: Promise<void> = Promise.resolve()
   #defaultId: string | null = null
   /** The port of the last address that was printed. */
   #port = 0
@@ -172,6 +180,7 @@ export class Terminal {
           // An engine that starts after the stop would never be stopped.
           if (this.#runner.stopping) return
           const engine = await this.#runner.start(config, browsersDir)
+          if (engine) this.#token = engine.token
           this.#defaultId = engine?.defaultProfileId ?? null
           engine?.sendState()
         } catch (error) {
@@ -326,28 +335,28 @@ export class Terminal {
     if (question.answer) {
       // The engine did not take the first one, so this line is looked at like any other.
       if (!(await question.answer)) return this.#answer(rest, allow)
-      return this.#print(`Question ${number} was already answered. This line changed nothing.`)
+      return this.#printBehind(`Question ${number} was already answered. This line changed nothing.`)
     }
     if (this.#onScreen?.question !== question) {
-      return this.#print(`Question ${number} is not on the screen. Type \`show ${number}\` first.`)
+      return this.#printBehind(`Question ${number} is not on the screen. Type \`show ${number}\` first.`)
     }
     if (allow && !hasDetails(request)) {
-      return this.#print(`The details of question ${number} did not arrive, so you can only deny it.`)
+      return this.#printBehind(`The details of question ${number} did not arrive, so you can only deny it.`)
     }
     if (allow && performance.now() - this.#onScreen.since < READ_MS) {
-      return this.#print(`Question ${number} has just appeared. Read it, then type the line again.`)
+      return this.#printBehind(`Question ${number} has just appeared. Read it, then type the line again.`)
     }
     const asked = this.#ask({ type: 'approval.resolve', requestId: request.requestId, allow })
     question.answer = asked.then(({ ok }) => ok)
     const reply = await asked
     if (!reply.ok) {
       question.answer = null
-      return this.#print(visible(reply.error.message))
+      return this.#printBehind(visible(reply.error.message))
     }
     const what = request.summary.post === true ? 'The post' : 'The form'
     const after =
       allow && request.kind === 'submit' ? ` ${what} is not sent if the page has changed. Then the agent is told and this window shows nothing.` : ''
-    this.#print(`Question ${number} ${allow ? 'allowed' : 'denied'}.${after}`)
+    this.#printBehind(`Question ${number} ${allow ? 'allowed' : 'denied'}.${after}`)
     this.#remove(question)
   }
 
@@ -358,7 +367,7 @@ export class Terminal {
       return null
     }
     const question = this.#questions.get(Number(rest))
-    if (!question) this.#print(`No question ${Number(rest)} is open.`)
+    if (!question) this.#printBehind(`No question ${Number(rest)} is open.`)
     return question ?? null
   }
 
@@ -383,7 +392,7 @@ export class Terminal {
     this.#endConfirming(`${kept} The line that you typed was not run. Type it again to run it.`)
   }
 
-  /** Prints a text with words of an agent, but never below a question of the terminal that is open. */
+  /** Prints a reply or a text with words of an agent, but never below a question of the terminal that is open. */
   #printBehind(text: string): void {
     if (this.#confirming) this.#confirming.held.push(text)
     else this.#print(text)
@@ -465,7 +474,7 @@ export class Terminal {
     if (command === 'create') return void this.#create(name)
     const profile = this.#named(name)
     if (!profile) return
-    if (command === 'delete') return this.#onDelete(profile)
+    if (command === 'delete') return this.#onDelete(profile, name === profile.id)
     void (command === 'open' ? this.#open(profile) : this.#close(profile))
   }
 
@@ -493,10 +502,10 @@ export class Terminal {
 
   async #setAsk({ id, name }: ProfileView, askBeforeSubmit: boolean): Promise<void> {
     const reply = await this.#ask({ type: 'profiles.update', profileId: id, askBeforeSubmit })
-    if (!reply.ok) return this.#print(visible(reply.error.message))
-    if (askBeforeSubmit) return this.#print(this.#text`You are asked again before a form or a post of the profile ${name} is sent.`)
+    if (!reply.ok) return this.#printBehind(visible(reply.error.message))
+    if (askBeforeSubmit) return this.#printBehind(this.#text`You are asked again before a form or a post of the profile ${name} is sent.`)
     const back = this.#text`\`profile ask ${name} on\``
-    this.#print(
+    this.#printBehind(
       [
         this.#text`Forms and posts of the profile ${name} now go out without a question.`,
         'An upload of a file still asks.',
@@ -531,15 +540,17 @@ export class Terminal {
 
   async #rename({ id, name }: ProfileView, to: string): Promise<void> {
     const reply = await this.#ask({ type: 'profiles.rename', profileId: id, name: to })
-    if (!reply.ok) return this.#print(visible(reply.error.message))
+    if (!reply.ok) return this.#printBehind(visible(reply.error.message))
     const { name: stored } = reply.result.profile as ProfileView
-    this.#print(this.#text`The profile ${name} is now called ${stored}. Agents have to use the new name from now on.`)
+    this.#printBehind(this.#text`The profile ${name} is now called ${stored}. Agents have to use the new name from now on.`)
   }
 
-  #onDelete({ id, name }: ProfileView): void {
-    const text = this.#text`This deletes the profile ${name} with its logins. Type its name again to delete it. Any other line leaves it as it is.`
+  #onDelete({ id, name }: ProfileView, byId: boolean): void {
+    const text = byId
+      ? this.#text`This deletes the profile ${name} with its logins. Type its id again to delete it. Any other line leaves it as it is.`
+      : this.#text`This deletes the profile ${name} with its logins. Type its name again to delete it. Any other line leaves it as it is.`
     this.#confirm(text, {
-      confirms: (line) => nameKey(line) === nameKey(name),
+      confirms: (line) => nameKey(line) === nameKey(name) || (byId && line === id),
       run: () => void this.#delete(id, name),
       kept: 'Nothing was deleted.',
     })
@@ -550,27 +561,27 @@ export class Terminal {
     // The user has confirmed the name and not the id.
     if (profile?.name !== name) return this.#print('The profile has another name now or is gone. Nothing was deleted.')
     const reply = await this.#ask({ type: 'profiles.delete', profileId: id })
-    this.#print(reply.ok ? this.#text`The profile ${name} is deleted.` : visible(reply.error.message))
+    this.#printBehind(reply.ok ? this.#text`The profile ${name} is deleted.` : visible(reply.error.message))
   }
 
   async #setHeadless({ id, name }: ProfileView, headless: boolean): Promise<void> {
     const reply = await this.#ask({ type: 'profiles.update', profileId: id, headless })
-    if (!reply.ok) return this.#print(visible(reply.error.message))
-    if (!headless) return this.#print(this.#text`The profile ${name} runs with a window from its next start.`)
+    if (!reply.ok) return this.#printBehind(visible(reply.error.message))
+    if (!headless) return this.#printBehind(this.#text`The profile ${name} runs with a window from its next start.`)
     const first = this.#text`The profile ${name} runs without a window from its next start.`
-    this.#print(`${first} ${this.#withCommand('Type', 'profile open', name, 'when you need the window, for example to log in.')}`)
+    this.#printBehind(`${first} ${this.#withCommand('Type', 'profile open', name, 'when you need the window, for example to log in.')}`)
   }
 
   async #create(name: string): Promise<void> {
     const reply = await this.#ask({ type: 'profiles.create', name })
-    if (!reply.ok) return this.#print(visible(reply.error.message))
+    if (!reply.ok) return this.#printBehind(visible(reply.error.message))
     const { name: stored } = reply.result.profile as ProfileView
-    this.#print(this.#text`The profile ${stored} is there. Open its window with \`profile open\` and its name to log in by hand.`)
+    this.#printBehind(this.#text`The profile ${stored} is there. Open its window with \`profile open\` and its name to log in by hand.`)
   }
 
   async #open({ id, name }: ProfileView): Promise<void> {
     const reply = await this.#ask({ type: 'profile.open', profileId: id })
-    if (!reply.ok) return this.#print(reply.error.code === 'browser_missing' ? this.#browserText() : visible(reply.error.message))
+    if (!reply.ok) return this.#printBehind(reply.error.code === 'browser_missing' ? this.#browserText() : visible(reply.error.message))
     const texts = [this.#text`The window of the profile ${name} is open.`]
     // As it is now. The browser can have taken a while to start.
     if (this.#state?.profiles.find((one) => one.id === id)?.headless) {
@@ -578,12 +589,12 @@ export class Terminal {
     }
     const closedTabs = reply.result.closedTabs as number
     if (closedTabs > 0) texts.push(closedTabs === 1 ? '1 tab of agents was closed.' : `${closedTabs} tabs of agents were closed.`)
-    this.#print(texts.join(' '))
+    this.#printBehind(texts.join(' '))
   }
 
   async #close({ id, name }: ProfileView): Promise<void> {
     const reply = await this.#ask({ type: 'profile.close', profileId: id })
-    this.#print(reply.ok ? this.#text`The profile ${name} is closed.` : visible(reply.error.message))
+    this.#printBehind(reply.ok ? this.#text`The profile ${name} is closed.` : visible(reply.error.message))
   }
 
   // Settings
@@ -591,7 +602,7 @@ export class Terminal {
   /** Returns whether the engine took them. Prints its reason when it did not. */
   async #update(settings: SettingsFields): Promise<boolean> {
     const reply = await this.#ask({ type: 'settings.update', ...settings })
-    if (!reply.ok) this.#print(visible(reply.error.message))
+    if (!reply.ok) this.#printBehind(visible(reply.error.message))
     return reply.ok
   }
 
@@ -605,28 +616,29 @@ export class Terminal {
   async #setDefault(profile: ProfileView | null): Promise<void> {
     if (!(await this.#update({ defaultProfile: profile?.id ?? null }))) return
     this.#defaultId = this.#runner.engine?.defaultProfileId ?? null
-    if (profile) return this.#print(this.#text`The default profile is now ${profile.name}. This holds until Tabganger stops.`)
+    if (profile) return this.#printBehind(this.#text`The default profile is now ${profile.name}. This holds until Tabganger stops.`)
     const texts = [`There is no default profile now. ${UNTIL_STOP}`]
     // The word always belongs to the command.
     const namesake = this.#find('none')
     if (namesake) texts.push(`To choose the profile with the name none, type \`default ${namesake.id}\`.`)
-    this.#print(texts.join(' '))
+    this.#printBehind(texts.join(' '))
   }
 
   #onCaptures(rest: string): void {
-    if (rest === '') return this.#print('Type `captures` with a folder, for example `captures ~/Pictures/work`, or type `captures default`.')
-    void this.#setCaptureDir(rest === 'default' ? defaultCaptureDir() : resolve(rest.replace(/^~(?=\/|$)/, () => homedir())))
+    const typed = rest === 'default' ? { path: defaultCaptureDir() } : typedFolder(rest)
+    if ('fault' in typed) return this.#print(FOLDER_FAULTS[typed.fault])
+    this.#capturing = this.#capturing.then(() => this.#setCaptureDir(typed.path))
   }
 
   async #setCaptureDir(folder: string): Promise<void> {
     const found = await tryCaptureFolder(folder, this.#config.dataDir)
-    if (found === 'inside') return this.#print('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
-    if (found === 'closed') return this.#print("Tabganger can't write to this folder. Type `captures` with another one.")
+    if (found === 'inside') return this.#printBehind('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
+    if (found === 'closed') return this.#printBehind("Tabganger can't write to this folder. Type `captures` with another one.")
     if (!(await this.#update({ captureDir: folder }))) return
     this.#captureDir = folder
     // In one piece, like the paths at the start.
-    this.#print(`Screenshot folder: ${visible(folder)}`)
-    this.#print(`${found === 'made' ? 'The folder was not there and was made. ' : ''}${UNTIL_STOP}`)
+    this.#printBehind(`Screenshot folder: ${visible(folder)}`)
+    this.#printBehind(`${found === 'made' ? 'The folder was not there and was made. ' : ''}${UNTIL_STOP}`)
   }
 
   #onPort(rest: string): void {
@@ -642,9 +654,9 @@ export class Terminal {
     const port = this.#state?.api.port ?? wanted
     const isSame = port === this.#port
     this.#port = port
-    if (isSame) return this.#print(`The API is already at ${addressOf(port)}.`)
-    this.#print(`The API is now at ${addressOf(port)}.`)
-    this.#print(
+    if (isSame) return this.#printBehind(`The API is already at ${addressOf(port)}.`)
+    this.#printBehind(`The API is now at ${addressOf(port)}.`)
+    this.#printBehind(
       `${UNTIL_STOP} Use \`--port\` to start with this port. Agents need the new address: \`TABGANGER_URL=http://127.0.0.1:${port}\`. The old port is free now, so an agent that still calls it can give its token to another program.`,
     )
   }
@@ -678,13 +690,13 @@ export class Terminal {
     }
     if (await this.#update({ token })) {
       this.#token = token
-      return this.#print(`There is a new token. Token file: ${visible(tokenFile)}`)
+      return this.#printBehind(`There is a new token. Token file: ${visible(tokenFile)}`)
     }
     try {
       replaceToken(tokenFile, old)
-      this.#print(`${NO_TOKEN_CHANGE} The token file holds it again.`)
+      this.#printBehind(`${NO_TOKEN_CHANGE} The token file holds it again.`)
     } catch {
-      this.#print('The token file holds a new token that this engine does not take. The next start uses it.')
+      this.#printBehind('The token file holds a new token that this engine does not take. The next start uses it.')
     }
   }
 

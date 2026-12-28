@@ -26,6 +26,7 @@ import { PROTOCOL_VERSION } from './protocol.ts'
 import type { Keeper, OpenPage, Times, Visit } from './tabs.ts'
 import { Tabs } from './tabs.ts'
 import { within } from './time.ts'
+import { readOrCreateToken } from './token-file.ts'
 import { loggedAddress } from './urls.ts'
 
 const LOCK_WAIT_MS = 15_000
@@ -201,6 +202,11 @@ export class Engine implements ApiHost {
     return this.#config.defaultProfile
   }
 
+  /** The token in use. A start that waited for the data folder has read the file again. */
+  get token(): string {
+    return this.#config.token
+  }
+
   sendState(): void {
     const state: StateMessage = {
       type: 'state',
@@ -369,6 +375,9 @@ export class Engine implements ApiHost {
       // Checked again: the app may have taken the folder while this engine waited for the lock.
       if (this.#config.managed) writeFileSync(paths.managedMarker, '', { mode: 0o600 })
       else refuseManagedFolder(paths)
+      const { managed, tokenFile } = this.#config
+      // The engine that held the folder can have made a new token while this one waited.
+      if (!managed && tokenFile !== undefined) this.#config.token = readOrCreateToken(tokenFile)
 
       const store = await ProfileStore.load(paths)
       rmSync(paths.tmpDir, { recursive: true, force: true })
