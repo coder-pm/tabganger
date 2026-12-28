@@ -102,15 +102,22 @@ for (const [requested, final] of [
   ),
   // A host that is all name, reached from another site.
   ['http://wiki.lan/', 'http://auth.lan/?rd=http%3A%2F%2Fwiki.lan%2F'],
-  ['http://wiki.lan/', 'http://www.auth.lan/start'],
   ['http://wiki.lan/', 'http://auth.lan./start'],
   ['https://wiki.local/', 'https://sso.local/if/flow/default-authentication-flow/?next=%2F'],
   ['http://localhost:3000/dashboard', 'http://auth.localhost:4000/?next=%2Fdashboard'],
   ['http://intranet/inbox', 'http://sso.intranet/start'],
-  ['http://intranet/inbox', 'http://sso/start'],
   [`${site}/inbox`, 'https://login.com/home'],
   [`${site}/inbox`, 'https://login.gov/start'],
   ['https://example.co.uk/inbox', 'https://login.co.uk/start'],
+  ['https://sho.rt/abc', 'https://login.gov/start'],
+  // A visit that began on a host below the one that was reached.
+  ['https://docs.login.co.uk/', 'https://login.co.uk/home'],
+  ['https://docs.login.com/', 'https://login.com/home'],
+  ['https://m.login.example.com/a', 'https://login.example.com/b'],
+  ['https://app.login.example.com/inbox', 'https://login.example.com/start'],
+  ['https://acme.sso.example.com/a', 'https://sso.example.com/x'],
+  ['https://acme.idp.example.com/a', 'https://idp.example.com/x'],
+  ['http://app.auth.lan/a', 'http://auth.lan/x'],
   // A visit that began on a host whose name does not switch the rule off.
   ['https://identity.example.com/profile', 'https://login.example.com/start'],
   ['https://idp.example.com/admin', 'https://login.example.org/common/authorize'],
@@ -122,8 +129,16 @@ for (const [requested, final] of [
   // A last dot, a part between the name and the site and a number behind "www.".
   [`${site}/inbox`, 'https://login.example.com./start'],
   [`${site}/inbox`, 'https://login.eu.example.com/start'],
+  [`${site}/inbox`, 'https://idp.eu.example.com/start'],
   [`${site}/inbox`, 'https://idp.example.com/start'],
   [`${site}/inbox`, 'https://www.login2.example.com/start'],
+  // A number behind the name and "www." in front of it.
+  [`${site}/inbox`, 'https://login2.example.com/start'],
+  [`${site}/inbox`, 'https://auth0.example.com/start'],
+  [`${site}/inbox`, 'https://www.accounts.example.com/start'],
+  [`${site}/inbox`, 'https://www.signin.example.com/start'],
+  [`${site}/inbox`, 'https://www.sso.example.com/start'],
+  [`${site}/inbox`, 'https://www.auth.example.com/start'],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -196,20 +211,32 @@ for (const [requested, final] of [
   // On another path "id.", "identity." and "account." do not count.
   ...['idpx', 'myidp', 'id', 'identity', 'account'].map((name) => ['https://app.example.com/inbox', `https://${name}.example.com/start`] as const),
   [`${site}/brand`, 'https://identity.example.com/'],
-  // A visit that began on the site whose own name is the name of such a host.
-  ['https://docs.login.com/', 'https://login.com/home'],
-  ['https://docs.login.co.uk/', 'https://login.co.uk/home'],
+  // A host of one label has no dot behind its name.
+  ['http://intranet/inbox', 'http://sso/start'],
+  // A site whose own name is such a name, behind "www.", with a number or "idp.".
+  ['http://wiki.lan/', 'http://www.auth.lan/start'],
+  ['https://sho.rt/abc', 'https://www.login.gov/'],
+  ['https://sho.rt/abc', 'https://auth0.com/blog/a'],
+  ['https://sho.rt/abc', 'https://www.auth0.com/blog/a'],
+  ['https://sho.rt/abc', 'https://login2.com/x'],
+  ['https://sho.rt/abc', 'https://idp.org/'],
+  // A visit that stays on its host, also behind "www." or on another port.
   ['https://www.login.com/a', 'https://login.com/home'],
-  // A visit that began on the host that was reached or on a host below it.
+  ['http://login.com:8080/a', 'https://login.com/home'],
   ['https://login2.example.com/a', 'https://login2.example.com/b'],
   ['http://login2.example.com:8080/a', 'https://login2.example.com/b'],
-  ['https://m.login.example.com/a', 'https://login.example.com/b'],
+  // The same path on the host that was reached, from a host below it and with a last dot.
   ['https://m.id.example.com/auth/x', 'https://www.id.example.com/auth/x'],
   ['https://id.example.com./auth/x', 'https://id.example.com/auth/x'],
   // A visit that began on a host for signing in.
   ['https://login.example.com/apps', 'https://accounts.example.com/start'],
   ['https://auth.lan/a', 'https://login.example.com/start'],
   ['https://login.com/a', 'https://login.example.com/start'],
+  ['https://login.gov/a', 'https://idp.login.gov/x'],
+  ['https://accounts.example.com/a', 'https://login.example.com/b'],
+  ['https://signin.example.com/a', 'https://login.example.com/b'],
+  ['https://sso.example.com/a', 'https://accounts.example.com/b'],
+  ['https://auth.example.com/a', 'https://login.example.com/b'],
   // The same path with the same two fields in its query.
   [`${site}/docs/auth/x?a=1&b=2`, 'https://docs.example.com/docs/auth/x?a=1&b=2'],
 ] as const) {
