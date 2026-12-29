@@ -31,6 +31,14 @@ const CLOSE_TAB_LOOK_MS = 500
 const CLOSE_FIRST_MS = 1_000
 const CLOSE_LIMIT_MS = 10_000
 /**
+ * How long a browser may take to end after it was asked, before it gets the signal to end. One that is well ends in
+ * under 2 seconds, measured up to 1.9 seconds on a slow computer. After that the signal is cleaner than more waiting
+ * and a kill: the browser still writes what it has to keep, such as fresh cookies, and leaves out the rest.
+ */
+const CLOSE_ASK_MS = 3_000
+// On Windows a signal ends a process at once, like a kill.
+const HAS_END_SIGNAL = process.platform !== 'win32'
+/**
  * How long the making of a new tab waits for news that is on its way: that the tab is gone, or that a browser which
  * refused it has ended.
  */
@@ -306,6 +314,8 @@ export class PatchrightSession implements BrowserSession {
   readonly #ended: Promise<void>
   /** Settles when the browser has reported its end. Its process can still be there. */
   readonly #over: Promise<void>
+  /** Settles when the browser process is gone. Its temporary files can still be there. */
+  readonly #exited: Promise<void>
   /** Fires when the browser process is gone. */
   readonly #gone = new AbortController()
   readonly #saving = new Set<Promise<void>>()
@@ -352,11 +362,11 @@ export class PatchrightSession implements BrowserSession {
     this.#over = ended.then(() => {
       this.#isOver = true
     })
-    this.#ended = this.#over.then(async () => {
+    this.#exited = this.#over.then(async () => {
       await waitForExit(pid)
       this.#gone.abort(new Error('the browser has ended'))
-      await removeFolder(downloadsPath)
     })
+    this.#ended = this.#exited.then(() => removeFolder(downloadsPath))
   }
 
   static async start(context: BrowserContext, options: LaunchOptions, downloadsPath: string): Promise<PatchrightSession> {
@@ -773,11 +783,30 @@ export class PatchrightSession implements BrowserSession {
     const closed = this.context.close().catch((error: unknown) => {
       log.warn('closing the browser failed', errorFields(error))
     })
-    if (!(await within(closed, CLOSE_LIMIT_MS))) {
+    // The library settles its close after it has removed its own temporary files, so an ordinary close waits for both.
+    let hasEnded = await within(Promise.all([closed, this.#exited]), HAS_END_SIGNAL ? CLOSE_ASK_MS : CLOSE_LIMIT_MS)
+    if (!hasEnded && HAS_END_SIGNAL) {
+      this.#signalEnd()
+      // Only the process counts from here on. The close of the library may never settle.
+      hasEnded = await within(this.#exited, CLOSE_LIMIT_MS - CLOSE_ASK_MS)
+    }
+    if (!hasEnded) {
       log.warn('the browser did not close in time and is killed', { pid: this.pid })
       this.kill()
     }
     await this.#ended
+  }
+
+  /** Lets the browser end in its own short way. Only its main process gets the signal and ends the others itself. */
+  #signalEnd(): void {
+    // The process id may belong to another program by now.
+    if (this.pid === null || this.#gone.signal.aborted) return
+    log.warn('the browser did not end when it was asked and gets the signal to end', { pid: this.pid })
+    try {
+      process.kill(this.pid, 'SIGTERM')
+    } catch {
+      // The process has just ended.
+    }
   }
 
   /** Never rejects. */

@@ -26,6 +26,8 @@ function filesWith(folder: string, text: string): string[] {
 
 /** What the log says about a browser that the engine did not close. */
 const ENDED = 'the browser of a profile ended and the engine had not closed it'
+/** What the log says about a browser that gets the signal to end. */
+const SIGNALLED = 'the browser did not end when it was asked and gets the signal to end'
 
 /**
  * Lets a browser go on after its last tab on every system. A browser with a window that the engine starts does so by
@@ -263,6 +265,52 @@ test('a browser that the engine closes is not logged as one that ended by itself
   await firstTab(engine.context(profileId)).close()
   await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
   assert.ok(!log().includes(ENDED), log())
+  // A browser that ends when it is asked gets no signal.
+  assert.ok(!log().includes(SIGNALLED), log())
+})
+
+test('a browser that does not end when it is asked ends by a signal and keeps what it had', {
+  skip: process.platform === 'win32' && 'a signal on Windows ends a process at once, so the engine sends none there',
+}, async (t) => {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const root = tempDir(t)
+  const dataDir = join(root, 'data')
+  // A browser that ends by the signal leaves its own temporary files. Here they go with the test's folder.
+  const tmp = join(root, 't')
+  mkdirSync(tmp)
+  setEnvironment(t, { TMPDIR: tmp })
+  const engine = await startLiveEngine(t, dataDir)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const { pid } = engine.profile(profileId) ?? {}
+  const context = engine.context(profileId)
+  const page = firstTab(context)
+  await page.goto(`${site.url}/`)
+  const log = captureLog(t)
+  context.close = () => new Promise(() => {})
+  await context.addCookies([{ name: 'fresh', value: 'kept', url: site.url, expires: Math.floor(Date.now() / 1_000) + 3_600 }])
+  await page.evaluate(`localStorage.setItem('fresh', 'kept')`)
+
+  const started = Date.now()
+  await engine.ok({ type: 'profile.close', profileId })
+  const took = Date.now() - started
+  assert.ok(took > 2_500 && took < 7_000, `${took} ms`)
+  const lines = log().split('\n').filter((line) => line.includes(SIGNALLED))
+  assert.equal(lines.length, 1, log())
+  assert.ok(lines[0]?.endsWith(` warn ${SIGNALLED} pid=${pid}`), lines[0])
+  assert.ok(!log().includes('is killed'), log())
+  assert.deepEqual(processesWith(join(dataDir, 'profiles', profileId)), [])
+
+  await engine.ok({ type: 'profile.open', profileId })
+  const next = engine.context(profileId)
+  // A tab that is restored can come a moment after the start.
+  await sleep(1_000)
+  assert.deepEqual(next.pages().map((tab) => tab.url()), ['about:blank'])
+  const cookies = await next.cookies(site.url)
+  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']])
+  await firstTab(next).goto(`${site.url}/`)
+  assert.equal(await firstTab(next).evaluate(`localStorage.getItem('fresh')`), 'kept')
 })
 
 test('a dialog in a tab of the user waits for the user', async (t) => {

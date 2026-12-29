@@ -56,6 +56,31 @@ for (const [what, limits, exit] of [
   })
 }
 
+test('a browser that hangs gets the signal to end and is killed when its profile is closed', {
+  skip: process.platform === 'win32' && 'Windows has no signal that stops a process',
+}, async (t) => {
+  const hung = await start(t, BROWSERS_DIR, {})
+  const { engine, dataDir } = hung
+  const profileId = await engine.create('work')
+  assert.ok((await engine.command({ type: 'profile.open', id: '2', profileId })).ok)
+  const { profiles } = await engine.state((state) => state.profiles[0]?.status === 'running')
+  const pid = profiles[0]?.pid
+  assert.ok(pid)
+  process.kill(pid, 'SIGSTOP')
+  const started = Date.now()
+  assert.ok((await engine.command({ type: 'profile.close', id: '3', profileId })).ok)
+  const took = Date.now() - started
+  assert.ok(took > 9_500 && took < 13_000, `${took} ms`)
+  assert.deepEqual(engine.stderr.match(/(?<= warn ).*/g), [
+    `the browser did not end when it was asked and gets the signal to end pid=${pid}`,
+    `the browser did not close in time and is killed pid=${pid}`,
+  ])
+  await waitFor('every browser process to end', () => processesWith(`${dataDir}/profiles`).length === 0, 2_000)
+  assert.ok((await engine.command({ type: 'shutdown', id: '4' })).ok)
+  assert.deepEqual(await engine.exited, { code: 0, signal: null })
+  await assertNothingLeft(hung, t)
+})
+
 test('a browser that hangs during its launch is killed', async (t) => {
   // Stands in for a browser that never answers and does not notice that the engine is gone.
   const browsersDir = join(tempDir(t), 'browsers')
