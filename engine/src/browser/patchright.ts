@@ -508,11 +508,18 @@ export class PatchrightSession implements BrowserSession {
       name((await this.#browser.send('Target.createTarget', QUIET_TAB)).targetId)
     } catch (error) {
       refused.abort()
-      // A browser that ends refuses too, a moment before it reports its end.
+      // A browser that ends refuses too, some time before it reports its end.
       if ((await within(this.#over, ENDED_MS)) || this.isClosing) throw error
+      let page: Page
+      try {
+        page = await this.context.newPage()
+      } catch {
+        // The browser is on its way out after all. What it said first is what the caller gets.
+        throw error
+      }
       if (!hasWarnedOfTabs) log.warn('a new tab was not made in the background, it comes to the front', errorFields(error))
       hasWarnedOfTabs = true
-      return this.context.newPage()
+      return page
     }
     return coming
   }

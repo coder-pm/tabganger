@@ -167,6 +167,52 @@ test('a start fails at once when the browser refuses its first tab', async (t) =
   assert.deepEqual(browsersIn(options.userDataDir), [])
 })
 
+test('a browser that ends while an agent opens a tab gives an error and no warning about the tab', async (t) => {
+  await onBrowserCall(t, async (method, send, session) => {
+    if (method !== 'Target.createTarget') return send()
+    // The user quits the browser at this moment.
+    await session.send('Browser.close').catch(() => {})
+    throw new Error('refused')
+  })
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const plain = plainTabs(engine.context(profileId))
+  const log = captureLog(t)
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.ok(status >= 500, String(status))
+  // The browser can still take a question for a moment after it was told to quit, so the plain way may be tried.
+  assert.ok(plain() <= 1, String(plain()))
+  assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
+})
+
+test('a profile without a window makes its tabs the plain way', async (t) => {
+  const { engine, agent, site, profileId, tmpDir } = await setupCaptures(t)
+  await engine.ok({ type: 'profiles.update', profileId, headless: true })
+  await agent.openTab('work', `${site.url}/`)
+  const [line = ''] = browsersIn(join(tmpDir, '..'))
+  assert.ok(line !== '' && !line.includes(NO_FIRST_WINDOW), line)
+  const plain = plainTabs(engine.context(profileId))
+  const log = captureLog(t)
+  await agent.openTab('work', `${site.url}/`)
+  assert.equal(plain(), 1)
+  assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
+})
+
+test('there is no warning about the tab when the plain way fails too', async (t) => {
+  await onBrowserCall(t, (method, send) => (method === 'Target.createTarget' ? Promise.reject(new Error('refused')) : send()))
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  // What the library answers for a browser that is on its way out.
+  engine.context(profileId).newPage = () => Promise.reject(new Error('closed'))
+  const log = captureLog(t)
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.ok(status >= 500, String(status))
+  assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
+})
+
+// The warning comes once for a process. So the tests that must not see it stand before this one.
 test('a tab opens the plain way when the browser refuses one in the background, with one warning', async (t) => {
   let refused = 0
   await onBrowserCall(t, (method, send) => {
@@ -184,37 +230,6 @@ test('a tab opens the plain way when the browser refuses one in the background, 
   assert.deepEqual([refused, plain()], [2, 2])
   assert.deepEqual(context.pages().map((page) => page.url()), ['about:blank', `${site.url}/?n=0`, `${site.url}/?n=1`])
   assert.equal(log().match(NOT_IN_BACKGROUND)?.length, 1, log())
-})
-
-test('a browser that ends while an agent opens a tab is not asked for another one', async (t) => {
-  await onBrowserCall(t, async (method, send, session) => {
-    if (method !== 'Target.createTarget') return send()
-    // The user quits the browser at this moment.
-    await session.send('Browser.close').catch(() => {})
-    throw new Error('refused')
-  })
-  const all = await setupCaptures(t)
-  const { engine, agent, site, profileId } = all
-  await openWindow(all)
-  const plain = plainTabs(engine.context(profileId))
-  const log = captureLog(t)
-  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
-  assert.ok(status >= 500, String(status))
-  assert.equal(plain(), 0)
-  assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
-})
-
-test('a profile without a window makes its tabs the plain way', async (t) => {
-  const { engine, agent, site, profileId, tmpDir } = await setupCaptures(t)
-  await engine.ok({ type: 'profiles.update', profileId, headless: true })
-  await agent.openTab('work', `${site.url}/`)
-  const [line = ''] = browsersIn(join(tmpDir, '..'))
-  assert.ok(line !== '' && !line.includes(NO_FIRST_WINDOW), line)
-  const plain = plainTabs(engine.context(profileId))
-  const log = captureLog(t)
-  await agent.openTab('work', `${site.url}/`)
-  assert.equal(plain(), 1)
-  assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
 })
 
 const skip =
@@ -247,7 +262,7 @@ test('the work of an agent leaves the app of the user in front', { skip }, async
   const content = await agent.call('GET', `/tabs/${id}/content`)
   assert.match((content.body as PageContent).text, /Section 0/)
   await stillThere('the content')
-  const click = await agent.call('POST', `/tabs/${id}/actions`, { body: { actions: [{ type: 'click', selector: 'h2' }] } })
+  const click = await agent.call('POST', `/tabs/${id}/actions`, { body: { actions: [{ type: 'click', selector: '.screen' }] } })
   assert.equal(click.status, 200, JSON.stringify(click.body))
   await stillThere('a click')
   await agent.capture(`/tabs/${id}/capture`, { format: 'png' })

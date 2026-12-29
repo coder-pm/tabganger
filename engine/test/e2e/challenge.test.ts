@@ -569,7 +569,11 @@ test('the guard goes back in when an ordinary page with a picture task follows a
   await acting.open(given(`${ORDER}<button id="go" type="button" onclick="${SIGN}">Go</button>`))
   const call = acting.fails(403, 'approval_denied', [click('#go'), wait(1)])
   await mark(acting)
-  await acting.page.evaluate(`${GRID}; ${UNSIGN}`)
+  // The picture task is there before the page stops to wait, or the engine sees a moment without any challenge.
+  await acting.page.evaluate(GRID)
+  const grid = await waitFor('the frame of the picture task', () => acting.page.frames().find((frame) => frame.url().includes('/recaptcha/api2/bframe')))
+  await grid.waitForLoadState()
+  await acting.page.evaluate(UNSIGN)
   await waitFor('the other kind', () => entries(acting)[0]?.challenge === 'recaptcha')
   await sleep(300)
   await acting.page.evaluate(`document.getElementById('order').requestSubmit()`)

@@ -63,11 +63,25 @@ async function openInFrame(acting: Acting): Promise<Frame> {
   return frame
 }
 
-/** Two tabs with a list in the newer one. On Linux only the tab in front opens a list and a new tab takes it away. */
+/**
+ * Two tabs, one of them with an open list. Without a window only the tab in front opens a list and a new tab takes it
+ * away, so the list is in the newer one. With a window each tab of an agent has a window of its own, and macOS opens
+ * a list only in the window that the browser has as its main one, which is the older one.
+ */
 async function openBesideOther(acting: Acting): Promise<{ page: Page; other: string }> {
+  if (process.platform === 'linux') {
+    await acting.open('/')
+    const other = acting.tabId
+    return { page: await openByClick(acting), other }
+  }
+  const page = await openByClick(acting)
+  const list = acting.tabId
   await acting.open('/')
   const other = acting.tabId
-  return { page: await openByClick(acting), other }
+  acting.tabId = list
+  const open = await openLists(page)
+  assert.equal(open, 1, await seen(page, open))
+  return { page, other }
 }
 
 async function closes(acting: Acting, tabId: string): Promise<void> {
