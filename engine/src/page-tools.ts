@@ -251,8 +251,12 @@ export interface PageTools {
    * it is only for a while: the guard also stays when it holds a form. Returns false then.
    */
   disarm(call: number, keepsHeld?: boolean): boolean
-  /** The same for a frame that has the guard and must not have it. Each form that was held goes out first. */
-  disarmService(call: number): void
+  /**
+   * The same for a frame of a challenge service, which must not have the guard. Each form that was held goes out right
+   * after that as it is now, without a question. Returns false and does nothing when the document has another address
+   * than this one, whatever comes after `#`. It answers the same when the guard is one of a later call.
+   */
+  disarmService(call: number, address: string): boolean
 }
 
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
@@ -1683,11 +1687,27 @@ ${PAGE_PRESSES}
       if (owner <= call) takeOut(keepsHeld)
       return true
     },
-    disarmService(call) {
-      if (owner > call) return
-      // Counted before, because the page can send another one while these go out.
-      for (let left = held.length; left > 0; left--) this.letGo()
+    disarmService(call, address) {
+      // The frame can have another document by now. Only here nothing can come between this look and the sending.
+      if (owner > call || location.href.split('#', 1)[0] !== address.split('#', 1)[0]) return false
+      const left = held
+      // Before the sending, so that nothing that goes out now is held again.
       this.disarm(call)
+      for (const { form, submitter } of left) {
+        // The browser does not send one that is not in the page any more. It is not put back: the handlers and
+        // observers of the page would see a form that the service took away.
+        try {
+          try {
+            HTMLFormElement.prototype.requestSubmit.call(form, submitter)
+          } catch {
+            // The button does not send this form any more.
+            HTMLFormElement.prototype.requestSubmit.call(form)
+          }
+        } catch {
+          // The next one goes out all the same.
+        }
+      }
+      return true
     },
   }
 })()`

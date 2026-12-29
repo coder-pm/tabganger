@@ -43,9 +43,28 @@ interface Finds {
   hits: Map<number, boolean>
 }
 
-/** Takes the guard of every call so far out of these frames. For pages that come back when no call runs. */
+/**
+ * Takes the guard of every call so far out of these frames. For pages that come back when no call runs. A frame of a
+ * service can have got the guard as the last call ended, so what the service has sent there goes out.
+ */
 export function takeGuardsOut(frames: Frame[]): void {
-  for (const frame of frames) callIfThere(frame, 'disarm', calls).catch(() => {})
+  for (const frame of frames) {
+    const ended = isPartOfService(frame) ? callIfThere(frame, 'disarmService', calls, frame.url()) : callIfThere(frame, 'disarm', calls)
+    ended.catch(() => {})
+  }
+}
+
+/**
+ * Takes the guard out of a frame that is part of a service and sends what it held there. The address goes along,
+ * because the frame can have another document when the call gets there. When that one is part of a service too, it is
+ * the next to be asked. Never rejects.
+ */
+async function freeService(frame: Frame, call: number): Promise<void> {
+  for (let n = 0; n < TRIES; n++) {
+    const address = frame.url()
+    const isRight = await callIfThere(frame, 'disarmService', call, address).catch(() => undefined)
+    if (isRight !== false || !isPartOfService(frame) || frame.url() === address) return
+  }
 }
 
 /**
@@ -162,10 +181,15 @@ export class Guard {
     if (frame !== this.#page.mainFrame()) this.#drop(frame)
     this.#finds.delete(frame)
     if (!isPartOfService(frame)) return void this.#armFrame(frame)
-    this.#forms.delete(frame)
     // The guard for new pages can not tell each of these frames and what was on its way to the page before can have
-    // reached this one. What the service has sent by now was held, so it goes out first.
-    callIfThere(frame, 'disarmService', this.call).catch(() => {})
+    // reached this one. What the service has sent by now was held, so it goes out.
+    this.#leaveToService(frame)
+  }
+
+  /** The end of this guard must not put the functions into the frame again. */
+  #leaveToService(frame: Frame): void {
+    this.#forms.delete(frame)
+    void freeService(frame, this.call)
   }
 
   /** The frames that get the guard. */
@@ -182,7 +206,7 @@ export class Guard {
     this.#search()
   }
 
-  /** Never rejects. Returns the error of the last try when the frame is there and has no guard. */
+  /** Never rejects. Returns the error of the last try when the frame is there, has no guard and is to have one. */
   async #armFrame(frame: Frame): Promise<Error | null> {
     this.#arming.add(frame)
     let failure: Error | null = null
@@ -190,9 +214,16 @@ export class Guard {
       for (let n = 0; n < TRIES; n++) {
         // A frame that answers after the call must not get a guard that nobody takes away.
         if (this.#over) return null
+        // The try before can have failed because the frame went to a service.
+        if (isPartOfService(frame)) {
+          this.#forms.delete(frame)
+          return null
+        }
         try {
           if (!this.#forms.has(frame)) this.#forms.set(frame, 0)
           this.#forms.set(frame, await callPage(frame, 'arm', this.call, this.#until(), [], this.#since))
+          // It can have gone there while this was on its way.
+          if (isPartOfService(frame)) this.#leaveToService(frame)
           return null
         } catch (error) {
           // The library throws nothing else.
@@ -248,12 +279,15 @@ export class Guard {
       this.#framesOf(root).map(async (frame) => {
         await install(frame)
         if (this.#over) return
+        // Since the list was made, the frame can have gone to a service.
+        if (isPartOfService(frame)) return void this.#forms.delete(frame)
         const known = await frame.$$eval(
           'form',
           (forms, [key, call, until, since]) => (globalThis as unknown as Record<symbol, PageTools | undefined>)[Symbol.for(key)]?.arm(call, until, forms, since),
           [TOOLS_KEY, this.call, this.#until(), this.#since] as const,
         )
         this.#forms.set(frame, known ?? 0)
+        if (isPartOfService(frame)) this.#leaveToService(frame)
       }),
     )
     await this.#lookIn(root, session)

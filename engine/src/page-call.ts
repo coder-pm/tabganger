@@ -36,10 +36,11 @@ export async function callPage<N extends Name>(frame: Frame, name: N, ...args: P
   throw new Error(PAGE_KEEPS_CHANGING)
 }
 
-/** Calls one of the functions if the page has them. Puts nothing into it. */
-export async function callIfThere<N extends Name>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<void> {
+/** Calls one of the functions if the page has them. Puts nothing into it. Resolves to undefined when they are not there. */
+export async function callIfThere<N extends Name>(frame: Frame, name: N, ...args: Parameters<PageTools[N]>): Promise<Result<N> | undefined> {
   await settled(frame, isOfService)
-  await frame.evaluate(([key, name, args]) => void (globalThis as unknown as World)[Symbol.for(key)]?.[name]?.(...args), [TOOLS_KEY, name, args] as [string, string, unknown[]])
+  const answer = await frame.evaluate(([key, name, args]) => (globalThis as unknown as World)[Symbol.for(key)]?.[name]?.(...args), [TOOLS_KEY, name, args] as [string, string, unknown[]])
+  return answer as Result<N> | undefined
 }
 
 /** Calls a function that returns an element. The caller has to give the handle back. */

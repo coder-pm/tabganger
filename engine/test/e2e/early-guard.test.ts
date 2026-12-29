@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { CDPSession, Frame } from 'patchright'
+import type { CDPSession, Frame, Page as BrowserPage } from 'patchright'
+import { isServiceFrame } from '../../src/challenge.ts'
 import { EarlyGuard } from '../../src/early-guard.ts'
 import type { Limits } from '../../src/limits.ts'
+import { callPage } from '../../src/page-call.ts'
 import { TOOLS_KEY } from '../../src/page-tools.ts'
 import { HELD_LOOK_MS } from '../../src/submits.ts'
 import type { Acting, ActionsAnswer } from '../helpers/acting.ts'
@@ -27,10 +29,13 @@ const childOf = (page: Page): Frame => {
   return frame
 }
 
-/** Clicks, waits for the question about the form at this address, checks that nothing went out and says no. */
-async function isHeld(acting: Acting, selector: string, target: string): Promise<void> {
+/**
+ * Clicks, waits for the question about the form at this address, checks that nothing went out and says no. `more` comes
+ * after the click, for a form that can be sent when the click is over.
+ */
+async function isHeld(acting: Acting, selector: string, target: string, more: object[] = []): Promise<void> {
   const [asked, posts] = [acting.questions.length, acting.site.posts.length]
-  const denied = acting.fails(403, 'approval_denied', [click(selector)])
+  const denied = acting.fails(403, 'approval_denied', [click(selector), ...more])
   const question = await acting.question(asked)
   await sleep(100)
   assert.deepEqual([question.summary.target, acting.site.posts.length], [target, posts])
@@ -41,12 +46,12 @@ async function isHeld(acting: Acting, selector: string, target: string): Promise
 }
 
 /** Changes every session that is opened from here on. The engine and the test have the same browser context. */
-function changeSessions(acting: Acting, change: (session: CDPSession) => void): void {
+function changeSessions(acting: Acting, change: (session: CDPSession, target: BrowserPage | Frame) => void): void {
   const context = acting.engine.context(acting.profileId)
   const open = context.newCDPSession.bind(context)
   context.newCDPSession = async (target) => {
     const session = await open(target)
-    change(session)
+    change(session, target)
     return session
   }
 }
@@ -61,6 +66,43 @@ function beforeRegistering(session: CDPSession, work: () => Promise<void>): void
     return send(method, params)
   }
   session.send = changed as CDPSession['send']
+}
+
+const isFrame = (target: BrowserPage | Frame): boolean => 'parentFrame' in target
+
+type Evaluate = (work: unknown, argument?: unknown) => Promise<unknown>
+
+/**
+ * Does this before the engine calls a function of the page tools in the frame whose name begins so. Gets the number of
+ * the call. Returns the way into the frame that goes past it.
+ */
+function beforeCalling(frame: Frame, name: string, work: (n: number) => unknown): Evaluate {
+  const evaluate = frame.evaluate.bind(frame) as Evaluate
+  let n = 0
+  const changed: Evaluate = async (script, argument) => {
+    if (Array.isArray(argument) && String(argument[1]).startsWith(name)) await work(++n)
+    return evaluate(script, argument)
+  }
+  frame.evaluate = changed as Frame['evaluate']
+  return evaluate
+}
+
+/** Whether the guard in the frame holds a form. */
+const holds = async (evaluate: Evaluate): Promise<boolean> => (await evaluate(`globalThis[Symbol.for('${TOOLS_KEY}')]?.holds()`).catch(() => false)) === true
+
+/** Keeps a call going until `finish`. */
+const UNTIL_FINISH = { type: 'wait', selector: '#done' }
+const finish = (page: Page): Promise<unknown> => page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="done">Done</p>')`)
+
+/** Clicks and keeps the call going until this is so and a moment longer, however slow the page is. */
+async function goUntil(acting: Acting, page: Page, what: string, isSo: () => boolean | Promise<boolean>): Promise<void> {
+  const calling = acting.act([click('#go'), UNTIL_FINISH])
+  // It is awaited below. Until then its failure belongs to nobody.
+  calling.catch(() => {})
+  await waitFor(what, isSo, 10_000)
+  await sleep(200)
+  await finish(page)
+  await calling
 }
 
 /** The page at this address comes only when the function that this returns is called. */
@@ -134,6 +176,22 @@ test('an action waits until the browser puts the guard into new pages', async (t
   await isHeld(acting, '#link', `${acting.site.url}/posted`)
 })
 
+test('an action waits until the browser puts the guard into new pages of a frame of another site', async (t) => {
+  const acting = await start(t)
+  const url = otherSite(acting)
+  const page = await acting.open(given(`<iframe name="inside" src="${url}/"></iframe><a id="link" target="inside" href="${url}/submit/first">Go</a>`))
+  await childOf(page).waitForLoadState()
+  let slow = 0
+  // Slower than a click and in time for the engine.
+  changeSessions(acting, (session, target) => beforeRegistering(session, async () => {
+    if (!isFrame(target)) return
+    slow++
+    await sleep(1_200)
+  }))
+  await isHeld(acting, '#link', `${url}/posted`, [{ type: 'wait', ms: 10_000 }])
+  assert.ok(slow > 0)
+})
+
 test('new pages are held also while one guard takes over from another', async (t) => {
   const acting = await start(t)
   const page = await acting.open('/')
@@ -191,6 +249,40 @@ test('a page that comes while the guard goes out for a challenge is held when an
   assert.deepEqual([isFirst, acting.site.asked.includes('/submit/first'), acting.site.posts], [false, true, []])
   await acting.answer(question, false)
   await denied
+})
+
+test('a form that a service sends in a new frame while the guard goes out for a challenge goes out', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 400, challengeLookMs: 50, challengeMs: 20_000 })
+  const posts = await playServices(acting, '')
+  const page = await acting.open(
+    given(`<iframe src="${SERVICES.reCAPTCHA}"></iframe><button id="go">Go</button><script>document.getElementById('go').onclick = () => { document.title = 'Just a moment...' }</script>`),
+  )
+  const service = childOf(page)
+  await service.waitForLoadState()
+  let wasHeld = false
+  page.on('frameattached', (frame) => {
+    const evaluate = beforeCalling(frame, 'disarm', async () => {
+      await waitFor('the held form', () => holds(evaluate), 5_000)
+      wasHeld = true
+    })
+  })
+  beforeCalling(page.mainFrame(), 'disarm', async (n) => {
+    if (n > 1) return
+    await service.evaluate(`new Promise((resolve) => {
+      const frame = document.createElement('iframe')
+      const form = '<form method="post" action="https://www.google.com/recaptcha/inner"></form><script>document.forms[0].requestSubmit()</' + 'script>'
+      frame.src = URL.createObjectURL(new Blob([form], { type: 'text/html' }))
+      frame.onload = resolve
+      document.body.append(frame)
+    })`)
+  })
+  const calling = acting.act([click('#go'), { type: 'wait', ms: 1 }])
+  // It is awaited below. Until then its failure belongs to nobody.
+  calling.catch(() => {})
+  await waitFor('the post', () => posts.length > 0, 10_000)
+  await page.evaluate(`document.title = 'Cleared'`)
+  await calling
+  assert.deepEqual([wasHeld, posts, acting.questions], [true, ['/recaptcha/inner'], []])
 })
 
 test('a challenge page that comes while the user has the tab sends its form without a question', async (t) => {
@@ -456,6 +548,216 @@ test('a form that a frame inside of one of a service sends in its first moment g
   }
 })
 
+/** A page with a frame of a service. After a click that one gets a frame of its own with this document, at a `blob:` address or at one of the site of the service. */
+async function openInner(acting: Acting, kind: 'blob' | 'same site', html: string): Promise<{ page: Page; posts: Array<{ path: string; body: string | null }> }> {
+  const posts: Array<{ path: string; body: string | null }> = []
+  const text = JSON.stringify(html).replaceAll('</', '<\\/')
+  const src = kind === 'blob' ? `URL.createObjectURL(new Blob([${text}], { type: 'text/html' }))` : `'/other'`
+  const page = await acting.openNext(given(`<iframe src="${SERVICES.reCAPTCHA}"></iframe><button id="go">Go</button><script>document.getElementById('go').onclick = () => { document.querySelector('iframe').src = '${SERVICES.reCAPTCHA}&go' }</script>`))
+  await page.route('https://www.google.com/**', async (route) => {
+    const [request, answer] = [route.request(), (body: string) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><title>Box</title>${body}` })]
+    const { pathname, search } = new URL(request.url())
+    if (request.method() === 'POST') posts.push({ path: pathname, body: request.postData() })
+    else if (pathname === '/other') return answer(html)
+    return answer(search.endsWith('&go') ? `<body><script>const frame = document.createElement('iframe'); frame.src = ${src}; document.body.append(frame)</script>` : '')
+  })
+  await childOf(page).waitForLoadState()
+  return { page, posts }
+}
+
+test('a form of a service goes out as it is when the guard leaves its frame', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '')
+  // Its answer has a window of its own, because it would end the way of the other form.
+  const next = '</form><form method="post" action="https://www.google.com/recaptcha/next" target="to"><input name="v" value="2"></form><iframe name="to"></iframe>'
+  const [button, other] = ['<button name="b" value="2">Go</button>', '<button name="b" value="2" formaction="/recaptcha/other">Go</button>']
+  const sent = { path: '/recaptcha/inner', body: 'v=1' }
+  const cases: Array<[string, string, string, object[]]> = [
+    ['without a change', button, `form.requestSubmit()`, [sent]],
+    ['sent without a button that is disabled then', button, `form.requestSubmit(); button.disabled = true`, [sent]],
+    // The data of the button is not in it.
+    ['with a button that is disabled after a script has sent it', button, `form.requestSubmit(button); button.disabled = true`, [sent]],
+    ['with a button that is disabled after its click', button, `button.click(); button.disabled = true`, [sent]],
+    // It does not go to the address of the button.
+    ['with a button that is taken out of it after its click', other, `button.click(); button.remove()`, [sent]],
+    ['that is taken out of the page before the next one', next, `form.requestSubmit(); document.forms[1].requestSubmit(); form.remove()`, [{ path: '/recaptcha/next', body: 'v=2' }]],
+  ]
+  for (const kind of ['blob', 'same site'] as const) {
+    for (const [what, its, script, expected] of cases) {
+      await t.test(`${kind}, a form ${what}`, async () => {
+        const { page, posts } = await openInner(acting, kind, `<form method="post" action="https://www.google.com/recaptcha/inner"><input name="v" value="1">${its}</form><script>const [form] = document.forms; const button = document.querySelector('button'); ${script}</script>`)
+        await goUntil(acting, page, 'the post', () => posts.length > 0)
+        assert.deepEqual([posts, acting.questions], [expected, []])
+      })
+    }
+  }
+})
+
+test('all forms that a service sends in its first moment go out and a later one is not held', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '')
+  // Each has a window of its own, because one answer would end the way of the other forms.
+  const forms = ['one', 'two', 'three'].map((name) => `<form id="${name}" method="post" action="https://www.google.com/recaptcha/${name}" target="to-${name}"></form><iframe name="to-${name}"></iframe>`).join('')
+  const send = (name: string): string => `document.getElementById('${name}').requestSubmit()`
+  const { page, posts } = await openInner(acting, 'blob', `${forms}<script>${send('one')}; ${send('two')}; setTimeout(() => ${send('three')}, 1200)</script>`)
+  await goUntil(acting, page, 'all posts', () => posts.length > 2)
+  assert.deepEqual([posts.map(({ path }) => path).sort(), acting.questions], [['/recaptcha/one', '/recaptcha/three', '/recaptcha/two'], []])
+})
+
+/** Two forms, each with a window of its own for the answer. */
+const TWO_FORMS = given(['one', 'two'].map((name) => `<form id="${name}" method="post" action="/posted" target="to-${name}"><input name="${name}"></form><iframe name="to-${name}"></iframe>`).join(''))
+const sendIn = (page: Page, id: string): Promise<unknown> => page.evaluate(`document.getElementById('${id}').requestSubmit()`)
+
+test('held forms are let go for a service only in the document at the address that the engine names', async (t) => {
+  const acting = await start(t)
+  for (const [what, call, change, isRight] of [
+    ['another address', 1, (address: string) => `${address}&n=2`, false],
+    ['the guard of a later call', 0, (address: string) => address, false],
+    ['the same address', 1, (address: string) => address, true],
+    ['the same address with another hash', 1, (address: string) => `${address}#there`, true],
+  ] as const) {
+    await t.test(what, async () => {
+      const page = await acting.openNext(TWO_FORMS)
+      const main = page.mainFrame()
+      const posts = acting.site.posts.length
+      await page.evaluate(`location.hash = 'here'`)
+      await callPage(main, 'arm', 1, Date.now() + 60_000)
+      await sendIn(page, 'one')
+      assert.equal(await callPage(main, 'holds'), true)
+      assert.equal(await callPage(main, 'disarmService', call, change(page.url().split('#')[0] ?? '')), isRight)
+      assert.equal(await callPage(main, 'holds'), !isRight)
+      await sendIn(page, 'two')
+      if (isRight) await waitFor('both posts', () => acting.site.posts.length === posts + 2, 5_000)
+      else await sleep(300)
+      assert.equal(acting.site.posts.length, posts + (isRight ? 2 : 0))
+    })
+  }
+})
+
+test('a form that can not be sent does not keep the next one of a service back', async (t) => {
+  const acting = await start(t)
+  const page = await acting.open(TWO_FORMS)
+  const main = page.mainFrame()
+  await callPage(main, 'arm', 1, Date.now() + 60_000)
+  await sendIn(page, 'one')
+  await sendIn(page, 'two')
+  // No page can do this, because the functions of the engine have a world of their own.
+  await main.evaluate(`{
+    const { requestSubmit } = HTMLFormElement.prototype
+    HTMLFormElement.prototype.requestSubmit = function (...args) {
+      if (this.id === 'one') throw new Error('not this one')
+      return requestSubmit.apply(this, args)
+    }
+  }`)
+  assert.equal(await callPage(main, 'disarmService', 1, page.url()), true)
+  await waitFor('the post', () => acting.site.posts.length > 0, 5_000)
+  await sleep(200)
+  assert.deepEqual(acting.site.posts, [{ path: '/posted', body: 'two=' }])
+})
+
+test('a page of the site that follows a service in a frame is asked about when the engine lets the service go late', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '')
+  const form = `<form method="post" action="${acting.site.url}/posted"></form><script>document.forms[0].requestSubmit()</script>`
+  for (const [what, next] of [
+    ['blob', `URL.createObjectURL(new Blob([${JSON.stringify(form).replaceAll('</', '<\\/')}], { type: 'text/html' }))`],
+    ['a path of the site', JSON.stringify(given(form))],
+  ] as const) {
+    await t.test(what, async () => {
+      const page = await acting.openNext(given(`<iframe src="/"></iframe><button id="go">Go</button><script>document.getElementById('go').onclick = () => { document.querySelector('iframe').src = '${SERVICES.reCAPTCHA}' }</script>`))
+      const frame = childOf(page)
+      await frame.waitForLoadState()
+      const asked = acting.questions.length
+      let wasLate = false
+      const evaluate = beforeCalling(frame, 'disarm', async (n) => {
+        if (n > 1) return
+        // The browser can drop the way to the next page when the one before is still loading.
+        await frame.waitForLoadState()
+        await page.evaluate(`document.querySelector('iframe').src = ${next}`)
+        // The engine can have taken the form for its question already.
+        await waitFor('the held form', () => acting.questions.length > asked || holds(evaluate), 5_000)
+        wasLate = true
+      })
+      await isHeld(acting, '#go', `${acting.site.url}/posted`, [{ type: 'wait', ms: 10_000 }])
+      assert.equal(wasLate, true)
+    })
+  }
+})
+
+/** Changes the address of a document that stays. */
+const MOVES = `history.replaceState('', '', '/moved')`
+const INNER_FORM = `<form method="post" action="https://www.google.com/recaptcha/inner"></form>`
+
+test('a form of a service goes out when its frame has changed its own address before the engine gets there', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '')
+  const { page, posts } = await openInner(acting, 'same site', `${INNER_FORM}<script>${MOVES}; document.forms[0].requestSubmit()</script>`)
+  let wasLate = false
+  page.on('frameattached', (frame) => {
+    beforeCalling(frame, 'disarm', async (n) => {
+      if (n > 1) return
+      // So only the call for the second address can let the form go.
+      await waitFor('the post', () => posts.length > 0, 5_000)
+      wasLate = true
+    })
+  })
+  await goUntil(acting, page, 'the post', () => posts.length > 0)
+  assert.deepEqual([wasLate, posts.map(({ path }) => path), acting.questions], [true, ['/recaptcha/inner'], []])
+})
+
+test('a form of a service goes out when its frame changes its own address after the call', async (t) => {
+  const acting = await start(t)
+  await playServices(acting, '')
+  const { page, posts } = await openInner(acting, 'same site', `${INNER_FORM}<script>document.forms[0].requestSubmit()</script>`)
+  const { promise: moved, resolve: move } = Promise.withResolvers<void>()
+  let inside: Evaluate | null = null
+  page.on('frameattached', (frame) => {
+    inside ??= beforeCalling(frame, 'disarm', (n) => (n === 1 ? moved : undefined))
+  })
+  await goUntil(acting, page, 'the held form', () => inside !== null && holds(inside))
+  const evaluate = await waitFor('the inner frame', () => inside)
+  assert.deepEqual([await holds(evaluate), posts], [true, []])
+  await evaluate(MOVES)
+  move()
+  await waitFor('the post', () => posts.length > 0, 5_000)
+  await sleep(200)
+  assert.deepEqual([posts.map(({ path }) => path), acting.questions], [['/recaptcha/inner'], []])
+})
+
+test('a frame that goes to a service while it gets the guard does not have it there', async (t) => {
+  const acting = await start(t)
+  const posts = await playServices(acting, `<form method="post" action="/recaptcha/sent"></form>`)
+  const page = await acting.open(given('<iframe src="/"></iframe>'))
+  const frame = childOf(page)
+  await frame.waitForLoadState()
+  let going: Promise<unknown> | null = null
+  const late: string[] = []
+  const go = async (): Promise<void> => {
+    await page.evaluate(`document.querySelector('iframe').src = '${SERVICES.reCAPTCHA}'`)
+    await waitFor('the page of the service', () => isServiceFrame(frame), 5_000)
+    await frame.waitForLoadState()
+  }
+  const evaluate = beforeCalling(frame, 'arm', async () => {
+    if (going && isServiceFrame(frame)) return void late.push('arm')
+    await (going ??= go())
+    throw new Error('Execution context was destroyed')
+  })
+  const search = frame.$$eval.bind(frame) as (...args: unknown[]) => Promise<unknown>
+  frame.$$eval = ((...args: unknown[]) => {
+    if (isServiceFrame(frame)) late.push('$$eval')
+    return search(...args)
+  }) as Frame['$$eval']
+  const calling = acting.act([UNTIL_FINISH])
+  await waitFor('the page of the service', () => isServiceFrame(frame), 10_000)
+  // Longer than the engine takes for the next tries.
+  await sleep(1_000)
+  await evaluate('document.forms[0].requestSubmit()')
+  await waitFor('the post', () => posts.length > 0, 5_000)
+  await finish(page)
+  await calling
+  assert.deepEqual([late, posts, acting.questions], [[], ['/recaptcha/sent'], []])
+})
+
 test('a blank document that the page around puts into the frame of a service has the guard from its beginning', async (t) => {
   const acting = await start(t)
   await playServices(acting, '<iframe></iframe>')
@@ -514,4 +816,15 @@ test('actions work and there is one warning when the browser does not take the g
   await acting.answer(await acting.question(), false)
   await denied
   assert.deepEqual(acting.site.posts, [])
+})
+
+test('there is one warning when the browser does not answer about the guard for new pages of a page that has loaded', async (t) => {
+  const log = captureLog(t)
+  const acting = await start(t)
+  const page = await acting.open(given(`<button id="go" type="button" onclick="document.title += 'clicked'">Go</button>`))
+  await page.waitForLoadState()
+  changeSessions(acting, (session, target) => beforeRegistering(session, () => (isFrame(target) ? Promise.resolve() : new Promise(() => {}))))
+  await acting.act([click('#go'), click('#go')])
+  assert.match(await page.title(), /clickedclicked$/)
+  assert.equal(log().match(/did not take the guard for new pages/g)?.length, 1)
 })
