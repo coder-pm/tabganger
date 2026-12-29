@@ -159,9 +159,9 @@ test('a challenge that is seen, given up and cleared has its lines', async (t) =
   await acting.open('/')
   const { agent, site, tabId } = acting
   const passing = agent.navigate(tabId, `${site.url}/challenge`)
-  // The page goes only after the engine has seen it, however long the first look takes.
+  // The sign goes only after the engine has seen it, however long the first look takes. The page stays at its address.
   await waitFor('the line of the challenge', () => linesOf(acting).some(({ action }) => action === 'challenge.seen'))
-  await acting.page.evaluate(`location.replace('/challenge?sign=none')`)
+  await acting.page.evaluate(`document.title = 'Cleared'; document.getElementById('sign').remove()`)
   await passing
   await agent.fails(409, 'challenge_required', 'POST', `/tabs/${tabId}/navigate`, { body: { url: `${site.url}/challenge`, challengeTimeoutMs: 0 } })
   await acting.fails(409, 'challenge_required', [{ type: 'click', selector: '#button' }], { challengeTimeoutMs: 0 })

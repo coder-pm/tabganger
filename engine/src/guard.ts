@@ -236,6 +236,11 @@ export class Guard {
           }
         }
       }
+      // The last try can have failed for the same reason. Nobody has looked since.
+      if (isPartOfService(frame)) {
+        this.#leaveToService(frame)
+        return null
+      }
       return failure
     } finally {
       this.#arming.delete(frame)

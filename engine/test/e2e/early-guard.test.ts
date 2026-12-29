@@ -570,10 +570,12 @@ test('a form of a service goes out as it is when the guard leaves its frame', as
   await playServices(acting, '')
   // Its answer has a window of its own, because it would end the way of the other form.
   const next = '</form><form method="post" action="https://www.google.com/recaptcha/next" target="to"><input name="v" value="2"></form><iframe name="to"></iframe>'
-  const [button, other] = ['<button name="b" value="2">Go</button>', '<button name="b" value="2" formaction="/recaptcha/other">Go</button>']
+  const [button, other] = ['<button name="b" value="2">Go</button>', '<button name="b" value="2" formaction="https://www.google.com/recaptcha/other">Go</button>']
   const sent = { path: '/recaptcha/inner', body: 'v=1' }
   const cases: Array<[string, string, string, object[]]> = [
     ['without a change', button, `form.requestSubmit()`, [sent]],
+    ['with its button', button, `button.click()`, [{ path: '/recaptcha/inner', body: 'v=1&b=2' }]],
+    ['with a button that names another address', other, `button.click()`, [{ path: '/recaptcha/other', body: 'v=1&b=2' }]],
     ['sent without a button that is disabled then', button, `form.requestSubmit(); button.disabled = true`, [sent]],
     // The data of the button is not in it.
     ['with a button that is disabled after a script has sent it', button, `form.requestSubmit(button); button.disabled = true`, [sent]],
@@ -590,6 +592,22 @@ test('a form of a service goes out as it is when the guard leaves its frame', as
         assert.deepEqual([posts, acting.questions], [expected, []])
       })
     }
+    await t.test(`${kind}, a form with a required field that the service empties`, async () => {
+      const { page, posts } = await openInner(acting, kind, `<form method="post" action="https://www.google.com/recaptcha/inner"><input name="v" value="1" required></form><script>const [form] = document.forms; form.requestSubmit(); form.elements.v.value = ''</script>`)
+      const { promise: seen, resolve: letGo } = Promise.withResolvers<void>()
+      let inside: Evaluate | null = null
+      page.on('frameattached', (frame) => {
+        // No post tells that the engine has let the form go, so that waits until the test has seen the form held.
+        inside ??= beforeCalling(frame, 'disarm', () => seen)
+      })
+      await goUntil(acting, page, 'the held form', () => inside !== null && holds(inside))
+      const evaluate = await waitFor('the inner frame', () => inside)
+      assert.equal(await holds(evaluate), true)
+      letGo()
+      await waitFor('the release', async () => !(await holds(evaluate)), 5_000)
+      await sleep(200)
+      assert.deepEqual([posts, acting.questions], [[], []])
+    })
   }
 })
 

@@ -119,3 +119,45 @@ test('a frame that goes to a service while the guard is on its way is left alone
     })
   }
 })
+
+test('a frame that goes to a service in any of the tries that fail is no error', async (t) => {
+  for (const [last, expected] of [
+    [1, ['arm']],
+    [2, ['arm', 'arm']],
+    [3, ['arm', 'arm', 'arm', 'disarmService']],
+  ] as const) {
+    await t.test(`try ${last}`, async (t) => {
+      const asked: Array<string | null> = []
+      let isFailing = false
+      const { guard, frame } = guardFrame(t, 'https://example.com/inside', false, (name) => {
+        if (!isFailing) return 0
+        asked.push(name)
+        if (name !== 'arm') return true
+        if (asked.length === last) frame.address = SERVICES.reCAPTCHA
+        throw new Error('Execution context was destroyed')
+      })
+      // The first round is over by then, so that every try that fails is one of the call.
+      await sleep(0)
+      isFailing = true
+      await guard.arm()
+      await sleep(50)
+      assert.deepEqual(asked, expected)
+    })
+  }
+})
+
+test('the end of a call does not reach a frame that has gone to a service', async (t) => {
+  const asked: string[] = []
+  const { guard, frame, arrive } = guardFrame(t, 'https://example.com/inside', false, (name) => {
+    // The regular rounds ask for the guard again and again.
+    if (name !== null && name !== '$$eval' && asked.at(-1) !== name) asked.push(name)
+    return name === 'disarmService' ? true : 0
+  })
+  await guard.arm()
+  frame.address = SERVICES.reCAPTCHA
+  arrive()
+  await waitFor('the release', () => asked.includes('disarmService'))
+  await guard.end()
+  await sleep(50)
+  assert.deepEqual(asked, ['arm', 'disarmService'])
+})

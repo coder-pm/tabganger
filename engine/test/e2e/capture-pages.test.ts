@@ -104,6 +104,23 @@ test('the mouse leaves the window after the scrolling', async (t) => {
   assert.equal(await newest().evaluate(`document.documentElement.matches(':hover')`), false)
 })
 
+test('the last move of the mouse goes out of the window after the scrolling, also in a profile with a window', async (t) => {
+  const { agent, site, newest } = await setupCaptures(t)
+  const { id } = await agent.openTab('work', `${site.url}/tall?with=card`)
+  const { mouse } = newest()
+  // Not what the page sees: in a window the pointer of the system can be over it.
+  const moves: Array<{ x: number; y: number }> = []
+  const move = mouse.move.bind(mouse)
+  t.mock.method(mouse, 'move', (...args: Parameters<typeof move>) => {
+    moves.push({ x: args[0], y: args[1] })
+    return move(...args)
+  })
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png' })
+  const isOutside = ({ x, y }: { x: number; y: number }): boolean => x < 0 || y < 0
+  assert.ok(moves.some((point) => !isOutside(point)), 'the mouse was never in the window')
+  assert.ok(moves.slice(-1).some(isOutside), JSON.stringify(moves))
+})
+
 test('a capture changes no element and no style of the page', async (t) => {
   const { agent, site, newest } = await setupCaptures(t)
   const { id } = await agent.openTab('work', `${site.url}/login`)
