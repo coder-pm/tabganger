@@ -11,9 +11,12 @@ import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { dataPaths, defaultCaptureDir, defaultDataDir, defaultDownloadsDir } from './paths.ts'
 import type { EngineMessage } from './protocol.ts'
+import { within } from './time.ts'
 import { readOrCreateToken } from './token-file.ts'
 
 const SHUTDOWN_LIMIT_MS = 8_000
+/** A folder that is only slow gets this time at the end. One that does not answer would keep the process for ever. */
+const WATCHED_LIMIT_MS = 1_000
 
 /** Lets a test start the same process with other limits or with a driver it can watch. */
 export interface RunnerOverrides {
@@ -61,6 +64,8 @@ export class Runner {
   readonly #overrides: RunnerOverrides
   /** Work that still has to send its reply before the process ends. */
   readonly #unanswered = new Set<Promise<void>>()
+  /** Work that may never end. */
+  readonly #watched = new Set<Promise<unknown>>()
   #engine: Engine | null = null
   #stopping = false
 
@@ -111,6 +116,15 @@ export class Runner {
     void work.finally(() => this.#unanswered.delete(work))
   }
 
+  /**
+   * For file calls on a folder that may not answer. The end waits for them only for a short time. Node can't exit
+   * while such a call is under way, so the process is killed then.
+   */
+  watch(work: Promise<unknown>): void {
+    this.#watched.add(work)
+    void work.finally(() => this.#watched.delete(work))
+  }
+
   shutdown(reason: string, exit: Exit = { code: 0 }): void {
     if (this.#stopping) return
     this.#stopping = true
@@ -124,14 +138,20 @@ export class Runner {
     void (async () => {
       const clean = this.#engine ? await this.#engine.stop() : true
       await Promise.all(this.#unanswered)
+      await within(this.#watchedEnded(), WATCHED_LIMIT_MS)
       if (exit.fatal) this.#front.fatal(exit.fatal)
       // The callback runs after every earlier write, also when the reader is gone.
-      process.stdout.write('', () => (clean ? process.exit(exit.code) : killSelf()))
+      process.stdout.write('', () => (clean && this.#watched.size === 0 ? process.exit(exit.code) : killSelf()))
     })().catch((error: unknown) => {
       log.error('the shutdown failed', errorFields(error))
       this.#engine?.killBrowsers()
       process.exit(1)
     })
+  }
+
+  async #watchedEnded(): Promise<void> {
+    // More can begin when one has ended.
+    while (this.#watched.size > 0) await Promise.all(this.#watched)
   }
 
   fail(error: FatalError): void {

@@ -17,6 +17,7 @@ import { waitFor } from '../helpers/wait.ts'
 
 const CLEAN = { code: 0, signal: null }
 const REFUSED = { code: 1, signal: null }
+const KILLED = { code: null, signal: 'SIGKILL' }
 const RENAME = 'Type `profile rename` with the name, the word `to` and the new name, for example `profile rename work to lab`.\n'
 const NOT_RUN = 'The line that you typed was not run. Type it again to run it.\n'
 const TOO_FAST = 'The text above has only just appeared. Read it, then type the line again.\n'
@@ -62,27 +63,48 @@ function startIn(t: TestContext, folder: string): string {
 /**
  * A file that holds up each look at the folder while the folder is missing, or only once it is there. The prompt
  * looks at a missing folder twice and then makes it, so the look at one that is there is the one of the engine.
- * Without a time the look never ends.
+ * Without a time the look never ends. With `pipe` it does not end either and keeps a file thread of Node, as a
+ * folder on a disk that does not answer does. `looks` tells how many looks were held up.
  */
-function holdUp(t: TestContext, folder: string, when: 'missing' | 'there', ms?: number): { first: string; held: () => Promise<unknown> } {
-  const [file, mark] = [join(tempDir(t), 'hold-up.mjs'), join(tempDir(t), 'held')]
+function holdUp(
+  t: TestContext,
+  folder: string | string[],
+  when: 'missing' | 'there',
+  how?: number | 'pipe',
+): { first: string; held: () => Promise<unknown>; looks: () => number } {
+  const [file, mark, pipe] = [join(tempDir(t), 'hold-up.mjs'), join(tempDir(t), 'held'), join(tempDir(t), 'pipe')]
+  if (how === 'pipe') execFileSync('mkfifo', [pipe])
+  const wait =
+    how === 'pipe'
+      ? // Nobody writes to it, so the call never comes back.
+        `promises.open(${JSON.stringify(pipe)}, 'r')`
+      : `new Promise((resolve) => ${how === undefined ? '{}' : `setTimeout(resolve, ${how})`})`
   writeFileSync(
     file,
-    `import { existsSync, promises, writeFileSync } from 'node:fs'
+    `import { appendFileSync, existsSync, promises } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 const { realpath } = promises
 promises.realpath = async (path, ...rest) => {
-  if (path === ${JSON.stringify(folder)} && existsSync(path) === ${when === 'there'}) {
-    writeFileSync(${JSON.stringify(mark)}, '')
-    await new Promise((resolve) => ${ms === undefined ? '{}' : `setTimeout(resolve, ${ms})`})
+  if (${JSON.stringify([folder].flat())}.includes(path) && existsSync(path) === ${when === 'there'}) {
+    appendFileSync(${JSON.stringify(mark)}, '.')
+    await ${wait}
   }
   return realpath(path, ...rest)
 }
 syncBuiltinESMExports()
 `,
   )
-  return { first: file, held: () => waitFor('the look at the folder', () => existsSync(mark)) }
+  const looks = (): number => (existsSync(mark) ? readFileSync(mark, 'utf8').length : 0)
+  return { first: file, held: () => waitFor('the look at the folder', () => looks() > 0), looks }
 }
+
+/** How the process ended, or a word when it still runs after 5 seconds. */
+const endOf = ({ exited }: TerminalProcess): Promise<unknown> => Promise.race([exited, sleep(5_000, 'still running', { ref: false })])
+
+const NO_PIPE = process.platform === 'win32' && 'Windows has no named pipe in a folder'
+const CHECKS_FULL = 'Two folders are still being checked. This line waits for one of them.\n'
+const INSIDE = 'This folder lies inside the data folder, which holds your logins. Type `captures` with another one.\n'
+const STOPPING = 'Tabganger is stopping. It closes its browsers first.\n'
 
 const replacedLine = (folder: string): string => `A later \`captures\` line has replaced this one: ${folder}\n`
 
@@ -699,7 +721,7 @@ test('a screenshot folder whose check never ends does not hold up the next line'
   await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
   await terminal.answers('captures default', `Screenshot folder: ${join(home, 'Pictures', 'Tabganger')}\n`)
   terminal.type('stop')
-  assert.deepEqual(await terminal.exited, CLEAN)
+  assert.deepEqual(await terminal.exited, KILLED)
 })
 
 test('a screenshot folder whose check ends after a later line was typed is not taken', async (t) => {
@@ -728,6 +750,147 @@ test('a screenshot folder that the engine has replaced by a later one is not sho
   const shown = await terminal.shows(/: .*marked\n/, before)
   assert.ok(shown.startsWith(`Screenshot folder: ${good}\n`) && shown.endsWith(`\n${replacedLine(marked)}`), shown)
   await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
+})
+
+test('a good screenshot folder is not taken when a line that is refused follows it', async (t) => {
+  const [root, home] = [tempDir(t), tempDir(t)]
+  const [dataDir, good] = [join(root, 'data'), join(root, 'good')]
+  mkdirSync(dataDir)
+  const { first, held } = holdUp(t, good, 'missing', 300)
+  const terminal = await setUp(t, [], { dataDir, env: { HOME: home, USERPROFILE: home }, first })
+  const before = terminal.stdout.length
+  terminal.type(`captures ${good}`)
+  await held()
+  await terminal.answers(`captures ${dataDir}/shots`, INSIDE)
+  await terminal.shows(replacedLine(good), before)
+  // Time for an answer too many.
+  await sleep(300)
+  assert.equal(terminal.stdout.slice(before), INSIDE + replacedLine(good))
+  await terminal.answers('status', `\nScreenshot folder: ${join(home, 'Pictures', 'Tabganger')}\n`)
+})
+
+test('lines with the same screenshot folder get their answers in the order in which they were typed', async (t) => {
+  const root = tempDir(t)
+  const [dataDir, good] = [join(root, 'data'), join(root, 'good')]
+  const inside = join(dataDir, 'shots')
+  mkdirSync(dataDir)
+  const { first, looks } = holdUp(t, [good, inside], 'missing', 300)
+  const terminal = await setUp(t, [], { dataDir, first })
+  for (const [folder, answer] of [
+    [good, `Screenshot folder: ${good}\nThe folder was not there and was made. This holds until Tabganger stops.\n`],
+    [inside, INSIDE],
+  ] as const) {
+    const [before, seen] = [terminal.stdout.length, looks()]
+    terminal.type(`captures ${folder}`)
+    await waitFor('the look at the folder', () => looks() > seen)
+    terminal.type(`captures ${folder}`)
+    await terminal.shows(answer, before)
+    await sleep(300)
+    assert.equal(terminal.stdout.slice(before), replacedLine(folder) + answer)
+    await terminal.answers('status', `\nScreenshot folder: ${good}\n`)
+  }
+})
+
+test('the line about a later screenshot folder waits below a question and shows what a terminal would act on', async (t) => {
+  const root = tempDir(t)
+  // Turns the direction of the text after it.
+  const [marked, good] = [join(root, 'a\u202eb'), join(root, 'good')]
+  const { first, held } = holdUp(t, marked, 'missing', 500)
+  const terminal = await setUp(t, [], { first })
+  terminal.type(`captures ${marked}`)
+  await held()
+  await terminal.answers(`captures ${good}`, 'This holds until Tabganger stops.\n')
+  const before = terminal.stdout.length
+  await terminal.answers('token new', 'leaves the token as it is.\n')
+  // The check ends while the question waits.
+  await sleep(1_500)
+  const shown = terminal.stdout.slice(before)
+  assert.ok(shown.startsWith('This makes a new token.') && shown.endsWith('leaves the token as it is.\n'), shown)
+  const replaced = replacedLine(join(root, 'a[U+202E]b'))
+  assert.equal(await terminal.answers('no', replaced), `The token stays as it was. ${NOT_RUN}${replaced}`)
+})
+
+test('a third screenshot folder waits for one of two checks and only the last line goes on', async (t) => {
+  const root = tempDir(t)
+  const [one, two, three, four] = ['one', 'two', 'three', 'four'].map((name) => join(root, name)) as [string, string, string, string]
+  const { first, held } = holdUp(t, [one, two], 'missing', 500)
+  const terminal = await setUp(t, [], { first })
+  const before = terminal.stdout.length
+  terminal.type(`captures ${one}`, `captures ${two}`)
+  await held()
+  await terminal.answers(`captures ${three}`, CHECKS_FULL)
+  await terminal.answers(`captures ${four}`, CHECKS_FULL)
+  await terminal.shows(`Screenshot folder: ${four}\n`, before)
+  const shown = await terminal.shows(replacedLine(two), before)
+  assert.equal(shown.split(CHECKS_FULL).length, 3)
+  assert.ok(shown.includes(replacedLine(one)) && shown.includes(replacedLine(three)), shown)
+  assert.equal(existsSync(three), false)
+  await terminal.answers('status', `\nScreenshot folder: ${four}\n`)
+})
+
+test('a screenshot folder that does not answer takes one file thread however often it is typed', { skip: NO_PIPE }, async (t) => {
+  const root = tempDir(t)
+  const [marked, good] = [join(root, 'marked'), join(root, 'good')]
+  const { first, held, looks } = holdUp(t, marked, 'missing', 'pipe')
+  const terminal = await setUp(t, [], { first })
+  terminal.type(...Array<string>(6).fill(`captures ${marked}`))
+  await held()
+  await terminal.answers('log', 'Activity log: ')
+  await terminal.answers('status', 'No question is open.\n')
+  await terminal.answers(`captures ${good}`, `Screenshot folder: ${good}\n`)
+  assert.equal(looks(), 1)
+  terminal.type('stop')
+  assert.deepEqual(await endOf(terminal), KILLED)
+})
+
+test('six screenshot folders that do not answer take two file threads', { skip: NO_PIPE }, async (t) => {
+  const root = tempDir(t)
+  const folders = [1, 2, 3, 4, 5, 6].map((n) => join(root, `marked-${n}`))
+  const { first, looks } = holdUp(t, folders, 'missing', 'pipe')
+  const terminal = await setUp(t, [], { first })
+  const before = terminal.stdout.length
+  terminal.type(...folders.slice(0, 2).map((folder) => `captures ${folder}`))
+  await waitFor('two looks', () => looks() === 2)
+  await terminal.answers(`captures ${folders[2]}`, CHECKS_FULL)
+  // Time for a second line about it.
+  await sleep(300)
+  assert.equal(terminal.stdout.slice(before), CHECKS_FULL)
+  terminal.type(...folders.slice(3).map((folder) => `captures ${folder}`))
+  await terminal.answers('log', 'Activity log: ')
+  assert.equal(terminal.stdout.slice(before).split(CHECKS_FULL).length, 5)
+  assert.equal(looks(), 2)
+  terminal.type('stop')
+  assert.deepEqual(await endOf(terminal), KILLED)
+})
+
+for (const [how, end] of [
+  ['stop', (terminal: TerminalProcess) => terminal.type('stop')],
+  ['Ctrl+C', ({ child }: TerminalProcess) => void child.kill('SIGINT')],
+] as const) {
+  test(`${how} ends Tabganger while a screenshot folder does not answer`, { skip: NO_PIPE }, async (t) => {
+    const marked = join(tempDir(t), 'marked')
+    const { first, held } = holdUp(t, marked, 'missing', 'pipe')
+    const terminal = await setUp(t, [], { first })
+    terminal.type(`captures ${marked}`)
+    await held()
+    end(terminal)
+    assert.deepEqual(await endOf(terminal), KILLED)
+    assert.ok(terminal.stdout.endsWith(STOPPING), terminal.stdout)
+    assert.equal(existsSync(join(terminal.dataDir, 'engine.pid')), false)
+    const next = await setUp(t, [], { dataDir: terminal.dataDir })
+    next.type('stop')
+    assert.deepEqual(await next.exited, CLEAN)
+  })
+}
+
+test('a screenshot folder that is only slow does not get Tabganger killed at the end', async (t) => {
+  const marked = join(tempDir(t), 'marked')
+  const { first, held } = holdUp(t, marked, 'missing', 300)
+  const terminal = await setUp(t, [], { first })
+  terminal.type(`captures ${marked}`)
+  await held()
+  terminal.type('stop')
+  assert.deepEqual(await endOf(terminal), CLEAN)
 })
 
 test('the start takes a default profile and a screenshot folder', async (t) => {

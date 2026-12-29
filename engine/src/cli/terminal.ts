@@ -1,4 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { lastLines } from '../activity.ts'
@@ -22,6 +23,8 @@ const READ_MS = 1_000
 const CONFIRM_MS = 60_000
 /** How many lines of the activity log are shown. */
 const LOG_LINES = 10
+/** How many folders are checked at a time. One that does not answer keeps a file thread of Node, and there are four. */
+const MOST_CHECKS = 2
 const MOST_COLUMNS = 100
 /** Some terminals do not know their size. */
 const UNKNOWN_COLUMNS = 80
@@ -63,6 +66,7 @@ const FOLDER_FAULTS = {
   user: 'Tabganger does not know the home folder of another user. Type `captures` with the whole path.',
 }
 
+const CHECKS_FULL = 'Two folders are still being checked. This line waits for one of them.'
 const UNTIL_STOP = 'This holds until Tabganger stops.'
 const NO_TOKEN_CHANGE = 'The token stays as it was.'
 
@@ -100,6 +104,8 @@ interface Confirming {
   arrived: OpenQuestion[]
 }
 
+type FolderCheck = 'inside' | 'closed' | 'there' | 'made'
+
 interface Settings {
   config: EngineConfig
   browsersDir: string
@@ -123,6 +129,8 @@ export class Terminal {
   #captureDir = ''
   /** How many `captures` lines named a folder. The check of a folder takes a while and the last line decides. */
   #captureLines = 0
+  /** The checks of folders that are under way. Lines with the same folder share one. */
+  readonly #checks = new Map<string, Promise<FolderCheck>>()
   #defaultId: string | null = null
   /** The port of the last address that was printed. */
   #port = 0
@@ -633,7 +641,13 @@ export class Terminal {
 
   async #setCaptureDir(folder: string, line: number): Promise<void> {
     const replaced = `A later \`captures\` line has replaced this one: ${visible(folder)}`
-    const found = await tryCaptureFolder(folder, this.#config.dataDir)
+    if (!this.#checks.has(folder) && this.#checks.size >= MOST_CHECKS) {
+      this.#print(CHECKS_FULL)
+      await Promise.race(this.#checks.values())
+      // Only the last line goes on from here, so it finds a free place.
+      if (line !== this.#captureLines) return this.#printBehind(replaced)
+    }
+    const found = await this.#check(folder)
     if (line !== this.#captureLines) return this.#printBehind(replaced)
     if (found === 'inside') return this.#printBehind('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
     if (found === 'closed') return this.#printBehind("Tabganger can't write to this folder. Type `captures` with another one.")
@@ -644,6 +658,16 @@ export class Terminal {
     // In one piece, like the paths at the start.
     this.#printBehind(`Screenshot folder: ${visible(folder)}`)
     this.#printBehind(`${found === 'made' ? 'The folder was not there and was made. ' : ''}${UNTIL_STOP}`)
+  }
+
+  /** Joins the check of this folder when one is under way. */
+  #check(folder: string): Promise<FolderCheck> {
+    const running = this.#checks.get(folder)
+    if (running) return running
+    const check = tryCaptureFolder(folder, this.#config.dataDir).finally(() => this.#checks.delete(folder))
+    this.#checks.set(folder, check)
+    this.#runner.watch(check)
+    return check
   }
 
   #onPort(rest: string): void {
@@ -820,10 +844,13 @@ function addressOf(port: number): string {
 }
 
 /** Makes the folder when it is missing and tries a write, except inside the data folder. */
-async function tryCaptureFolder(folder: string, dataDir: string): Promise<'inside' | 'closed' | 'there' | 'made'> {
+async function tryCaptureFolder(folder: string, dataDir: string): Promise<FolderCheck> {
   try {
     if (await isInside(folder, dataDir)) return 'inside'
-    const isThere = existsSync(folder)
+    const isThere = await access(folder).then(
+      () => true,
+      () => false,
+    )
     await captureFolder(folder, dataDir)
     return isThere ? 'there' : 'made'
   } catch {
