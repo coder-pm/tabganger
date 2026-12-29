@@ -27,7 +27,10 @@ function filesWith(folder: string, text: string): string[] {
 /** What the log says about a browser that the engine did not close. */
 const ENDED = 'the browser of a profile ended and the engine had not closed it'
 
-/** On macOS a browser always goes on without a window. Here it needs a switch that the engine never gives it. */
+/**
+ * Lets a browser go on after its last tab on every system. A browser with a window that the engine starts does so by
+ * itself, because it starts without its first window. The switch makes sure of it.
+ */
 async function keepWithoutWindow(t: TestContext): Promise<void> {
   const { chromium } = await loadLibrary()
   const launch = chromium.launchPersistentContext.bind(chromium)
@@ -35,6 +38,13 @@ async function keepWithoutWindow(t: TestContext): Promise<void> {
     launch(folder, { ...options, args: [...(options.args ?? []), '--keep-alive-for-test'] }),
   )
 }
+
+/**
+ * An engine whose browser starts with its first window, as with a library that can not make the first tab. On Linux
+ * such a browser ends by itself with its last tab. On macOS every browser goes on.
+ */
+const startEnding = (t: TestContext, dataDir: string, config: Parameters<typeof startLiveEngine>[2] = {}): ReturnType<typeof startLiveEngine> =>
+  startLiveEngine(t, dataDir, config, BROWSERS_DIR, { startQuietly: () => false })
 
 test('two opens at once give one browser, and the state has its process id', async (t) => {
   const dataDir = tempDir(t)
@@ -66,8 +76,21 @@ test('a delete during a launch leaves no folder and no process', async (t) => {
   assert.equal(existsSync(folder), false)
 })
 
+const skipOnMac = process.platform === 'darwin' && 'a browser on macOS goes on after its last tab'
+
+test('a browser that starts with its first window ends by itself with its last tab', { skip: skipOnMac }, async (t) => {
+  const engine = await startEnding(t, tempDir(t))
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const log = captureLog(t)
+  await firstTab(engine.context(profileId)).close()
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
+  // The engine says this only when it did not close the browser.
+  assert.ok(log().includes(ENDED), log())
+})
+
 test('after the last tab is closed the profile opens again', async (t) => {
-  const engine = await startLiveEngine(t, tempDir(t))
+  const engine = await startEnding(t, tempDir(t))
   const profileId = await engine.create('work')
   await engine.ok({ type: 'profile.open', profileId })
   const { pid } = engine.profile(profileId) ?? {}
@@ -129,7 +152,7 @@ for (const keeps of [false, true]) {
     test(`a tab that waits for its first answer keeps the browser: ${what}, ${how}`, async (t) => {
       const site = await startSite()
       onCleanup(t, () => site.close())
-      const engine = await startLiveEngine(t, tempDir(t))
+      const engine = await (keeps ? startLiveEngine : startEnding)(t, tempDir(t))
       if (keeps) await keepWithoutWindow(t)
       const profileId = await engine.create('work')
       await engine.ok({ type: 'profile.open', profileId })
@@ -166,7 +189,7 @@ for (const keeps of [false, true]) {
     onCleanup(t, () => site.close())
     const dataDir = tempDir(t)
     const downloadsDir = join(dataDir, 'my-downloads')
-    const engine = await startLiveEngine(t, dataDir, { downloadsDir })
+    const engine = await (keeps ? startLiveEngine : startEnding)(t, dataDir, { downloadsDir })
     if (keeps) await keepWithoutWindow(t)
     const profileId = await engine.create('work')
     await engine.ok({ type: 'profile.open', profileId })

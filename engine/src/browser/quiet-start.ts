@@ -36,6 +36,12 @@ let hasWarned = false
  * Changes the library once for the whole process, so that a browser that starts with `NO_FIRST_WINDOW` gets its
  * first tab. Returns whether it is changed. Never throws: with a library of another shape it changes nothing and
  * warns once.
+ *
+ * At each start the changed method reads the arguments of the browser from the options that the library gives it:
+ * - With `NO_FIRST_WINDOW` among them it makes the first tab.
+ * - Without it the browser makes its own first tab and the method adds nothing.
+ * - When the arguments can not be read, it asks a browser with a profile folder whether it has a tab. When there is
+ *   none, it warns and makes the first one. A browser without a profile folder needs no first tab.
  */
 export function startQuietly(chromium: BrowserType): boolean {
   const launcher = findLauncher(chromium)
@@ -49,11 +55,18 @@ export function startQuietly(chromium: BrowserType): boolean {
   launcher.connectToTransport = async function (...args) {
     const browser = await connect.apply(this, args)
     const given = field(field(args[1], 'originalLaunchOptions'), 'args')
-    if (!Array.isArray(given) || !given.includes(NO_FIRST_WINDOW)) return browser
+    const isRead = Array.isArray(given)
+    if (isRead ? !given.includes(NO_FIRST_WINDOW) : field(args[1], 'userDataDir') === undefined) return browser
     const session = field(browser, '_session')
     // Thrown and not caught: the library then ends the browser and the start fails. Without the tab it would wait.
     if (!hasMethods(session, 'send')) throw new Error('the browser library has no connection to the browser')
-    await (session as RootSession).send('Target.createTarget', QUIET_TAB)
+    const root = session as RootSession
+    if (!isRead) {
+      const { targetInfos } = (await root.send('Target.getTargets', {})) as { targetInfos: Array<{ type: string }> }
+      if (targetInfos.some(({ type }) => type === 'page')) return browser
+      log.warn('the browser library did not say how it starts the browser, which has no tab and gets its first one')
+    }
+    await root.send('Target.createTarget', QUIET_TAB)
     return browser
   }
   changed.add(launcher)

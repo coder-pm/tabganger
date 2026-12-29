@@ -278,6 +278,14 @@ export class PatchrightDriver implements BrowserDriver {
   }
 }
 
+/** The place and size of a window. Empty when they are not known. */
+interface Place {
+  left?: number | undefined
+  top?: number | undefined
+  width?: number | undefined
+  height?: number | undefined
+}
+
 export class PatchrightSession implements BrowserSession {
   readonly context: BrowserContext
   readonly pid: number | null
@@ -315,6 +323,8 @@ export class PatchrightSession implements BrowserSession {
   #downloading = 0
   /** Speaks with the browser itself. Null when it does not answer that way. */
   #browser: CDPSession | null = null
+  /** Where the window of the user was when it was last read. */
+  #place: Place = {}
 
   private constructor(
     context: BrowserContext,
@@ -405,6 +415,11 @@ export class PatchrightSession implements BrowserSession {
     this.#replacing = replaced.catch(() => {})
     await replaced
     if (this.#closing) return
+    if (!(await this.#closePages([page]))) throw new Error('the tab does not close')
+  }
+
+  /** Returns whether all of them closed within the limit. */
+  #closePages(pages: Page[]): Promise<boolean> {
     // On macOS the list of a select is a menu of the system. While one is open in any tab, the browser
     // closes no tab.
     const free = async (): Promise<void> => {
@@ -412,7 +427,7 @@ export class PatchrightSession implements BrowserSession {
       if (lists > 0) log.debug('open lists were taken away, so that a tab can close', { lists })
     }
     const limits = { lookMs: CLOSE_TAB_LOOK_MS, limitMs: CLOSE_TAB_LIMIT_MS }
-    if (!(await closeOrFree(() => page.close(), free, limits))) throw new Error('the tab does not close')
+    return closeOrFree(() => Promise.all(pages.map((page) => page.close())), free, limits)
   }
 
   onPopup(listener: (opener: Page | null, popup: Page) => void): void {
@@ -461,8 +476,12 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async #showAnyTab(): Promise<void> {
+    // The user's own tabs first: each tab of an agent is alone in its window and would hide them.
+    const pages = this.context.pages().reverse()
+    const ofUser = pages.filter((page) => !this.#agentPages.has(page))
+    const ofAgents = pages.filter((page) => this.#agentPages.has(page))
     // One crashed tab says nothing about the browser.
-    for (const page of this.context.pages().reverse()) {
+    for (const page of [...ofUser, ...ofAgents]) {
       try {
         if (await within(page.bringToFront(), SHOW_ONE_TAB_LIMIT_MS)) return
       } catch {
@@ -494,20 +513,42 @@ export class PatchrightSession implements BrowserSession {
    */
   async #makePage(): Promise<Page> {
     if (!this.hasWindow) return this.context.newPage()
+    const place = await this.#placeOfWindow()
+    const browser = this.#browser
     const { promise: made, resolve: name } = Promise.withResolvers<string>()
+    const { promise: gone, resolve: lose } = Promise.withResolvers<void>()
     const refused = new AbortController()
-    // Known by its id: a page can open a tab of its own at the same moment. Ends with the browser.
+    // The news that a tab is gone can be here before the answer that has its id.
+    const destroyed = new Set<string>()
+    let id: string | null = null
+    const note = ({ targetId }: { targetId: string }): void => {
+      destroyed.add(targetId)
+      if (targetId === id) lose()
+    }
+    browser?.on('Target.targetDestroyed', note)
+    // Known by its id: a page can open a tab of its own at the same moment.
     const coming = this.context.waitForEvent('page', {
-      predicate: async (page) => (await this.#targetOf(page)) === (await made),
+      predicate: async (page) => {
+        const target = await this.#targetOf(page)
+        const wanted = await made
+        // A tab that is closed before its id is read has none any more. The caller then gets the closed page.
+        return target === wanted || (target === null && (await within(gone, ENDED_MS)) && page.isClosed())
+      },
       signal: refused.signal,
+      // No limit: the caller has its own and closes a tab that comes later. After a limit here nobody would know
+      // of that tab. The wait ends with the browser at the latest.
+      timeout: 0,
     })
     // Its end is not waited for after a refusal.
     coming.catch(() => {})
     try {
-      if (!this.#browser) throw new Error('no connection to the browser')
-      name((await this.#browser.send('Target.createTarget', QUIET_TAB)).targetId)
+      if (!browser) throw new Error('no connection to the browser')
+      id = (await browser.send('Target.createTarget', { ...QUIET_TAB, ...place })).targetId
+      if (destroyed.has(id)) lose()
+      name(id)
     } catch (error) {
       refused.abort()
+      browser?.off('Target.targetDestroyed', note)
       // A browser that ends refuses too, some time before it reports its end.
       if ((await within(this.#over, ENDED_MS)) || this.isClosing) throw error
       let page: Page
@@ -521,7 +562,29 @@ export class PatchrightSession implements BrowserSession {
       hasWarnedOfTabs = true
       return page
     }
-    return coming
+    const page = await coming.finally(() => browser.off('Target.targetDestroyed', note))
+    // A browser that ends closes its tabs too. After an error the caller starts another one.
+    if (page.isClosed() && ((await within(this.#over, ENDED_MS)) || this.isClosing)) throw new Error('the browser has ended')
+    return page
+  }
+
+  /**
+   * The place and size of the window of the user, for the window of a tab that is made. The browser gives the next
+   * start the place of the window that closed last, which can be one of an agent. Never rejects: without a place the
+   * browser picks one.
+   */
+  async #placeOfWindow(): Promise<Place> {
+    try {
+      const oldest = this.context.pages().find((page) => !this.#agentPages.has(page))
+      const targetId = oldest && (await this.#targetOf(oldest))
+      if (targetId && this.#browser) {
+        const { left, top, width, height } = (await this.#browser.send('Browser.getWindowForTarget', { targetId })).bounds
+        this.#place = { left, top, width, height }
+      }
+    } catch (error) {
+      log.debug('the place of the window was not read', errorFields(error))
+    }
+    return this.#place
   }
 
   /** Whether the session knows of nothing that needs the browser. It does not know of a tab that still loads. */
@@ -705,6 +768,15 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async #close(): Promise<void> {
+    // The browser gives the next start the place of the window that closes last. That is to be the user's.
+    if (this.hasWindow) {
+      const ofAgents = this.context.pages().filter((page) => this.#agentPages.has(page))
+      try {
+        if (!(await this.#closePages(ofAgents))) log.debug('the tabs of agents did not close before the browser')
+      } catch (error) {
+        log.debug('the tabs of agents were not closed before the browser', errorFields(error))
+      }
+    }
     // Patchright deletes its copy of a download when the browser closes.
     await within(Promise.allSettled(this.#saving), 1_000)
     // Exactly one close per browser: a second one makes Patchright kill Chromium.

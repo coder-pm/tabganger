@@ -147,7 +147,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 The answer comes after the page has loaded. `url` is the address after all redirects. `status` is the HTTP status of the page, or `null` when the page did not come from a web server. A page with the status 404 or 500 has loaded, so the call succeeds. If a page keeps moving itself on to another address, `title` and `status` are the last ones the engine saw. For a new tab they can be empty and `null`.
 
-Each tab that you open gets a window of its own. On a Mac that window comes up behind the windows of the user and does not take the keyboard. The start of the browser does not take it either. A tab that a page opens itself comes to the front. The browser also comes to the front when the user opens the profile and when a [challenge](#challenges) waits for the user. A [profile without a window](#a-profile-without-a-window) shows nothing.
+Each tab that you open gets a window of its own. On a Mac that window does not take the keyboard and the app in front stays in front. The start of the browser does not take the keyboard either. Each of these tabs is drawn in its window, so an open tab costs memory. Close the tabs that you no longer need. A tab that a page opens itself comes to the front. The browser also comes to the front when the user opens the profile and when a [challenge](#challenges) waits for the user. When the user opens the profile, the newest tab that is not a tab of an agent comes to the front. If there is none, the newest tab of an agent does. A [profile without a window](#a-profile-without-a-window) shows nothing.
 
 Open another page in the same tab:
 

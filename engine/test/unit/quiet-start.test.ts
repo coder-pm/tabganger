@@ -46,6 +46,37 @@ test('every other start is left alone', async () => {
   assert.deepEqual(sent, [])
 })
 
+for (const [what, options] of [
+  ['no options of the start', { userDataDir: '/profile' }],
+  ['a text in place of the list', { userDataDir: '/profile', originalLaunchOptions: { args: '--no-startup-window' } }],
+] as Array<[string, object]>) {
+  for (const hasTab of [false, true]) {
+    test(`a start whose arguments can not be read ${hasTab ? 'keeps the tab that it has' : 'gets a tab when it has none'}: ${what}`, async (t) => {
+      const log = captureLog(t)
+      const sent: unknown[][] = []
+      const targetInfos = [{ type: 'browser' }, ...(hasTab ? [{ type: 'page' }] : [])]
+      const send = (...args: unknown[]): Promise<unknown> => Promise.resolve(sent.push(args) && { targetInfos })
+      const { chromium, launcher, browser } = played({ _session: { send } })
+      startQuietly(chromium)
+      assert.equal(await launcher.connectToTransport('transport', options), browser)
+      assert.deepEqual(sent, [['Target.getTargets', {}], ...(hasTab ? [] : [FIRST_TAB])])
+      const warnings = log().match(/ warn the browser library did not say how it starts the browser, /g) ?? []
+      assert.equal(warnings.length, hasTab ? 0 : 1, log())
+    })
+  }
+}
+
+test('a start without a profile folder whose arguments can not be read is asked nothing', async (t) => {
+  const log = captureLog(t)
+  const { chromium, launcher, browser, sent } = played()
+  startQuietly(chromium)
+  for (const options of [{}, { originalLaunchOptions: { args: '--no-startup-window' } }]) {
+    assert.equal(await launcher.connectToTransport('transport', options), browser)
+  }
+  assert.deepEqual(sent, [])
+  assert.equal(log(), '')
+})
+
 test('a second call changes the library no further', async () => {
   const { chromium, launcher, sent } = played()
   const original = launcher.connectToTransport
