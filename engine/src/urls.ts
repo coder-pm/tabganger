@@ -51,8 +51,8 @@ export function parseWebUrl(input: string): string {
  * a path that ends in such a word. The same path under another host name of the site is the page that was asked
  * for, and so is a folder in place of its index file. Both hold only when the query has no new field. The first
  * does not hold when the visit has moved to a host whose name in front of the name of the site says that it signs
- * people in, also from a host below it, or to one that begins with "id.", "identity." or "account." from a host
- * that is not below it.
+ * people in or begins with "id.", "identity." or "account.". From a host below the one that was reached it holds
+ * all the same, unless the visit was sent to a host that begins with one of the first five names.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
@@ -63,12 +63,13 @@ export function sentToSignIn(requested: string, final: string): boolean {
   const reached = segments(to)
   // "id." is also a language and "account." a page of a shop. A visit that began below such a host, such as on
   // "m.id.example.com" before "id.example.com", has not moved to a host that signs people in. One that began below
-  // "login.example.com" has. A site that is itself named "login.gov" has nothing in front of its name, so every
-  // host below it is a host of that site.
+  // "login.example.com" has, unless it began on a host that signs people in itself. A site that is itself named
+  // "login.gov" has nothing in front of its name, so every host below it is a host of that site.
   const isBelow = `.${hostNameOf(from)}`.endsWith(`.${hostNameOf(to)}`)
+  const isSentUp = hostNameOf(from) !== hostNameOf(to) && SIGN_IN_HOST.test(`${hostNameOf(to)}.`) && !SIGN_IN_HOST.test(from.hostname)
   // A visit that stays on its host, behind "www." or on another port, was not sent to a host that signs people in.
   const isSignInHost = hostNameOf(from) !== hostNameOf(to) && (SIGN_IN_HOST.test(to.hostname) || SIGN_IN_FRONT.test(frontOf(to)))
-  const isOtherHost = IDENTITY_HOST.test(frontOf(to)) && (!isBelow || isSignInHost)
+  const isOtherHost = IDENTITY_HOST.test(frontOf(to)) && (!isBelow || isSentUp)
   const isMoved = nameOfSite(from) === nameOfSite(to) && !isOtherHost && isSame(asked, reached)
   const isFolder = hostOf(from) === hostOf(to) && INDEX_FILE.test(asked.at(-1) ?? '') && isSame(asked.slice(0, -1), reached)
   if (hasQueryOf(from, to) && (isMoved || isFolder)) return false
