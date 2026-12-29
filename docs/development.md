@@ -121,7 +121,7 @@ profile open work
 profile close work
 ```
 
-`profile open` always gives a window. If the browser runs without one at that moment, the engine closes it with the tabs of agents and starts it again with a window. The terminal says how many tabs were closed. The window stays until you close the profile. The next start for an agent is without a window again. Without a login the profile works too and is logged out everywhere.
+`profile open` always gives a window. If the browser runs without one at that moment, the engine closes it with the tabs of agents and starts it again with a window. The terminal says how many tabs were closed. The browser stays open until you close the profile. Each tab that an agent opens in it gets a window of its own. The next start for an agent is without a window again. Without a login the profile works too and is logged out everywhere.
 
 When an agent comes to a login or to a check such as a CAPTCHA in a profile without a window, nobody can see the page. The engine waits up to 8 seconds, because many checks pass by themselves. Then the call ends. The agent is told to ask you to open the profile in a window, to log in or to pass the check there and to close the profile again. After that it opens the page again.
 
@@ -252,6 +252,7 @@ These environment variables change a run:
 - `TABGANGER_TEST_NO_SANDBOX=1` turns the browser sandbox off. Some containers need it.
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
 - `TABGANGER_TEST_CAPTURE_ARGS` adds arguments to the browser of the capture tests, for example `--force-device-scale-factor=2`.
+- `TABGANGER_TEST_FOCUS=1` also tests on a Mac that the work of an agent leaves the app in front where it is. The test puts Finder in front and ends with the browser in front, so it moves the focus of the computer that it runs on. It is skipped by default and on other systems.
 
 When `test/e2e/capture-size.test.ts` finds a wrong colour in the picture of a whole page, it keeps the picture in the temporary folder of the system and names the file.
 

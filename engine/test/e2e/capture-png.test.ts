@@ -24,7 +24,8 @@ import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel, runs } from '../helpers/png.ts'
-import { firstTab } from '../helpers/user.ts'
+import { firstTab, windowIdOf } from '../helpers/user.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 test('a PNG has the whole page with what loads late, also past 16,384 pixels', async (t) => {
   const all = await setupCaptures(t)
@@ -142,12 +143,20 @@ test('a slice that does not fit gives an error, keeps the tab and leaves no file
 
 test('a tab behind another one is captured as it is now, also at the same time', async (t) => {
   const all = await setupCaptures(t)
-  const { agent, site, newest } = all
+  const { engine, agent, site, profileId, newest } = all
   const onScreen = await measureColours(all)
   const { id: behind } = await agent.openTab('work', `${site.url}/long?n=14`)
   const page = newest()
   const { height, scale } = await windowOf(page)
-  const { id: front } = await agent.openTab('work', `${site.url}/long?n=16`)
+  // A tab of an agent has a window of its own. One that its page opens comes up in front of it in the same window.
+  await page.evaluate(`document.body.insertAdjacentHTML('afterbegin', '<a id="open" href="/long?n=16" target="_blank" style="position:absolute">Open</a>')`)
+  await page.click('#open')
+  const front = await waitFor('the tab that the page opened', async () =>
+    (await agent.tabs('work')).find(({ id, url, title }) => id !== behind && url === `${site.url}/long?n=16` && title !== '')?.id)
+  const context = engine.context(profileId)
+  assert.notEqual(newest(), page)
+  assert.equal(await windowIdOf(context, page), await windowIdOf(context, newest()))
+  await page.evaluate("document.getElementById('open').remove()")
   await page.evaluate(`document.querySelector('section').style.background = '${sectionColour(50)}'`)
   const images = await Promise.all(
     [behind, front].map(async (id) => decodePng((await agent.capture(`/tabs/${id}/capture`, { format: 'png' })).bytes)),

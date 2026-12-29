@@ -366,10 +366,19 @@ test('a crashed tab does not stop Open Browser', async (t) => {
   assert.ok(Date.now() - started < 3_000)
   assert.equal(context.pages().length, 2)
 
-  // With no other tab left there is a new one.
+  // With no other tab left there is a new one, which is brought to the front.
   await crash(firstTab(context))
+  const shown: Page[] = []
+  context.on('page', (page) => {
+    const show = page.bringToFront.bind(page)
+    page.bringToFront = () => {
+      shown.push(page)
+      return show()
+    }
+  })
   await engine.ok({ type: 'profile.open', profileId })
   assert.equal(context.pages().length, 3)
+  assert.deepEqual(shown.map((page) => context.pages().indexOf(page)), [2])
   assert.equal(engine.driver.launches, 1)
 })
 

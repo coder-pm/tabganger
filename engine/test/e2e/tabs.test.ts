@@ -549,12 +549,13 @@ test('a browser that ends without an answer about a new tab holds up nothing', a
   const { engine, agent, site, profileId } = await setup(t)
   await engine.ok({ type: 'profile.open', profileId })
   const context = engine.context(profileId)
-  // What the browser library does when the browser ends at the wrong moment. That moment is rare.
+  // The browser takes the call and the library never reports the tab, as when the browser ends at the wrong moment.
+  // That moment is rare.
   let asked = false
-  context.newPage = () => {
+  context.waitForEvent = (() => {
     asked = true
     return new Promise(() => {})
-  }
+  }) as unknown as typeof context.waitForEvent
   const calling = agent.fails(503, 'shutting_down', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
   await waitFor('the new tab', () => asked)
   const started = Date.now()

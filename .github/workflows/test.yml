@@ -110,6 +110,9 @@ jobs:
       # One file at a time: the runner has three cores, and with two files at once tests ran into time
       # limits, other ones in each run. Two parts keep the job inside its time.
       - run: node --test --test-concurrency=1 --test-shard=${{ matrix.part }}/2 --test-timeout=180000 "test/**/*.test.ts"
+        env:
+          # Lets one test move the focus between Finder and the browser.
+          TABGANGER_TEST_FOCUS: '1'
       - if: matrix.part == 1
         run: npm run test:built
 

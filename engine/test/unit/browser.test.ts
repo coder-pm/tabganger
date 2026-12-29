@@ -181,6 +181,11 @@ test('the browser gets exactly these settings', () => {
     ...settings,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic'],
   })
+  // Only when the library makes the first tab.
+  assert.deepEqual(launchSettings(options, '/tmp/data/tmp/downloads-1', undefined, false, true).settings, {
+    ...settings,
+    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--no-startup-window'],
+  })
   const windowless = {
     ...settings,
     headless: true,
@@ -189,6 +194,7 @@ test('the browser gets exactly these settings', () => {
     ignoreDefaultArgs: ['--hide-scrollbars'],
   }
   assert.deepEqual(launchSettings({ ...options, headless: true }, '/tmp/data/tmp/downloads-1').settings, windowless)
+  assert.deepEqual(launchSettings({ ...options, headless: true }, '/tmp/data/tmp/downloads-1', undefined, false, true).settings, windowless)
   assert.deepEqual(launchSettings({ ...options, headless: true, keychain: 'system' }, '/tmp/data/tmp/downloads-1').settings, {
     ...windowless,
     ignoreDefaultArgs: ['--use-mock-keychain', '--password-store=basic', '--hide-scrollbars'],

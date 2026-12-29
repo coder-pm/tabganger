@@ -17,6 +17,7 @@ import { readIdentity, registerIdentity, sendReadHints } from './identity.ts'
 import { installBrowser } from './install.ts'
 import { dropLateObjects } from './late-objects.ts'
 import { closeLists, closeOrFree } from './lists.ts'
+import { NO_FIRST_WINDOW, QUIET_TAB, startQuietly } from './quiet-start.ts'
 
 const SHOW_LIMIT_MS = 5_000
 const SHOW_ONE_TAB_LIMIT_MS = 1_000
@@ -27,7 +28,7 @@ const CLOSE_LIMIT_MS = 10_000
 /** How long a browser gets to answer that it is still there. Less than the time a call waits for the news of a closed tab. */
 const ENDED_MS = 100
 // How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
-// without a window, so the session closes it then.
+// without a window, as it does everywhere after a start without its first window. The session closes it then.
 const LAST_TAB_GRACE_MS = 500
 // How long the start may take that only reads what the browser says about itself.
 const IDENTITY_LIMIT_MS = 15_000
@@ -62,6 +63,7 @@ interface Library {
 }
 
 let loaded: Library | null = null
+let hasWarnedOfTabs = false
 
 /** Patchright reads the browsers folder from the environment once, so it is set before the import. */
 function loadChromium(browsersDir: string): Promise<BrowserType> {
@@ -87,13 +89,15 @@ type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContex
 /**
  * Every setting the browser is started with. `downloadsPath` is where Patchright keeps its copies.
  * `userAgent` is what the browser says in place of its own. `hasHints` means that the library sends the detailed
- * hints that belong to it. Without that its option would make some up.
+ * hints that belong to it. Without that its option would make some up. `startsQuietly` means that the library makes
+ * the first tab of a browser that starts without its first window. Without that the start would wait for one.
  */
 export function launchSettings(
   options: LaunchOptions,
   downloadsPath: string,
   userAgent?: string,
   hasHints = false,
+  startsQuietly = false,
 ): { userDataDir: string; settings: ContextOptions } {
   const { headless } = options
   const ignoreDefaultArgs = [
@@ -130,6 +134,8 @@ export function launchSettings(
         `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
         // Without a window the screen would be 800 by 600.
         ...(headless ? ['--screen-info={1440x900}'] : []),
+        // On macOS the first window would take the keyboard from what the user is doing.
+        ...(!headless && startsQuietly ? [NO_FIRST_WINDOW] : []),
         // Only this switch reaches a shared worker.
         ...(userAgent === undefined ? [] : [`--user-agent=${userAgent}`]),
       ],
@@ -147,6 +153,8 @@ interface DriverOptions {
   identityLimitMs?: number
   /** Puts the detailed hints into the messages of the library. For tests. */
   sendReadHints?: (page: Page) => boolean
+  /** Lets the library make the first tab of a browser that starts without its first window. For tests. */
+  startQuietly?: (chromium: BrowserType) => boolean
 }
 
 /** What the browser would say with a window. */
@@ -162,6 +170,7 @@ export class PatchrightDriver implements BrowserDriver {
   readonly #downloadHost: string | undefined
   readonly #identityLimitMs: number
   readonly #sendReadHints: (page: Page) => boolean
+  readonly #startQuietly: (chromium: BrowserType) => boolean
   /** Never rejects. Null until a start without a window needs it. */
   #identity: Promise<WindowUserAgent | null> | null = null
   /** The folder of the browser that only reads the identity, while it runs. */
@@ -173,6 +182,7 @@ export class PatchrightDriver implements BrowserDriver {
     this.#downloadHost = options.downloadHost
     this.#identityLimitMs = options.identityLimitMs ?? IDENTITY_LIMIT_MS
     this.#sendReadHints = options.sendReadHints ?? sendReadHints
+    this.#startQuietly = options.startQuietly ?? startQuietly
   }
 
   async status(): Promise<{ installed: boolean }> {
@@ -205,7 +215,8 @@ export class PatchrightDriver implements BrowserDriver {
     await mkdir(this.#tmpDir, { recursive: true, mode: 0o700 })
     const identity = options.headless ? await this.#windowIdentity(chromium, options) : null
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
-    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, identity?.hasHints)
+    const startsQuietly = !options.headless && this.#startQuietly(chromium)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, identity?.hasHints, startsQuietly)
     let context: BrowserContext
     try {
       context = await chromium.launchPersistentContext(userDataDir, settings)
@@ -458,21 +469,52 @@ export class PatchrightSession implements BrowserSession {
         // The next tab may work.
       }
     }
-    await this.#newPage()
+    // It comes up behind everything else.
+    const page = await this.#newPage()
+    await within(page.bringToFront(), SHOW_ONE_TAB_LIMIT_MS)
   }
 
   async #newPage(): Promise<Page> {
     // From here on the session does not close a browser without a tab.
     this.#opening++
     try {
-      // On Linux the browser ends with its last tab. Asking a dying browser for a tab is a race.
+      // On Linux the browser can end with its last tab. Asking a dying browser for a tab is a race.
       if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
       if (this.#closing) throw new Error('the browser is closing')
-      return await this.context.newPage()
+      return await this.#makePage()
     } finally {
       this.#opening--
       void this.#endWithoutTab()
     }
+  }
+
+  /**
+   * Makes a tab that does not take the keyboard from what the user is doing. It gets a window of its own: a tab
+   * behind another one in its window is not drawn, so a page would not load what comes on scroll.
+   */
+  async #makePage(): Promise<Page> {
+    if (!this.hasWindow) return this.context.newPage()
+    const { promise: made, resolve: name } = Promise.withResolvers<string>()
+    const refused = new AbortController()
+    // Known by its id: a page can open a tab of its own at the same moment. Ends with the browser.
+    const coming = this.context.waitForEvent('page', {
+      predicate: async (page) => (await this.#targetOf(page)) === (await made),
+      signal: refused.signal,
+    })
+    // Its end is not waited for after a refusal.
+    coming.catch(() => {})
+    try {
+      if (!this.#browser) throw new Error('no connection to the browser')
+      name((await this.#browser.send('Target.createTarget', QUIET_TAB)).targetId)
+    } catch (error) {
+      refused.abort()
+      // A browser that ends refuses too, a moment before it reports its end.
+      if ((await within(this.#over, ENDED_MS)) || this.isClosing) throw error
+      if (!hasWarnedOfTabs) log.warn('a new tab was not made in the background, it comes to the front', errorFields(error))
+      hasWarnedOfTabs = true
+      return this.context.newPage()
+    }
+    return coming
   }
 
   /** Whether the session knows of nothing that needs the browser. It does not know of a tab that still loads. */
@@ -522,7 +564,7 @@ export class PatchrightSession implements BrowserSession {
 
   async #replaceLastTab(page: Page): Promise<void> {
     if (this.#closing) return
-    if (this.context.pages().every((other) => other === page || this.#leaving.has(other))) await this.context.newPage()
+    if (this.context.pages().every((other) => other === page || this.#leaving.has(other))) await this.#makePage()
     this.#leaving.add(page)
   }
 

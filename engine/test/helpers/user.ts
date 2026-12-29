@@ -11,6 +11,23 @@ export function firstTab(context: Context): Page {
   return page
 }
 
+/** The browser's own id of a tab. */
+async function targetIdOf(context: Context, page: Page): Promise<string> {
+  const protocol = await context.newCDPSession(page)
+  const { targetInfo } = await protocol.send('Target.getTargetInfo')
+  await protocol.detach()
+  return targetInfo.targetId
+}
+
+/** The browser's own id of the window that a tab is in. */
+export async function windowIdOf(context: Context, page: Page): Promise<number> {
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  const { windowId } = await browser.send('Browser.getWindowForTarget', { targetId: await targetIdOf(context, page) })
+  await browser.detach()
+  return windowId
+}
+
 export async function logIn(page: Page, siteUrl: string, username: string): Promise<void> {
   await page.goto(`${siteUrl}/login`)
   await page.fill('[name=username]', username)
