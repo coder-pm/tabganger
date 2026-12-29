@@ -149,11 +149,14 @@ test('a text that the engine did not type counts too', async (t) => {
     [
       'from the browser after the way back',
       async () => {
-        // Kept out of the cache for whole pages, so that the browser fills the field in anew.
-        const page = await acting.open(given(`<textarea id="t"></textarea>${button}<script>addEventListener('unload', () => {})</script>`))
+        // The browser does not keep a page whole on which it blocked a popup, so the way back loads it anew.
+        const page = await acting.open(given(`<textarea id="t"></textarea>${button}<script>open('about:blank')</script>`))
         await page.fill('#t', 'hello')
+        // Without this the field can come back empty when the page is left within a second of the text.
+        await page.evaluate(`history.replaceState(null, '')`)
         await page.goto(`${acting.site.url}/`)
         await page.goBack()
+        assert.equal(await page.evaluate(`performance.getEntriesByType('navigation')[0].type`), 'back_forward')
         await waitFor('the text', async () => (await page.inputValue('#t')) === 'hello')
         return page
       },
