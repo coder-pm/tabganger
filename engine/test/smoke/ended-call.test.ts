@@ -14,10 +14,11 @@ import { given, startSite } from '../site/server.ts'
 
 /** The site takes 20 seconds to answer this form. */
 const SLOW = given('<form action="/slow"><input name="ms" value="20000"><button id="send">Send</button></form>')
-/** The page is busy for 6 seconds before the form goes out. */
-const BUSY = given(
-  `<form method="post" action="/posted"><button id="send">Send</button></form><script>document.forms[0].onsubmit = () => { for (const end = Date.now() + 6000; Date.now() < end;); }</script>`,
-)
+/** The page is busy for this time before the form goes out. */
+const busy = (ms: number): string =>
+  given(
+    `<form method="post" action="/posted"><button id="send">Send</button></form><script>document.forms[0].onsubmit = () => { for (const end = Date.now() + ${ms}; Date.now() < end;); }</script>`,
+  )
 
 interface Sending {
   engine: EngineProcess
@@ -91,13 +92,13 @@ test('the engine outlives a browser that is killed while a site still answers a 
 })
 
 test('the engine outlives a call that runs out of time while the page is busy with its form', async (t) => {
-  const sending = await send(t, BUSY, 3_000)
+  const sending = await send(t, busy(20_000), 10_000)
   assertSubmitted(await sending.call, 504, 'timeout')
   await assertLives(sending)
 })
 
 test('the engine outlives a tab that is closed while the page is busy with its form', async (t) => {
-  const sending = await send(t, BUSY)
+  const sending = await send(t, busy(6_000))
   await sleep(3_000)
   assert.equal((await sending.agent.call('DELETE', `/tabs/${sending.tabId}`)).status, 204)
   assertSubmitted(await sending.call, 404, 'tab_not_found')

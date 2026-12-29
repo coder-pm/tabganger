@@ -403,10 +403,14 @@ test('actions are as fast in a tab that is not in front', async (t) => {
     ])
     return Date.now() - started
   }
+  /** The fastest of three, because a busy computer now and then holds one up. */
+  const fastest = async (text: string): Promise<number> => Math.min(await timed(text), await timed(text), await timed(text))
   // Measured against the same actions in front, because a slow computer is slow in both.
-  const front = await timed('before')
-  await acting.agent.openTab('work', `${acting.site.url}/`)
-  const behind = await timed('behind')
+  const front = await fastest('before')
+  // Each tab of an agent has a window of its own. One that the page opens comes into the same window, in front.
+  await page.evaluate(`void window.open('/')`)
+  await acting.otherTabs(1)
+  const behind = await fastest('behind')
   // A tab that the browser draws once a second takes many times as long.
   assert.ok(behind < 2 * front + 2_000, `${behind} ms behind, ${front} ms in front`)
   assert.equal(await page.evaluate(value('name')), 'behind')
@@ -442,7 +446,7 @@ test('a client that goes away stops the typing and the next call starts clean', 
 })
 
 test('nothing a call carries and nothing of the page is in the log', async (t) => {
-  const acting = await startActing(t, { readyMs: 300 })
+  const acting = await startActing(t, { readyMs: 2_000 })
   const page = await acting.open('/form?secret-marker')
   await page.evaluate(`document.title = 'secret-marker'; document.getElementById('name').id = 'secret-marker'`)
   const log = captureLog(t)

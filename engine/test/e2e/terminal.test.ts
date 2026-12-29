@@ -8,6 +8,7 @@ import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { click, page, type } from '../helpers/presses.ts'
 import type { TerminalProcess } from '../helpers/terminal-process.ts'
 import { startTerminal } from '../helpers/terminal-process.ts'
+import { waitFor } from '../helpers/wait.ts'
 import type { Site } from '../site/server.ts'
 import { startSite } from '../site/server.ts'
 
@@ -40,6 +41,8 @@ test('the user opens a profile, allows a post and denies a form at the prompt', 
   const { id } = await terminal.agent.openTab('work', site.url + COMPOSER)
   const text = `${'A long reply. '.repeat(60)}The end.`
   const posted = act(terminal, id, [type('#text', text), click('#post')])
+  // The question comes after more than 800 keys. A slow computer needs long for each.
+  await waitFor('the first question', () => terminal.stdout.includes('Question 1: '), 60_000)
   const question = await terminal.shows(/Type `allow 1` or `deny 1`/)
   assert.match(question, /Question 1: a press that can send texts\nAn agent wants to press this\. The page can then send the texts below\.\nPressed:\n {2}\| Post\nRole:\n {2}\| button\nNear:\n {2}\| Reply\n/)
   assert.ok(question.replaceAll('\n  | ', '').includes(text))

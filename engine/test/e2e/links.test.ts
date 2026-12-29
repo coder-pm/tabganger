@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { PageContent } from '../../src/content.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
-import { longestGap } from '../helpers/gap.ts'
+import { longestTurn } from '../helpers/gap.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
@@ -58,15 +58,15 @@ test('a very long base is not put into every link and does not hold up the engin
   const page = await acting.open('/')
   await page.evaluate(withBase(200_000, 1_500))
   let content: PageContent | null = null
-  const gap = await longestGap(async () => {
+  const turn = await longestTurn(async () => {
     content = await read(acting, '?links=full')
   })
   assert.ok(content)
   assert.deepEqual(new Set(addressesIn(content)), new Set(['a']))
   const size = JSON.stringify(content).length
   assert.ok(size < 1_000_000, `${size} characters`)
-  t.diagnostic(`longest gap ${Math.round(gap)} ms`)
-  assert.ok(gap < 200, `${gap} ms`)
+  t.diagnostic(`longest turn ${Math.round(turn)} ms`)
+  assert.ok(turn < 200, `${turn} ms`)
 })
 
 test('full addresses add at most a million characters and a note says when there are more', async (t) => {

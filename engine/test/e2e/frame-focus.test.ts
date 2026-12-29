@@ -15,6 +15,11 @@ import { given } from '../site/server.ts'
 
 const TIMES: Partial<Limits> = { challengeGraceMs: 200, challengeLookMs: 50, challengeMs: 200, challengeLateLookMs: 60_000 }
 
+/** For the tests with `workElsewhere`. The windows of a quiet run never come to the front. */
+const NEEDS_FOCUS = {
+  skip: process.env.TABGANGER_TEST_QUIET === '1' && 'needs a browser window that has the focus, which a quiet run never gives',
+}
+
 const type = (selector: string, text: string, clear = true): object => ({ type: 'type', selector, text, clear })
 const EDITOR = '<body contenteditable><p>Elsewhere</p>'
 
@@ -59,7 +64,7 @@ async function workElsewhere(t: TestContext, acting: Acting): Promise<void> {
   await goBack()
 }
 
-test('a text goes into an editor in a frame of another site while the user works in another window', async (t) => {
+test('a text goes into an editor in a frame of another site while the user works in another window', NEEDS_FOCUS, async (t) => {
   const acting = await startActing(t)
   await acting.open('/frame-editors')
   await workElsewhere(t, acting)
@@ -69,7 +74,7 @@ test('a text goes into an editor in a frame of another site while the user works
   assert.equal(elements.find((element) => element.ref === ref)?.value, 'first line\nsecond')
 })
 
-test('while the user works in another window each text goes where it belongs', async (t) => {
+test('while the user works in another window each text goes where it belongs', NEEDS_FOCUS, async (t) => {
   const acting = await startActing(t)
   const page = await acting.open(given(`<input id="input"><iframe width="400" height="80" src="${foreign(acting, EDITOR)}"></iframe>`))
   await workElsewhere(t, acting)
@@ -82,7 +87,7 @@ test('while the user works in another window each text goes where it belongs', a
   assert.deepEqual(await read(), ['four', 'three', false])
 })
 
-test('a frame of another site that goes away does not take the focus of the others', async (t) => {
+test('a frame of another site that goes away does not take the focus of the others', NEEDS_FOCUS, async (t) => {
   const acting = await startActing(t)
   const frames = ['gone', 'kept'].map((id) => `<iframe id="${id}" width="400" height="80" src="${foreign(acting, `<body contenteditable><p>${id}</p>`)}"></iframe>`)
   const page = await acting.open(given(frames.join('')))
@@ -130,7 +135,7 @@ const EMULATION = 'Emulation.setFocusEmulationEnabled'
 const emulated = (sessions: FrameSession[]): Array<[string, boolean]> =>
   sessions.filter(({ sent }) => sent.includes(EMULATION)).map(({ frame, isBack }) => [frame.url(), isBack])
 
-test('the frame of a challenge service gets no focus emulation, keeps no session and says what the screen says', async (t) => {
+test('the frame of a challenge service gets no focus emulation, keeps no session and says what the screen says', NEEDS_FOCUS, async (t) => {
   const acting = await startActing(t, TIMES)
   await playServices(acting, '<input id="box">')
   const sessions = watchSessions(t, acting)
@@ -181,7 +186,7 @@ async function startServices(t: TestContext, body = `<input id="box">${LOG}`): P
   return { acting, sessions: watchSessions(t, acting) }
 }
 
-test('the frame of a service says what the screen says beside another frame of its site', async (t) => {
+test('the frame of a service says what the screen says beside another frame of its site', NEEDS_FOCUS, async (t) => {
   const { acting, sessions } = await startServices(t)
   const page = await acting.open(given(framed('map', NEIGHBOUR) + framed('check', SERVICES.reCAPTCHA)))
   await workElsewhere(t, acting)
@@ -197,7 +202,7 @@ test('the frame of a service says what the screen says beside another frame of i
   assert.deepEqual(emulated(sessions), [[NEIGHBOUR, false]])
 })
 
-test('a service that comes later starts without the focus emulation of a frame of its site', async (t) => {
+test('a service that comes later starts without the focus emulation of a frame of its site', NEEDS_FOCUS, async (t) => {
   const { acting, sessions } = await startServices(t)
   const page = await acting.open(given(framed('map', NEIGHBOUR)))
   await workElsewhere(t, acting)
@@ -213,7 +218,7 @@ test('a service that comes later starts without the focus emulation of a frame o
   assert.deepEqual(emulated(sessions), [[NEIGHBOUR, true]])
 })
 
-test('a frame inside of the frame of a service belongs to it', async (t) => {
+test('a frame inside of the frame of a service belongs to it', NEEDS_FOCUS, async (t) => {
   const { acting, sessions } = await startServices(t, `<textarea>A text</textarea>${framed('inner', INNER)}`)
   const page = await acting.open(given(`<input id="text"><button id="go" type="button">Go</button>${framed('check', SERVICES.hCaptcha)}`))
   await workElsewhere(t, acting)
@@ -260,7 +265,7 @@ for (const [what, field, takesText] of [
   ['an input', '<input id="field">', true],
   ['a textarea', '<textarea id="field"></textarea>', true],
 ] as const) {
-  test(`a text for ${what} beside a service ${takesText ? 'goes in' : 'needs the window'} while the user works in another window`, async (t) => {
+  test(`a text for ${what} beside a service ${takesText ? 'goes in' : 'needs the window'} while the user works in another window`, takesText ? NEEDS_FOCUS : {}, async (t) => {
     const { acting } = await startServices(t)
     const address = 'https://docs.google.com/form'
     await acting.engine.context(acting.profileId).route(address, (route) => route.fulfill({ contentType: 'text/html', body: `<!doctype html>${field}` }))
@@ -302,7 +307,7 @@ for (const [what, field, takesText] of [
   })
 }
 
-test('a text for an editor that is the whole frame goes in beside a service without a window', async (t) => {
+test('a text for an editor that is the whole frame goes in beside a service without a window', NEEDS_FOCUS, async (t) => {
   const acting = await startActing(t, TIMES)
   await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless: true })
   await playServices(acting, '<input id="box">')

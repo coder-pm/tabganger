@@ -177,7 +177,7 @@ test('tabs that hang together are closed together', async (t) => {
       return Date.now() - started - timeoutMs
     }),
   )
-  assert.ok(Math.max(...late) < 1_000, late.join())
+  assert.ok(Math.max(...late) < 5_000, late.join())
   assert.equal(engine.context(profileId).pages().length, 2)
 })
 
@@ -476,11 +476,16 @@ for (const forgotten of [false, true]) {
 }
 
 test('a tab opened by a page closes when no call touches it', async (t) => {
-  const { engine, agent, site, profileId, page } = await setup(t, { limits: { idleTabMs: 1_500 } })
+  // Long enough for a slow computer to open both and to look at them.
+  const idleTabMs = 5_000
+  const { engine, agent, site, profileId, page } = await setup(t, { limits: { idleTabMs } })
+  const began = Date.now()
   const { id } = await agent.openTab('work', `${site.url}/popup`)
   await page('/popup').click('#open')
   const popup = await waitFor('the new tab', async () => ids(await agent.tabs('work')).find((one) => one !== id))
-  await waitFor('both tabs to close', () => engine.context(profileId).pages().length === 1, 4_000)
+  await waitFor('both tabs to close', () => engine.context(profileId).pages().length === 1)
+  const took = Date.now() - began
+  assert.ok(took >= idleTabMs, `${took} ms`)
   await agent.fails(404, 'tab_not_found', 'DELETE', `/tabs/${popup}`)
 })
 

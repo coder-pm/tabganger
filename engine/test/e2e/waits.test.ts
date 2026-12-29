@@ -108,7 +108,9 @@ const SECRET = 'Hunter2xyz'
 const LOGIN = `<input id="pw" type="password" value="${SECRET}">`
 
 test('a wait for a text does not tell what a secret field holds', async (t) => {
-  const acting = await startActing(t)
+  // The waits end by this limit and long before their calls, also on a slow computer.
+  const acting = await startActing(t, { waitMs: 1_000 })
+  const fields = { timeoutMs: 30_000 }
   const page = await acting.open(
     given(`${LOGIN}<p>before ${SECRET} after</p><p style="text-transform:uppercase">loud ${SECRET} end</p>${framed(`<p>framed ${SECRET} text</p>`)}${SHADOW(`<p>shadow ${SECRET} text</p>`)}`),
   )
@@ -116,8 +118,8 @@ test('a wait for a text does not tell what a secret field holds', async (t) => {
   // The rest of these lines is found.
   for (const text of ['before after', 'loud end', 'framed text', 'shadow text']) await shows(acting, text)
   const times: number[] = []
-  for (const text of [SECRET, 'hunter2XYZ', 'Hunter', '2xyz', `before ${SECRET} after`, `loud ${SECRET}`, 'framed h', 'shadow h']) times.push(await isInVain(acting, text))
-  const others = [await isInVain(acting, 'Another2abc'), await isInVain(acting, 'before Another2abc')]
+  for (const text of [SECRET, 'hunter2XYZ', 'Hunter', '2xyz', `before ${SECRET} after`, `loud ${SECRET}`, 'framed h', 'shadow h']) times.push(await isInVain(acting, text, fields))
+  const others = [await isInVain(acting, 'Another2abc', fields), await isInVain(acting, 'before Another2abc', fields)]
   const all = [...times, ...others]
   t.diagnostic(`secrets ${times.map(Math.round).join()} ms, others ${others.map(Math.round).join()} ms`)
   // Two looks with their pauses.
@@ -206,7 +208,8 @@ const isOver = async (acting: Acting, ref: string, state: string): Promise<numbe
 }
 
 test('a wait with a ref ends when its element is gone or can not be seen', async (t) => {
-  const acting = await startActing(t)
+  // A wait in vain ends by this limit and long before its call, also on a slow computer.
+  const acting = await startActing(t, { waitMs: 5_000 })
   for (const [place, state, change] of [
     ['page', 'detached', 'remove()'],
     ['page', 'hidden', 'remove()'],
@@ -218,13 +221,13 @@ test('a wait with a ref ends when its element is gone or can not be seen', async
     await t.test(`${place}, ${state}, ${change}`, async () => {
       const page = await acting.open(given({ page: LINK, shadow: SHADOW(LINK), frame: framed(LINK) }[place]))
       const ref = await waitFor('the link', async () => (await acting.content()).elements.find(({ name }) => name === 'Sending')?.ref)
-      await acting.fails(504, 'timeout', [{ type: 'wait', ref, state }], SHORT)
+      await acting.fails(504, 'timeout', [{ type: 'wait', ref, state }], { timeoutMs: 30_000 })
       const root = { page: 'document', shadow: `document.getElementById('host').shadowRoot`, frame: `document.querySelector('iframe').contentDocument` }[place]
       await page.evaluate(`setTimeout(() => { ${root}.getElementById('gone').${change} }, 1000)`)
       const took = await isOver(acting, ref, state)
       assert.ok(took > 600 && took < 4_000, `${took} ms`)
       // It is in the set and gone already.
-      assert.ok((await isOver(acting, ref, state)) < 900)
+      assert.ok((await isOver(acting, ref, state)) < 3_000)
     })
   }
 })

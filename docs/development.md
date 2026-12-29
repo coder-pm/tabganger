@@ -251,6 +251,7 @@ These environment variables change a run:
 - `TABGANGER_TEST_BROWSERS_DIR` is the folder with the browser, if it is not `.tabganger/browsers`.
 - `TABGANGER_TEST_NO_SANDBOX=1` turns the browser sandbox off. Some containers need it.
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
+- `TABGANGER_TEST_QUIET=1` skips the ten tests that need a browser window with the focus. `npm run test:quiet` sets it, see [Run the tests beside your work on a Mac](#run-the-tests-beside-your-work-on-a-mac).
 - `TABGANGER_TEST_CAPTURE_ARGS` adds arguments to the browser of the capture tests, for example `--force-device-scale-factor=2`.
 - `TABGANGER_TEST_FOCUS=1` also tests on a Mac that the work of an agent leaves the app in front where it is. The test puts Finder in front and ends with the browser in front, so it moves the focus of the computer that it runs on. It is skipped by default and on other systems.
 
@@ -268,6 +269,18 @@ TABGANGER_TEST_NO_SANDBOX=1 xvfb-run -a -s "-screen 0 1440x900x24 -noreset" npm 
 ```
 
 Keep `-noreset`. Without it the display starts over each time its last window closes, and now and then a test fails because its browser could not start.
+
+### Run the tests beside your work on a Mac
+
+On a Mac browser windows of the tests come to the front and take the keyboard from what you are doing. This command runs the same tests as `npm test` and leaves the app in front where it is:
+
+```sh
+npm run test:quiet
+```
+
+It uses a copy of the browser, `.tabganger/browsers-quiet`. In the copy the `Info.plist` of the app says `LSBackgroundOnly`, so macOS never brings its windows to the front. The browser in `.tabganger/browsers` stays as it is. The command makes the copy at the first run and again after a new browser was installed. It only works on macOS.
+
+Ten tests of `test/e2e/frame-focus.test.ts` need a browser window that has the focus. They are skipped in a quiet run. The run that counts is `npm test`.
 
 ## Check and build
 

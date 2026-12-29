@@ -542,7 +542,7 @@ test('a form that a frame inside of one of a service sends in its first moment g
         given(`<iframe src="${SERVICES.reCAPTCHA}"></iframe><button id="go">Go</button><script>document.getElementById('go').onclick = () => { document.querySelector('iframe').src = '${SERVICES.reCAPTCHA}&kind=${kind}' }</script>`),
       )
       await childOf(page).waitForLoadState()
-      await acting.act([click('#go'), { type: 'wait', ms: 1_000 }])
+      await goUntil(acting, page, 'the post', () => posts.length > 0)
       assert.deepEqual([posts, acting.questions], [['/recaptcha/inner'], []])
     })
   }

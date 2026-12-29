@@ -442,8 +442,11 @@ test('a field that the page empties later counts', async (t) => {
   }
   await t.test('before another text is typed', async () => {
     for (const second of [[type('#keys', 'ok')], [click('#keys'), press('o'), press('k')]]) {
-      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `setTimeout(() => { by('keys').value = '' }, 1500)`))
-      const [question] = await run(acting, [type('#keys', 'some words'), wait(1_600), ...second, click('#post')], [false], 403)
+      // The page empties the field a moment after the last key and says so. The other text comes only then.
+      await acting.openNext(page(`<textarea id="keys"></textarea>${POST}`, `by('keys').oninput = () => {
+        if (by('keys').value === 'some words') setTimeout(() => { by('keys').value = ''; document.body.insertAdjacentHTML('beforeend', '<p id="emptied">Emptied</p>') }, 300)
+      }`))
+      const [question] = await run(acting, [type('#keys', 'some words'), { type: 'wait', selector: '#emptied' }, ...second, click('#post')], [false], 403)
       assert.deepEqual(question?.fields.map(brief), [{ ...TAKEN, value: 'ok' }])
     }
   })

@@ -100,7 +100,7 @@ test('a browser that goes on without a window is closed after its last tab', asy
   assert.deepEqual([engine.profile(profileId)?.status, engine.profile(profileId)?.pid, engine.driver.launches], ['running', pid, 1])
 
   await firstTab(engine.context(profileId)).close()
-  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
   assert.equal(isAlive(pid), false)
 
   // At any moment of the end the profile opens, in the old browser or in a new one.
@@ -117,7 +117,8 @@ test('a browser that goes on without a window is closed after its last tab', asy
 
 for (const keeps of [false, true]) {
   const how = keeps ? 'in a browser that goes on without a window' : 'in a browser that ends with its last tab'
-  const slow = '/slow?ms=3000'
+  // Longer than the click, the close and the look after it take together, also on a slow computer.
+  const slow = '/slow?ms=8000'
 
   for (const [what, body] of [
     ['a link with an opener', `<a id="open" href="${slow}" target="_blank" rel="opener">Open</a>`],
@@ -142,7 +143,8 @@ for (const keeps of [false, true]) {
       await page.click('#open').catch(() => {})
       if (what === 'a page that closes itself') await waitFor('the page to close', () => page.isClosed())
       else {
-        await sleep(400)
+        // The browser has the new tab before it asks for its page.
+        await waitFor('the new tab to ask for its page', () => site.asked.includes('/slow'))
         await page.close()
       }
       assert.equal(context.pages().length, 0)
@@ -308,7 +310,8 @@ test('after a crash of the engine no second copy of a download is left', async (
   engine.child.kill('SIGKILL')
   await engine.exited
   const left = (): string[] => processesWith(`${dataDir}/profiles`)
-  await waitFor('the browser to end', () => left().length === 0).catch((error: Error) => {
+  // Nobody tells the browser to end. It finds out by itself that the engine is gone and closes all its processes.
+  await waitFor('the browser to end', () => left().length === 0, 60_000).catch((error: Error) => {
     throw new Error(`${error.message}, still there: ${left().map((line) => line.slice(0, 300)).join(' | ')}`, { cause: error })
   })
   assert.deepEqual(filesWith(tmp, 'report\n'), [])

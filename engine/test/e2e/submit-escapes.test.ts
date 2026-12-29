@@ -7,6 +7,7 @@ import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { SummaryField } from '../../src/submit-summary.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -85,14 +86,24 @@ test('a call that ends early still stops what the page sends a moment later', as
     await sleep(700)
     assert.deepEqual([acting.site.posts, acting.questions], [[], []])
   })
-  await t.test('a client that leaves', async () => {
-    const page = await acting.open(late)
+  await t.test('a client that leaves', async (t) => {
+    // The guard stays this long after the click, so that the form comes in that time on a slow computer too.
+    const submitMs = 5_000
+    const acting = await start(t, { submitMs })
+    const log = captureLog(t)
+    const page = await acting.open(scripted(FORM + GO, onGo(`document.title = 'clicked'`)))
+    // It stays as long for a page that has just come. Here only the click may keep it.
+    await sleep(submitMs)
     const client = new AbortController()
     const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [click('#go')] }, signal: client.signal })
     await waitFor('the click', async () => (await page.title()) === 'clicked')
     client.abort()
     await assert.rejects(call)
-    await nothingSent()
+    await waitFor('the engine to hear that the client has left', () => / route=\/v1\/tabs\/:id\/actions status=499 /.test(log()))
+    await page.evaluate(`setTimeout(() => { document.title = 'sending'; document.getElementById('f').requestSubmit(document.getElementById('s')) }, 1_000)`)
+    await waitFor('the submit', async () => (await page.title()) !== 'clicked')
+    await sleep(700)
+    assert.deepEqual([acting.site.posts, acting.questions], [[], []])
   })
 })
 

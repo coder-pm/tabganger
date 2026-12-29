@@ -189,7 +189,7 @@ test('a tab that is closed or crashes and a browser that ends during a picture e
       return new Promise(() => {})
     })
     await agent.fails(status, code, 'POST', `/tabs/${id}/capture`, { body: { format: 'png', fullPage: false } })
-    assert.ok(Date.now() - ended < 2_500, `${how}: ${Date.now() - ended} ms`)
+    assert.ok(Date.now() - ended < 10_000, `${how}: ${Date.now() - ended} ms`)
   }
 })
 

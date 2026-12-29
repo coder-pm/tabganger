@@ -16,7 +16,7 @@ const fieldsOf = ({ summary }: ApprovalRequest): SummaryField[] => summary.field
 test('the question shows what is sent and the site gets it once after Allow', async (t) => {
   const acting = await startActing(t)
   await acting.open('/submit?private-query')
-  const call = acting.act([click('#delete')], { timeoutMs: 3_000 })
+  const call = acting.act([click('#delete')], { timeoutMs: 10_000 })
   const question = await acting.question()
   assert.deepEqual(question, {
     ...question,
@@ -39,8 +39,8 @@ test('the question shows what is sent and the site gets it once after Allow', as
   // What a form holds is in no other message.
   const { requestId, kind, profileId, profileName, url, expiresAt } = question
   assert.deepEqual(acting.engine.state.approvals, [{ requestId, kind, profileId, profileName, url, expiresAt, summary: {} }])
-  // The time of the user does not count.
-  await sleep(3_200)
+  // The time of the user does not count. This is more than the call has.
+  await sleep(10_200)
   assert.deepEqual(acting.site.posts, [])
   await acting.answer(question, true)
   assert.equal((await call).results[0]?.submitted, true)

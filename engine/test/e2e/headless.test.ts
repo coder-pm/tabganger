@@ -318,7 +318,10 @@ test('a frame has the hints of the window wherever it goes', async (t) => {
     await page.evaluate(`document.getElementById('frame').src = ${JSON.stringify(url)}`)
     const frame = await waitFor('the frame', () => page.frames().find((one) => one.url() === url))
     // While the frame moves to another process, the library can not reach it for a moment.
-    const { page: said } = await waitFor('what the frame says', () => saidIn(frame, 'page').catch(() => null))
+    const { page: said } = await waitFor('what the frame says', () => saidIn(frame, 'page').catch((error: Error) => {
+      if (!error.message.includes('has been closed')) throw error
+      return null
+    }))
     assert.deepEqual(said, expected, `move ${n} to ${origin}`)
   }
   assert.doesNotMatch(log(), / warn /)
@@ -442,14 +445,16 @@ async function hangReading(t: TestContext): Promise<{ isHanging: boolean }> {
 const readingsLeft = (acting: Acting): string[] => readdirSync(join(acting.dataDir, 'tmp')).filter((name) => name.startsWith('identity-'))
 
 test('a profile starts although the reading of the identity never ends', async (t) => {
+  // The start of the browser that is read has to fit in too.
+  const identityLimitMs = 8_000
   const reading = await hangReading(t)
-  const acting = await startWith(t, { identityLimitMs: 2_000 })
+  const acting = await startWith(t, { identityLimitMs })
   const log = captureLog(t)
   const started = Date.now()
   const page = await acting.open('/')
   const took = Date.now() - started
   assert.ok(reading.isHanging)
-  assert.ok(took >= 2_000 && took < 10_000, `${took} ms`)
+  assert.ok(took >= identityLimitMs && took < identityLimitMs + 8_000, `${took} ms`)
   assert.match(await page.evaluate<string>('navigator.userAgent'), / HeadlessChrome\//)
   assert.deepEqual(log().match(/ warn .*/g), [' warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=Error'])
   assert.deepEqual([browsersIn(acting.dataDir).length, readingsLeft(acting)], [1, []])

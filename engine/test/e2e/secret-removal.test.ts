@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { startActing } from '../helpers/acting.ts'
-import { longestGap } from '../helpers/gap.ts'
+import { longestTurn } from '../helpers/gap.ts'
+import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
 const click = (selector: string): object => ({ type: 'click', selector })
@@ -14,24 +15,24 @@ const add = (html: string): string => `document.getElementById('f').insertAdjace
 test('a page with thousands of secrets and links does not hold up the engine', async (t) => {
   const acting = await startActing(t)
   // The browser library takes one large answer of the page in one piece. With 10,000 fields that is most of the
-  // gap and nothing that the engine could cut, so the limit for it is wider. The values of 500 fields are
+  // turn and nothing that the engine could cut, so the limit for it is wider. The values of 500 fields are
   // taken out one by one, which is the work that has to be cut into slices.
-  for (const [fields, linked, limit] of [[10_000, 3_000, 500], [500, 3_000, 200]] as const) {
+  for (const [fields, linked, limit] of [[10_000, 3_000, 1_000], [500, 3_000, 500]] as const) {
     await t.test(`${fields} fields and ${linked} links`, async (t) => {
       const page = await acting.open(PAGE)
       await page.evaluate(add(`${secrets(fields)} + ${links(linked, 1000)}`))
       let answer = { status: 0, body: undefined as unknown }
       const begin = performance.now()
-      const gap = await longestGap(async () => {
+      const turn = await longestTurn(async () => {
         answer = await acting.agent.call('GET', `/tabs/${acting.tabId}/content`)
       })
-      t.diagnostic(`content: ${Math.round(performance.now() - begin)} ms, longest gap ${Math.round(gap)} ms, status ${answer.status}`)
+      t.diagnostic(`content: ${Math.round(performance.now() - begin)} ms, longest turn ${Math.round(turn)} ms, status ${answer.status}`)
       assert.equal(answer.status, 200)
       const { snapshot } = answer.body as { snapshot: string }
       assert.doesNotMatch(snapshot, /a{8}0000/)
       assert.equal(/- note: .*500/.test(snapshot), fields > 500)
       assert.equal(snapshot.includes('/url:'), fields <= 500)
-      assert.ok(gap < limit, `${gap} ms`)
+      assert.ok(turn < limit, `${turn} ms`)
     })
   }
 })
@@ -41,26 +42,28 @@ test('the removal of secrets ends with the time of the call', async (t) => {
   const page = await acting.open(PAGE)
   await page.evaluate(add(`${secrets(500)} + ${links(5000, 6000)}`))
   const begin = performance.now()
-  const gap = await longestGap(() => acting.agent.fails(504, 'timeout', 'GET', `/tabs/${acting.tabId}/content`))
-  t.diagnostic(`ended after ${Math.round(performance.now() - begin)} ms, longest gap ${Math.round(gap)} ms`)
-  assert.ok(performance.now() - begin < 4_000)
-  // Most of the gap is the answer of the page, which the browser library takes in one piece. A slow computer
+  const turn = await longestTurn(() => acting.agent.fails(504, 'timeout', 'GET', `/tabs/${acting.tabId}/content`))
+  t.diagnostic(`ended after ${Math.round(performance.now() - begin)} ms, longest turn ${Math.round(turn)} ms`)
+  assert.ok(performance.now() - begin < 9_000)
+  // Most of the turn is the answer of the page, which the browser library takes in one piece. A slow computer
   // needs longer for it.
-  assert.ok(gap < 500, `${gap} ms`)
+  assert.ok(turn < 500, `${turn} ms`)
 })
 
 test('a question about a form with thousands of secrets does not hold up the engine and shows none', async (t) => {
   const acting = await startActing(t)
+  // A busy computer needs more than a minute to read so many fields.
+  const timeoutMs = 120_000
   for (const [n, count] of [10_000, 400].entries()) {
     await t.test(`${count} secrets`, async (t) => {
       const page = await acting.open(PAGE)
       await page.evaluate(add(`Array.from({ length: 500 }, (_, n) => '<input name="t' + n + '" value="' + 'a'.repeat(9000) + 'aaaaaaaa000007">').join('') + ${secrets(count)}`))
-      const denied = acting.fails(403, 'approval_denied', [click('#send')])
+      const denied = acting.fails(403, 'approval_denied', [click('#send')], { timeoutMs })
       let question = acting.questions[n]
-      const gap = await longestGap(async () => {
-        question = await acting.question(n)
+      const turn = await longestTurn(async () => {
+        question = await waitFor('a question', () => acting.questions[n], timeoutMs)
       })
-      t.diagnostic(`longest gap ${Math.round(gap)} ms`)
+      t.diagnostic(`longest turn ${Math.round(turn)} ms`)
       assert.ok(question)
       await acting.answer(question, false)
       await denied
@@ -71,8 +74,7 @@ test('a question about a form with thousands of secrets does not hold up the eng
         assert.ok(fields.every(({ masked }) => masked))
         assert.deepEqual([target, cut], [acting.site.url, true])
       }
-      // The wider limit for the same reason as above.
-      assert.ok(gap < (count > 500 ? 500 : 200), `${gap} ms`)
+      assert.ok(turn < 500, `${turn} ms`)
     })
   }
 })

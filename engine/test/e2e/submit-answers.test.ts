@@ -146,7 +146,7 @@ test('a form that the page sends itself after Allow is not sent twice', async (t
 })
 
 test('an error says when a form had been sent before it', async (t) => {
-  const acting = await start(t, { approvalMs: 1_500 })
+  const acting = await start(t, { approvalMs: 5_000 })
   const change = `document.getElementById('u').value = 'changed'`
   const cases: Array<[string, string, object[], number, string, ((question: ApprovalRequest, page: { evaluate(script: string): Promise<unknown> }) => Promise<unknown>) | null]> = [
     ['the next form changed', BOTH, [click('#go')], 409, 'approval_stale', async (question, page) => {
@@ -161,13 +161,13 @@ test('an error says when a form had been sent before it', async (t) => {
     }],
     ['the next form is gone', onGo(`by('f').requestSubmit(); by('g').requestSubmit(); by('g').remove()`), [click('#go')], 409, 'approval_stale', null],
     ['a later action finds nothing', '', [click('#s'), click('#none')], 404, 'element_not_found', null],
-    ['the time is over', '', [click('#s'), wait(9_000)], 504, 'timeout', null],
+    ['the time is over', '', [click('#s'), wait(20_000)], 504, 'timeout', null],
   ]
   for (const [what, script, actions, status, code, answer] of cases) {
     await t.test(what, async () => {
       const [asked, posts] = [acting.questions.length, acting.site.posts.length]
       const page = await acting.open(scripted(TWO, script))
-      const failure = acting.fails(status, code, actions, { timeoutMs: 5_000 })
+      const failure = acting.fails(status, code, actions, { timeoutMs: 10_000 })
       await acting.answer(await acting.question(asked), true)
       if (answer) await answer(await acting.question(asked + 1), page)
       assert.equal((await failure).submitted, true)
@@ -185,8 +185,8 @@ test('an error says when a form had been sent before it', async (t) => {
 
 test('a call that ends while a slow site answers a form says that it was sent', async (t) => {
   const acting = await start(t)
-  await acting.open(given(`<form action="/slow"><input name="ms" value="8000"><button id="s">Save</button></form>`))
-  const failure = acting.fails(504, 'timeout', [click('#s')], { timeoutMs: 3_000 })
+  await acting.open(given(`<form action="/slow"><input name="ms" value="20000"><button id="s">Save</button></form>`))
+  const failure = acting.fails(504, 'timeout', [click('#s')], { timeoutMs: 10_000 })
   await acting.answer(await acting.question(), true)
   assert.equal((await failure).submitted, true)
   assert.equal(acting.site.asked.filter((path) => path === '/slow').length, 1)

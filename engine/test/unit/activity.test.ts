@@ -306,7 +306,8 @@ test('a disk that hangs holds up neither the end nor the memory', async (t) => {
   assert.equal(log().split('new lines are left out').length - 1, 1)
   assert.match(log(), /were not written in time/)
   release()
-  await waitFor('the lines', () => linesOf(paths.activityFile).length === 10_000)
+  // Each line opens and closes the file, which takes a slow disk long for so many.
+  await waitFor('the lines', () => linesOf(paths.activityFile).length === 10_000, 60_000)
   assert.equal(linesOf(paths.activityFile).at(-1)?.tabId, 't_9999')
 })
 
