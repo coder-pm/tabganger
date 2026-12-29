@@ -14,6 +14,8 @@ const TWO_PART_ENDINGS = new Set([
   ...['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp'],
   ...['co.kr', 'co.in', 'co.za', 'com.br', 'com.mx', 'com.ar', 'com.tr', 'com.cn', 'com.hk', 'com.sg', 'com.tw'],
 ])
+/** What many countries put between a name and their two letters, as in "co.il" and "go.th". */
+const COUNTRY_KINDS = new Set(['ac', 'co', 'com', 'edu', 'go', 'gob', 'gov', 'mil', 'ne', 'net', 'nom', 'or', 'org'])
 
 const SIGN_IN_WORDS = new Set(['login', 'log-in', 'log_in', 'signin', 'sign-in', 'sign_in', 'sso', 'auth', 'authenticate'])
 /** How the name of a host begins when it signs people in. A visit that began on such a host was not sent to one. */
@@ -47,8 +49,10 @@ export function parseWebUrl(input: string): string {
  * word: /login is such a page and /auth/settings is not. A sign-in word that the visit had at the same place
  * of its path was asked for too and does not count, as long as the tab stays on its host and does not end up on
  * a path that ends in such a word. The same path under another host name of the site is the page that was asked
- * for, and so is a folder in place of its index file. Both hold only when the query has no new field, and the
- * first only when the visit has not moved to a host that signs people in.
+ * for, and so is a folder in place of its index file. Both hold only when the query has no new field. The first
+ * does not hold when the visit has moved to a host whose name in front of the name of the site says that it signs
+ * people in, also from a host below it, or to one that begins with "id.", "identity." or "account." from a host
+ * that is not below it.
  */
 export function sentToSignIn(requested: string, final: string): boolean {
   const from = new URL(requested)
@@ -57,17 +61,19 @@ export function sentToSignIn(requested: string, final: string): boolean {
   const asked = segments(from)
   if (isSignInWord(asked.at(-1))) return false
   const reached = segments(to)
-  // The same host on another port or behind "www." has not moved to a host that signs people in, and neither has a
-  // host below the one that was reached, such as "m.id.example.com".
+  // "id." is also a language and "account." a page of a shop. A visit that began below such a host, such as on
+  // "m.id.example.com" before "id.example.com", has not moved to a host that signs people in. One that began below
+  // "login.example.com" has. A site that is itself named "login.gov" has nothing in front of its name, so every
+  // host below it is a host of that site.
   const isBelow = `.${hostNameOf(from)}`.endsWith(`.${hostNameOf(to)}`)
-  const isOtherHost = !isBelow && IDENTITY_HOST.test(frontOf(to))
-  const isMoved = registeredName(requested) === registeredName(final) && !isOtherHost && isSame(asked, reached)
+  // A visit that stays on its host, behind "www." or on another port, was not sent to a host that signs people in.
+  const isSignInHost = hostNameOf(from) !== hostNameOf(to) && (SIGN_IN_HOST.test(to.hostname) || SIGN_IN_FRONT.test(frontOf(to)))
+  const isOtherHost = IDENTITY_HOST.test(frontOf(to)) && (!isBelow || isSignInHost)
+  const isMoved = nameOfSite(from) === nameOfSite(to) && !isOtherHost && isSame(asked, reached)
   const isFolder = hostOf(from) === hostOf(to) && INDEX_FILE.test(asked.at(-1) ?? '') && isSame(asked.slice(0, -1), reached)
   if (hasQueryOf(from, to) && (isMoved || isFolder)) return false
   const isAsked = (segment: string, n: number): boolean => hostOf(from) === hostOf(to) && !isSignInWord(reached.at(-1)) && segment.toLowerCase() === asked[n]?.toLowerCase()
   const isSent = reached.some((segment, n) => isSignInWord(segment) && !isAsked(segment, n))
-  // A visit that stays on its host, behind "www." or on another port, was not sent to a host that signs people in.
-  const isSignInHost = hostNameOf(from) !== hostNameOf(to) && (SIGN_IN_HOST.test(to.hostname) || SIGN_IN_FRONT.test(frontOf(to)))
   return isSent || (isSignInHost && !SIGN_IN_HOST.test(from.hostname))
 }
 
@@ -88,8 +94,20 @@ function hostNameOf(url: URL): string {
 /** What stands in front of the name of the site, with its dot: "login." for login.example.com and nothing for login.com. */
 function frontOf(url: URL): string {
   const host = url.hostname.replace(/\.$/, '').toLowerCase()
-  const name = registeredName(url.href) ?? host
+  const name = nameOfSite(url) ?? host
   return host.endsWith(name) ? host.slice(0, host.length - name.length) : ''
+}
+
+/**
+ * The name of the site of a host, for the question whether a visit was sent to a sign-in. Beside the common endings
+ * of two parts it takes two letters of a country behind a part such as "co" or "gov" for one. That is a guess. It
+ * stays out of `registeredName`, where a wrong guess would take a host of a site for a foreign one.
+ */
+function nameOfSite(url: URL): string | null {
+  const name = registeredName(url.href)
+  const [kind = '', country = '', ...more] = name?.split('.') ?? []
+  const isEnding = more.length === 0 && COUNTRY_KINDS.has(kind) && /^[a-z]{2}$/.test(country)
+  return isEnding ? url.hostname.replace(/\.$/, '').toLowerCase().split('.').slice(-3).join('.') : name
 }
 
 function segments(url: URL): string[] {

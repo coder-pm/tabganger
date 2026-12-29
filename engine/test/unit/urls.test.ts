@@ -139,6 +139,24 @@ for (const [requested, final] of [
   [`${site}/inbox`, 'https://www.signin.example.com/start'],
   [`${site}/inbox`, 'https://www.sso.example.com/start'],
   [`${site}/inbox`, 'https://www.auth.example.com/start'],
+  // The same path on a host that signs people in, from a host below it.
+  ['https://app.login.example.com/', 'https://login.example.com/'],
+  ['https://app.login.example.com/inbox', 'https://login.example.com/inbox'],
+  ['https://app.login2.example.com/inbox', 'https://login2.example.com/inbox'],
+  ['https://app.accounts.example.com/a?x=1', 'https://www.accounts.example.com/a'],
+  // Two letters of a country behind a part such as "co" are an ending, and the name of the site has three parts.
+  [`${site}/inbox`, 'https://sso.go.th/start'],
+  ['https://shop.co.il/inbox', 'https://login2.shop.co.il/start'],
+  ['https://shop.co.il/inbox', 'https://idp.shop.co.il/start'],
+  ['https://a.co.il/auth/a', 'https://b.co.il/auth/a'],
+  // Another part before the two letters or three letters behind it are no such ending.
+  [`${site}/inbox`, 'https://auth0.xy.de/start'],
+  [`${site}/inbox`, 'https://auth0.co.com/start'],
+  // A last dot does not count as a part of the host.
+  [`${site}/inbox`, 'https://login2.example.com./start'],
+  [`${site}/inbox`, 'https://login2.shop.co.il./start'],
+  // The host of an address that is not on the web keeps its capital letters.
+  [`${site}/inbox`, 'other://login2.shop.CO.IL/start'],
 ] as const) {
   test(`a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), true))
 }
@@ -239,6 +257,25 @@ for (const [requested, final] of [
   ['https://auth.example.com/a', 'https://login.example.com/b'],
   // The same path with the same two fields in its query.
   [`${site}/docs/auth/x?a=1&b=2`, 'https://docs.example.com/docs/auth/x?a=1&b=2'],
+  // The same path from a host below "id." or "identity.", which are also names of other things.
+  ['https://m.id.example.com/inbox', 'https://id.example.com/inbox'],
+  ['https://m.identity.example.com/x', 'https://identity.example.com/x'],
+  // The same path from a host below a site that is itself named like a host for signing in.
+  ['https://docs.login.com/', 'https://login.com/'],
+  ['https://app.auth.lan/', 'https://auth.lan/'],
+  // The same path on the same host for signing in, without "www." or on another port.
+  ['https://www.login.example.com/inbox', 'https://login.example.com/inbox'],
+  ['https://login.example.com:8080/auth/a', 'https://login.example.com/auth/a'],
+  // A site whose own name is such a name, under two letters of a country behind a part such as "co".
+  [`${site}/inbox`, 'https://www.sso.go.th/start'],
+  ['https://it.sso.go.th/a', 'https://www.sso.go.th/b'],
+  [`${site}/inbox`, 'https://www.login.co.il/start'],
+  [`${site}/inbox`, 'https://idp.org.il/start'],
+  // Each part that makes an ending with the two letters of a country.
+  ...['ac', 'co', 'com', 'edu', 'go', 'gob', 'gov', 'mil', 'ne', 'net', 'nom', 'or', 'org'].map((kind) => [`${site}/inbox`, `https://auth0.${kind}.il/start`] as const),
+  // Two hosts of one site under such an ending and a host that is such an ending itself.
+  ['https://www.shop.co.il/cart', 'https://m.shop.co.il/cart'],
+  [`${site}/inbox`, 'https://co.il/start'],
 ] as const) {
   test(`not a sign-in page: ${requested} to ${final}`, () => assert.equal(sentToSignIn(requested, final), false))
 }
