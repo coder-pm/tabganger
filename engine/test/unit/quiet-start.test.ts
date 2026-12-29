@@ -77,6 +77,17 @@ test('a start without a profile folder whose arguments can not be read is asked 
   assert.equal(log(), '')
 })
 
+test('a start whose arguments can not be read and that has no connection to the browser goes on, with one warning', async (t) => {
+  const log = captureLog(t)
+  for (const answer of [{}, { _session: {} }, { _session: { send: 'text' } }]) {
+    const { chromium, launcher, browser } = played(answer)
+    startQuietly(chromium)
+    assert.equal(await launcher.connectToTransport('transport', { userDataDir: '/profile' }), browser)
+  }
+  assert.equal(log().match(/ warn the browser library did not say how it starts the browser and has no connection to ask it\n/g)?.length, 1, log())
+  assert.equal(log().split('\n').length, 2)
+})
+
 test('a second call changes the library no further', async () => {
   const { chromium, launcher, sent } = played()
   const original = launcher.connectToTransport

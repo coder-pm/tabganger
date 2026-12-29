@@ -31,6 +31,7 @@ interface RootSession {
 
 const changed = new WeakSet<Launcher>()
 let hasWarned = false
+let hasWarnedOfConnection = false
 
 /**
  * Changes the library once for the whole process, so that a browser that starts with `NO_FIRST_WINDOW` gets its
@@ -41,7 +42,8 @@ let hasWarned = false
  * - With `NO_FIRST_WINDOW` among them it makes the first tab.
  * - Without it the browser makes its own first tab and the method adds nothing.
  * - When the arguments can not be read, it asks a browser with a profile folder whether it has a tab. When there is
- *   none, it warns and makes the first one. A browser without a profile folder needs no first tab.
+ *   none, it warns and makes the first one. Without a connection to ask it on, it warns once and adds nothing. A
+ *   browser without a profile folder needs no first tab.
  */
 export function startQuietly(chromium: BrowserType): boolean {
   const launcher = findLauncher(chromium)
@@ -58,8 +60,13 @@ export function startQuietly(chromium: BrowserType): boolean {
     const isRead = Array.isArray(given)
     if (isRead ? !given.includes(NO_FIRST_WINDOW) : field(args[1], 'userDataDir') === undefined) return browser
     const session = field(browser, '_session')
-    // Thrown and not caught: the library then ends the browser and the start fails. Without the tab it would wait.
-    if (!hasMethods(session, 'send')) throw new Error('the browser library has no connection to the browser')
+    if (!hasMethods(session, 'send')) {
+      // Thrown and not caught: the library then ends the browser and the start fails. Without the tab it would wait.
+      if (isRead) throw new Error('the browser library has no connection to the browser')
+      if (!hasWarnedOfConnection) log.warn('the browser library did not say how it starts the browser and has no connection to ask it')
+      hasWarnedOfConnection = true
+      return browser
+    }
     const root = session as RootSession
     if (!isRead) {
       const { targetInfos } = (await root.send('Target.getTargets', {})) as { targetInfos: Array<{ type: string }> }

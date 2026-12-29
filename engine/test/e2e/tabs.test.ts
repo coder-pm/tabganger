@@ -333,7 +333,8 @@ test('a tab that closes itself ends its call and leaves the call on another tab 
   await shown(popup)
   const id = await waitFor('the tab in the list', async () => ids(await agent.tabs('work')).find((one) => one !== other))
   let isOver = false
-  const going = agent.navigate(other, `${site.url}/slow?ms=4000`).finally(() => (isOver = true))
+  // Longer than the click and the end of its call take together, also on a slow computer.
+  const going = agent.navigate(other, `${site.url}/slow?ms=8000`).finally(() => (isOver = true))
   await waitFor('the other call', () => site.asked.includes('/slow'))
   const actions = [{ type: 'click', selector: '#close' }, { type: 'wait', ms: 10_000 }]
   const { index } = await agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/actions`, { body: { actions } })

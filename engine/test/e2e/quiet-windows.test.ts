@@ -8,6 +8,7 @@ import type { BrowserContext, CDPSession } from 'patchright'
 import type { PageContent } from '../../src/content.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
 import { PatchrightDriver } from '../../src/browser/patchright.ts'
+import { setLogLevel } from '../../src/log.ts'
 import { SECTION } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
 import { checkLongPage, measureColours, setupCaptures, windowOf } from '../helpers/capture.ts'
@@ -140,6 +141,47 @@ test('a tab that a page of the user opens meanwhile is not given to an agent', a
   assert.deepEqual((await agent.tabs('work')).map(({ id, url }) => [id, url]), ids.map((id, n) => [id, asked[n]]))
 })
 
+test('a tab that a page of the user opens and that closes at once is not given to an agent', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  const user = firstTab(context)
+  await user.goto(`${site.url}/`)
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await browser.send('Target.setDiscoverTargets', { discover: true })
+  let closed = 0
+  browser.on('Target.targetCreated', ({ targetInfo: { targetId, type, openerId } }) => {
+    if (type !== 'page' || openerId === undefined) return
+    closed++
+    browser.send('Target.closeTarget', { targetId }).catch(() => {})
+  })
+  let isDone = false
+  const popping = (async () => {
+    while (!isDone) {
+      // In the world of the page and with the gesture of a user. Without one the browser blocks the tab.
+      await user.evaluate(`void window.open('/?popup')`, undefined, { isolatedContext: false })
+      await sleep(3)
+    }
+  })()
+  const asked = Array.from({ length: 20 }, (_, n) => `${site.url}/?asked=${n}`)
+  const answers: unknown[] = []
+  try {
+    for (const url of asked) {
+      const { status, body } = await agent.call('POST', '/profiles/work/tabs', { body: { url } })
+      answers.push([status, (body as { tab?: { url: string } }).tab?.url])
+    }
+  } finally {
+    isDone = true
+    await popping
+  }
+  assert.deepEqual(answers, asked.map((url) => [201, url]))
+  assert.ok(closed >= 20, `${closed} tabs of the page were closed`)
+  await waitFor('the end of the tabs of the page', () => context.pages().every((page) => !page.url().includes('popup')))
+  assert.deepEqual(context.pages().map((page) => page.url()).sort(), [`${site.url}/`, ...asked].sort())
+})
+
 test('a browser with a window starts without its first window and has one empty tab', async (t) => {
   const all = await setupCaptures(t)
   const { engine, agent, site, profileId, tmpDir, newest } = all
@@ -215,9 +257,20 @@ test('a browser that ends while an agent opens a tab gives an error and no warni
   assert.doesNotMatch(log(), NOT_IN_BACKGROUND)
 })
 
-for (const isFirst of [false, true]) {
-  test(`a tab that is closed while it is made is answered as a closed tab: ${isFirst ? 'the first of a start' : 'in a running browser'}`, async (t) => {
+for (const [how, isFirst, holdMs] of [
+  ['in a running browser', false, 0],
+  ['the first of a start', true, 0],
+  ['before the browser has said its id', false, 300],
+] as const) {
+  test(`a tab that is closed while it is made is answered as a closed tab: ${how}`, async (t) => {
     if (isFirst) await onLaunch(t, closeNextTab)
+    if (holdMs > 0) {
+      await onBrowserCall(t, async (method, send) => {
+        const answer = await send()
+        if (method === 'Target.createTarget') await sleep(holdMs)
+        return answer
+      })
+    }
     const all = await setupCaptures(t)
     const { engine, agent, site, profileId } = all
     if (!isFirst) {
@@ -245,6 +298,27 @@ test('a browser that the user quits while a tab is made is started again', async
     if (type === 'page') browser.send('Browser.close').catch(() => {})
   })
   await agent.openTab('work', `${site.url}/`)
+  assert.equal(engine.driver.launches, 2)
+})
+
+test('a browser that reports its end some time after it closed its tabs is started again', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await browser.send('Target.setDiscoverTargets', { discover: true })
+  const quit = async (targetId: string): Promise<void> => {
+    await Promise.all([browser.send('Target.closeTarget', { targetId }), firstTab(context).close()])
+    await sleep(400)
+    await browser.send('Browser.close')
+  }
+  browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
+    if (type === 'page') quit(targetId).catch(() => {})
+  })
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(status, 201)
   assert.equal(engine.driver.launches, 2)
 })
 
@@ -320,7 +394,9 @@ for (const isMovedLater of [false, true]) {
       if (start === 0 && !isMovedLater) await move()
       for (let n = 0; n < 2; n++) await agent.openTab('work', `${site.url}/`)
       if (isMovedLater) {
-        expected = { left: 150 + 40 * start, top: 60 + 20 * start, width: 800, height: 600 }
+        // The window has to stay on a screen that is 1,024 wide. The browser puts one that reaches past the screen
+        // back at its next start.
+        expected = { left: 150 + 10 * start, top: 60 + 10 * start, width: 800, height: 600 }
         await move()
       }
       await engine.ok({ type: 'profile.close', profileId })
@@ -331,56 +407,52 @@ for (const isMovedLater of [false, true]) {
   })
 }
 
-test('a tab of an agent opens at the place of the window of the user, also after that window was closed', async (t) => {
+test('a tab of an agent that does not close holds the close of the profile for a short time only', async (t) => {
   const all = await setupCaptures(t)
-  const { engine, agent, site, profileId, newest } = all
+  const { engine, agent, site, profileId, tmpDir, newest } = all
   await openWindow(all)
-  const context = engine.context(profileId)
-  const user = firstTab(context)
-  await moveWindow(context, user, { left: 150, top: 60, width: 800, height: 600 })
-  await waitFor('the window at its new place', async () => (await placeOf(context, user)).left === 150)
-  const expected = await placeOf(context, user)
   await agent.openTab('work', `${site.url}/`)
-  assert.deepEqual(await placeOf(context, newest()), expected)
-  await user.close()
-  await agent.openTab('work', `${site.url}/`)
-  assert.deepEqual(await placeOf(context, newest()), expected)
+  newest().close = () => new Promise(() => {})
+  onCleanup(t, () => setLogLevel('info'))
+  setLogLevel('debug')
+  const log = captureLog(t)
+  const started = Date.now()
+  await engine.ok({ type: 'profile.close', profileId })
+  assert.ok(Date.now() - started < 4_000, `${Date.now() - started} ms`)
+  assert.match(log(), / debug the tabs of agents did not close before the browser\n/)
+  assert.deepEqual(browsersIn(join(tmpDir, '..')), [])
 })
 
-test('a tab is made when the place of the window can not be read', async (t) => {
-  let asked = 0
-  await onBrowserCall(t, (method, send) => {
-    if (method !== 'Browser.getWindowForTarget') return send()
-    asked++
-    return Promise.reject(new Error('refused'))
-  })
-  const all = await setupCaptures(t)
-  const { engine, agent, site, profileId } = all
-  await openWindow(all)
-  const plain = plainTabs(engine.context(profileId))
-  await agent.openTab('work', `${site.url}/`)
-  assert.deepEqual([asked, plain()], [1, 0])
-})
-
-for (const hasOwn of [true, false]) {
-  test(`Open Browser shows ${hasOwn ? 'the tab of the user and not a newer one of an agent' : 'the newest tab of an agent when the user has none'}`, async (t) => {
+for (const [what, hasOwn, isShown] of [
+  ['the newest tab of the user and not a newer one of an agent', true, true],
+  ['the newest tab of an agent when no tab of the user can be shown', true, false],
+  ['the newest tab of an agent when the user has none', false, true],
+] as const) {
+  test(`Open Browser shows ${what}`, async (t) => {
     const all = await setupCaptures(t)
     const { engine, agent, site, profileId } = all
     await openWindow(all)
     const context = engine.context(profileId)
+    const own = `${site.url}/?own`
+    if (hasOwn) {
+      const browser = await context.browser()?.newBrowserCDPSession()
+      await Promise.all([context.waitForEvent('page'), browser?.send('Target.createTarget', { url: own, newWindow: true })])
+    }
     for (let n = 0; n < 2; n++) await agent.openTab('work', `${site.url}/?n=${n}`)
     if (!hasOwn) await firstTab(context).close()
     // Each tab is alone in its window, so every page says that it is visible. The call itself tells them apart.
     const shown: string[] = []
     for (const page of context.pages()) {
       const show = page.bringToFront.bind(page)
+      const canShow = isShown || page.url().includes('?n=')
       page.bringToFront = () => {
         shown.push(page.url())
-        return show()
+        return canShow ? show() : Promise.reject(new Error('refused'))
       }
     }
     await openWindow(all)
-    assert.deepEqual(shown, [hasOwn ? 'about:blank' : `${site.url}/?n=1`])
+    const ofAgent = `${site.url}/?n=1`
+    assert.deepEqual(shown, !hasOwn ? [ofAgent] : isShown ? [own] : [own, 'about:blank', ofAgent])
   })
 }
 
