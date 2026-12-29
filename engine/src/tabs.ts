@@ -809,12 +809,12 @@ export class Tabs {
     return (await session.endedByItself()) ? browserEnded() : tabGone()
   }
 
-  /** Returns false when the tab was gone already. The tab is gone at once and its calls end when the reason is there. */
+  /** Returns false when the tab was gone already. The tab is gone at once and its calls answer when the reason is there. */
   #forget(tab: Tab, reason: EndedError | Promise<EndedError> = tabGone()): boolean {
     if (!this.#tabs.delete(tab.id)) return false
     clearTimeout(tab.idle)
     if (reason instanceof EndedError) tab.jobs.close(reason)
-    else tab.jobs.closing(reason)
+    else tab.jobs.closing(reason, tabGone())
     this.#handoffs.forget(tab.id)
     for (const id of tab.uploads.splice(0)) void this.#copies.remove(id)
     return true

@@ -1,4 +1,4 @@
-import { ApiError } from './api/errors.ts'
+import { ApiError, EndedError } from './api/errors.ts'
 
 /** The client of the MCP server knows these words. */
 export const DEADLINE = 'The call did not finish in time. Try again or send a larger timeoutMs.'
@@ -30,6 +30,11 @@ export class Job {
     this.signal = AbortSignal.any([caller, this.#deadline.signal])
     this.#left = timeoutMs
     this.#start()
+  }
+
+  /** The error of a job whose time is up. */
+  get outOfTime(): ApiError | undefined {
+    return this.#deadline.signal.reason as ApiError | undefined
   }
 
   get remainingMs(): number {
@@ -72,46 +77,74 @@ export type Step = <T>(work: () => Promise<T>) => Promise<T>
 
 export type Later = (rest: Promise<unknown>) => void
 
+interface Ending {
+  /** Why the queue ends. Never rejects. */
+  reason: Promise<ApiError>
+  /** The error of a job whose own time ends before that is known. */
+  late: ApiError
+}
+
+/** The same reason with what the work knew when it failed, above all that it had sent a form. */
+function withFacts(reason: unknown, error: unknown): unknown {
+  if (!(reason instanceof ApiError) || !(error instanceof ApiError)) return reason
+  const { index, results, happened, submitted, mayHaveSent } = error.details
+  const known = Object.keys(error.details).length > 0 ? reason.with({ index, results, happened }) : reason
+  if (submitted) return known.afterSubmit()
+  return mayHaveSent ? known.afterMaybeSending() : known
+}
+
 /** The jobs of one tab, one after another. Two at once would mix their mouse and key events. */
 export class JobQueue {
   readonly #closed = new AbortController()
-  /** Why the queue ends, from the moment that it is ending. Never rejects. */
-  #ending: Promise<ApiError> | null = null
+  /** Fires when the queue begins to end. */
+  readonly #leaving = new AbortController()
+  /** Set from the moment that the queue is ending. */
+  #ending: Ending | null = null
   /** Settles when every job so far is over. Never rejects. */
   #last: Promise<unknown> = Promise.resolve()
 
   /**
-   * The signal fires when the job must end, whoever ends it. The next job waits also for what the work
-   * hands to `later`. The caller does not. That must not reject.
+   * The signal fires when the job must end, whoever ends it, also when the reason is not known yet. The next job
+   * waits also for what the work hands to `later`. The caller does not. That must not reject.
    */
   run<T>(job: Job, work: (step: Step, signal: AbortSignal, later: Later) => Promise<T>): Promise<T> {
-    const signal = AbortSignal.any([job.signal, this.#closed.signal])
-    // Also ends with the job, whose own end does not wait for the reason of the queue.
-    const failWithReason = async (): Promise<never> => {
-      throw await unlessAborted(this.#ending as Promise<ApiError>, signal)
+    const over = AbortSignal.any([job.signal, this.#closed.signal])
+    const signal = AbortSignal.any([over, this.#leaving.signal])
+    /** Also comes with the end of the job, which does not wait for the reason of the queue. */
+    const whyOver = async ({ reason, late }: Ending): Promise<unknown> => {
+      try {
+        return await unlessAborted(reason, over)
+      } catch (own) {
+        return own === job.outOfTime ? late : own
+      }
     }
     const step: Step = async <R>(start: () => Promise<R>) => {
-      signal.throwIfAborted()
-      if (this.#ending) return failWithReason()
+      if (this.#ending) throw await whyOver(this.#ending)
+      over.throwIfAborted()
       let result: R
       try {
         result = await unlessAborted(start(), signal)
       } catch (error) {
         // It can fail because of what ends the queue. Its own error says less then.
-        if (this.#ending) return failWithReason()
+        if (this.#ending) throw await whyOver(this.#ending)
         throw error
       }
       // What it found out is about a tab that is gone.
-      if (this.#ending) return failWithReason()
+      if (this.#ending) throw await whyOver(this.#ending)
       return result
     }
     const previous = this.#last
     let rest: Promise<unknown> = Promise.resolve()
-    const running = step(() => previous).then(() => {
-      return work(step, signal, (more) => {
-        rest = more
+    const running = step(() => previous)
+      .then(() => {
+        return work(step, signal, (more) => {
+          rest = more
+        })
       })
-    })
+      .catch(async (error: unknown) => {
+        // It can come from outside of a step.
+        throw this.#ending ? withFacts(await whyOver(this.#ending), error) : error
+      })
     this.#last = Promise.allSettled([previous, running]).then(() => rest)
     return running
   }
@@ -122,12 +155,15 @@ export class JobQueue {
   }
 
   /**
-   * The same when the reason is not known yet. Until it is there, no step answers with a result or an error of its
-   * own and none starts its work. The promise must not reject.
+   * The same when the reason is not known yet. The signal of the work fires at once. The answer waits for the reason:
+   * until it is there, no step answers with a result or an error of its own and none starts its work. A job whose own
+   * time is up before that answers `late` without a wait. The promise must not reject.
    */
-  closing(reason: Promise<ApiError>): void {
+  closing(reason: Promise<ApiError>, late: ApiError): void {
     if (this.#ending || this.#closed.signal.aborted) return
-    this.#ending = reason
+    this.#ending = { reason, late }
+    // A question to the user passes the reason of its signal on to the app.
+    this.#leaving.abort(new EndedError('tab_closed', 'tab_not_found', 'The tab of this call has closed.'))
     void reason.then((known) => this.close(known))
   }
 }

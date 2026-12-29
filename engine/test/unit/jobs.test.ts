@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ApiError } from '../../src/api/errors.ts'
-import { Job, JobQueue, Line } from '../../src/jobs.ts'
+import type { Happened } from '../../src/happenings.ts'
+import { Job, JobQueue, Line, unlessAborted } from '../../src/jobs.ts'
 
 const NEVER = new Promise<never>(() => {})
 const caller = (): AbortSignal => new AbortController().signal
+/** For a job whose time is up while its queue is ending. */
+const LATE = new ApiError('tab_not_found', 'late')
 
 test('jobs run one after another in their order, also after a failed one', async () => {
   const queue = new JobQueue()
@@ -102,7 +105,7 @@ test('a queue that is ending answers with its reason and not with what a step sa
     const work = queue.run(job, (step) => step(() => go.promise.then(settle)).finally(() => (isOver = true)))
     const ended = assert.rejects(work, (error) => error === reason, what)
     await sleep(5)
-    queue.closing(ending.promise)
+    queue.closing(ending.promise, LATE)
     go.resolve()
     await sleep(20)
     assert.equal(isOver, false, what)
@@ -131,7 +134,7 @@ test('a queue that is ending starts no further step and no waiting job', async (
   ]
   const ended = Promise.all(work.map((one) => assert.rejects(one, { code: 'browser_ended' })))
   await sleep(5)
-  queue.closing(ending.promise)
+  queue.closing(ending.promise, LATE)
   go.resolve()
   await sleep(20)
   ending.resolve(new ApiError('browser_ended', 'ended'))
@@ -145,11 +148,81 @@ test('a job whose time is up does not wait for the reason of a queue that is end
   const job = new Job(caller(), 40)
   const go = Promise.withResolvers<void>()
   const work = queue.run(job, (step) => step(() => go.promise))
-  const ended = assert.rejects(work, { code: 'timeout' })
+  const ended = assert.rejects(work, (error) => error === LATE)
   await sleep(5)
-  queue.closing(NEVER)
+  queue.closing(NEVER, LATE)
   go.resolve()
   await ended
+})
+
+test('a job whose client leaves does not wait for the reason of a queue that is ending', async () => {
+  const queue = new JobQueue()
+  const client = new AbortController()
+  const job = new Job(client.signal, 5_000)
+  const left = new Error('the client left')
+  const ended = assert.rejects(queue.run(job, (step) => step(() => NEVER)), (error) => error === left)
+  await sleep(5)
+  queue.closing(NEVER, LATE)
+  await sleep(5)
+  client.abort(left)
+  await ended
+  job.end()
+})
+
+test('the signal of the work fires when the queue begins to end and the answer waits for the reason', async () => {
+  const queue = new JobQueue()
+  const job = new Job(caller(), 5_000)
+  const ending = Promise.withResolvers<ApiError>()
+  const reason = new ApiError('browser_ended', 'ended')
+  let hasFired = false
+  let isOver = false
+  const work = queue.run(job, (step, signal) => {
+    signal.addEventListener('abort', () => (hasFired = true))
+    // Like a question to the user, which ends with the reason of its signal.
+    return step(() => unlessAborted(NEVER, signal)).finally(() => (isOver = true))
+  })
+  const ended = assert.rejects(work, (error) => error === reason)
+  await sleep(5)
+  assert.equal(hasFired, false)
+  queue.closing(ending.promise, LATE)
+  assert.equal(hasFired, true)
+  await sleep(20)
+  assert.equal(isOver, false)
+  ending.resolve(reason)
+  await ended
+  job.end()
+})
+
+test('an error from outside of a step becomes the reason of a queue that is ending and keeps what the call did', async () => {
+  const reason = new ApiError('browser_ended', 'It ended.')
+  const happened = { dialogs: [] } as unknown as Happened<object>
+  const failed = new ApiError('page_changed', 'It changed.', { index: 1, results: [{}], happened, headless: true })
+  for (const [what, fail, details] of [
+    ['a plain error', () => new Error('its own'), {}],
+    ['the reason of the signal', (signal) => signal.reason as Error, {}],
+    ['after a form', () => failed.afterSubmit(), { index: 1, results: [{}], happened, submitted: true }],
+    ['after a request', () => failed.afterMaybeSending(), { index: 1, results: [{}], happened, mayHaveSent: true }],
+  ] as Array<[string, (signal: AbortSignal) => Error, object]>) {
+    const queue = new JobQueue()
+    const job = new Job(caller(), 5_000)
+    const go = Promise.withResolvers<void>()
+    const work = queue.run(job, async (_step, signal) => {
+      await go.promise
+      throw fail(signal)
+    })
+    const ended = work.then(
+      () => assert.fail(what),
+      (error: unknown) => error as ApiError,
+    )
+    await sleep(5)
+    queue.closing(sleep(20).then(() => reason), LATE)
+    go.resolve()
+    const error = await ended
+    assert.equal(error.code, 'browser_ended', what)
+    assert.ok(error.message.startsWith('It ended.'), what)
+    assert.deepEqual(error.details, details, what)
+    job.end()
+  }
 })
 
 test('the first end of a queue counts', async () => {
@@ -157,11 +230,11 @@ test('the first end of a queue counts', async () => {
   for (const end of [
     (queue: JobQueue) => {
       queue.close(ends('browser_ended'))
-      queue.closing(Promise.resolve(ends('tab_not_found')))
+      queue.closing(Promise.resolve(ends('tab_not_found')), LATE)
     },
     (queue: JobQueue) => {
-      queue.closing(sleep(20).then(() => ends('browser_ended')))
-      queue.closing(Promise.resolve(ends('tab_not_found')))
+      queue.closing(sleep(20).then(() => ends('browser_ended')), LATE)
+      queue.closing(Promise.resolve(ends('tab_not_found')), LATE)
     },
   ]) {
     const queue = new JobQueue()

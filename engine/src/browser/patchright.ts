@@ -53,8 +53,9 @@ const QUIT_MS = 1_000
 const LAST_TAB_GRACE_MS = 500
 /**
  * When the session closes a browser that goes on without a tab. A browser does that on macOS and everywhere after a
- * start without its first window. Longer than QUIT_MS: until then a call can still wait for the news of the end. After
- * a close by the engine a browser that the user quits would count as one closed tab.
+ * start without its first window. The time counts from the last moment that the browser had work. Longer than QUIT_MS:
+ * until then a call can still wait for the news of the end. After a close by the engine a browser that the user quits
+ * would count as one closed tab.
  */
 const NO_TAB_CLOSE_MS = 1_500
 // How long the start may take that only reads what the browser says about itself.
@@ -342,6 +343,8 @@ export class PatchrightSession implements BrowserSession {
   #opening = 0
   /** How many downloads run or are being saved. */
   #downloading = 0
+  /** Goes up whenever the browser gets something to do: a tab, a wish for a new one or a download. */
+  #workCount = 0
   /** Speaks with the browser itself. Null when it does not answer that way. */
   #browser: CDPSession | null = null
 
@@ -514,6 +517,7 @@ export class PatchrightSession implements BrowserSession {
   async #newPage(): Promise<Page> {
     // From here on the session does not close a browser without a tab.
     this.#opening++
+    this.#workCount++
     try {
       // On Linux the browser can end with its last tab. Asking a dying browser for a tab is a race.
       if (this.context.pages().length === 0) await within(this.#ended, LAST_TAB_GRACE_MS)
@@ -594,13 +598,19 @@ export class PatchrightSession implements BrowserSession {
   }
 
   #watchEnd(page: Page): void {
+    this.#workCount++
     page.once('close', () => void this.#endWithoutTab())
   }
 
-  /** Closes a browser that goes on without a tab. Nobody could see it and its profile would count as open. */
+  /**
+   * Closes a browser that goes on without a tab. Nobody could see it and its profile would count as open. Work that
+   * came during the wait ends this wait for good. When that work is over, a new one starts.
+   */
   async #endWithoutTab(): Promise<void> {
+    const before = this.#workCount
+    const isStillIdle = (): boolean => this.#isIdle && this.#workCount === before
     if (!this.#isIdle || (await within(this.#ended, NO_TAB_CLOSE_MS))) return
-    if (this.#isIdle && !(await this.#hasTarget()) && this.#isIdle) await this.close()
+    if (isStillIdle() && !(await this.#hasTarget()) && isStillIdle()) await this.close()
   }
 
   /**
@@ -747,6 +757,7 @@ export class PatchrightSession implements BrowserSession {
   async #take(download: Download): Promise<void> {
     // The browser can lose its last tab while a download runs.
     this.#downloading++
+    this.#workCount++
     try {
       if (await this.#isAgents(download.page())) await this.#cancel(download)
       else await this.#save(download)

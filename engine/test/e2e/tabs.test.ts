@@ -349,10 +349,48 @@ test('a tab the user closed leaves the other tab and the browser alone', async (
   const closed = Date.now()
   await page.close()
   await calling
-  assert.ok(Date.now() - closed < 2_500, `${Date.now() - closed} ms`)
+  assert.ok(Date.now() - closed < 1_700, `${Date.now() - closed} ms`)
   assert.equal((await agent.navigate(other, `${site.url}/nothing`)).title, 'Not found')
   assert.equal(engine.profile(profileId)?.status, 'running')
   assert.equal(engine.driver.launches, 1)
+})
+
+test('a call whose time ends right after the user closed its tab says that the tab is gone', async (t) => {
+  const { engine, agent, site, profileId, shown } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  await agent.openTab('work', `${site.url}/`)
+  const started = performance.now()
+  const calling = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never`, timeoutMs: 700 } })
+  const page = await shown('/never')
+  await sleep(Math.max(0, started + 100 - performance.now()))
+  const closed = performance.now()
+  await page.close()
+  await calling
+  const tookMs = performance.now() - closed
+  assert.ok(tookMs < 1_000, `${tookMs} ms`)
+  assert.equal(engine.profile(profileId)?.status, 'running')
+})
+
+test('a question about a tab that a call opened is withdrawn as soon as the user closes the tab of the call', async (t) => {
+  const { engine, agent, site, page } = await setup(t)
+  const popup = given('<form method="post" action="/posted"><input name="q" value="1"></form><script>setTimeout(() => document.forms[0].requestSubmit(), 500)</script>')
+  const path = given(`<a id="open" href="${popup.replaceAll('"', '&quot;')}" target="_blank">Open</a>`)
+  const { id } = await agent.openTab('work', site.url + path)
+  // The wait keeps the call open until the question is there.
+  const actions = [{ type: 'click', selector: '#open' }, { type: 'wait', ms: 10_000 }]
+  const calling = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/actions`, { body: { actions } })
+  await waitFor('the question', () => engine.state.approvals.length === 1)
+  const other = (await agent.tabs('work')).find((one) => one.id !== id)
+  assert.ok(other)
+  await page(path).close()
+  // Far less than the call on the closed tab waits for its reason.
+  await sleep(150)
+  const open = engine.state.approvals.length
+  const { status, body } = await agent.call('GET', `/tabs/${other.id}/content`)
+  assert.equal(status, 200, JSON.stringify(body))
+  assert.equal(open, 0)
+  await calling
+  assert.deepEqual(site.posts, [])
 })
 
 test('the profile stops after the user closed the last tab and a new tab starts the browser again', async (t) => {
@@ -608,6 +646,22 @@ test('a browser that reports its end long after it closed its tabs ends their ca
   const calls = [call(id, '/never'), call(other, '/never?n=2')]
   await Promise.all([shown('/never'), shown('/never?n=2')])
   await Promise.all([quitLate(all, 600), ...calls])
+})
+
+test('an earlier moment without a tab does not hide that the browser ended', async (t) => {
+  const all = await setup(t)
+  const { engine, agent, site, profileId, shown } = all
+  await agent.openTab('work', `${site.url}/`)
+  await Promise.all(engine.context(profileId).pages().map((page) => page.close()))
+  const empty = performance.now()
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const calling = agent.fails(502, 'browser_ended', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
+  await shown('/never')
+  // The engine closes a browser that was without a tab for 1.5 seconds. That time, counted from the first moment
+  // without one, ends here between the close of the new tab and the end of the browser.
+  await sleep(Math.max(0, empty + 1_420 - performance.now()))
+  await Promise.all([quitLate(all, 60), calling])
+  assert.equal(engine.driver.launches, 1)
 })
 
 test('every kind of call says that the browser ended, also when that is known late', async (t) => {
