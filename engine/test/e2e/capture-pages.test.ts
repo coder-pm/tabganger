@@ -16,6 +16,12 @@ async function captureTall({ agent, site }: CaptureSetup, extra: string, fields:
   return decodePng(bytes)
 }
 
+/** Shows the menu under the mouse. It gets the wheel only when the browser has drawn it. */
+const SHOW_MENU = `new Promise((resolve) => {
+  document.getElementById('menu').hidden = false
+  requestAnimationFrame(() => requestAnimationFrame(resolve))
+})`
+
 test('a box, a menu or a frame that takes the wheel does not stop the scrolling and is put back', async (t) => {
   const all = await setupCaptures(t)
   const { agent, site, newest } = all
@@ -36,8 +42,7 @@ test('a box, a menu or a frame that takes the wheel does not stop the scrolling 
   const page = newest()
   const wheel = page.mouse.wheel.bind(page.mouse)
   page.mouse.wheel = async (x, y) => {
-    await page.evaluate(`document.getElementById('menu').hidden = false`)
-    await sleep(100)
+    await page.evaluate(SHOW_MENU)
     await wheel(x, y)
   }
   const menu = decodePng((await agent.capture(`/tabs/${id}/capture`, { format: 'png' })).bytes)
@@ -306,8 +311,7 @@ test('a box that moves a moment after it was put back is put back again', async 
   // It opens under the mouse, so that it gets the wheel.
   const wheel = page.mouse.wheel.bind(page.mouse)
   page.mouse.wheel = async (x, y) => {
-    await page.evaluate(`document.getElementById('menu').hidden = false`)
-    await sleep(100)
+    await page.evaluate(SHOW_MENU)
     await wheel(x, y)
   }
   await agent.capture(`/tabs/${id}/capture`, { format: 'png', fullPage: false })

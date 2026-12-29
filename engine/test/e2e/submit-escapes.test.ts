@@ -62,20 +62,20 @@ const STALE = { status: 409, code: 'approval_stale', submitted: undefined, asked
 const SENT = { status: 200, code: undefined, submitted: true, asked: 1, posts: ['t=1&act=save'], newPages: 0 }
 
 test('a call that ends early still stops what the page sends a moment later', async (t) => {
-  const acting = await start(t)
-  const late = scripted(FORM + GO, onGo(`document.title = 'clicked'; setTimeout(() => by('f').requestSubmit(by('s')), 300)`))
-  const nothingSent = async (): Promise<void> => {
+  await t.test('an error in the middle of a list', async (t) => {
+    // The guard stays this long after the click, so that the form comes in that time on a slow computer too.
+    const submitMs = 5_000
+    const acting = await start(t, { submitMs })
+    // Later than the error itself waits for what the page sends, so that only the guard can stop it.
+    const page = await acting.open(scripted(FORM + GO, onGo(`setTimeout(() => { document.title = 'sending'; by('f').requestSubmit(by('s')) }, 1_000)`)))
+    await acting.fails(404, 'element_not_found', [click('#go'), click('#nothing')])
+    await waitFor('the submit', async () => (await page.title()) === 'sending' || acting.site.posts.length > 0)
     await sleep(700)
     assert.deepEqual([acting.site.posts, acting.questions], [[], []])
-  }
-  await t.test('an error in the middle of a list', async () => {
-    const page = await acting.open(late)
-    await acting.fails(404, 'element_not_found', [click('#go'), click('#nothing')])
-    await nothingSent()
-    // Then the user can send it.
+    // Then the user can send it. The next call on the tab waits for the end of the guard.
+    await acting.content()
     await page.click('#s')
     await waitFor('the post of the user', () => acting.site.posts.length === 1, 2_000)
-    acting.site.posts.length = 0
   })
   await t.test('a form that is refused half way', async (t) => {
     // The form comes after the error. While the first field is still being typed the engine would ask about it.
@@ -298,6 +298,8 @@ test('a form that the page sends again a moment after Allow is a new question', 
   await acting.answer(await acting.question(), true)
   await acting.answer(await acting.question(1), false)
   await denied
+  await waitFor('the post', () => acting.site.posts.length > 0)
+  // Time for one that nobody has allowed.
   await sleep(400)
   assert.deepEqual(acting.site.posts, [{ path: '/posted', body: 't=1' }])
 })

@@ -75,7 +75,8 @@ test('full addresses add at most a million characters and a note says when there
   await page.evaluate(`document.body.innerHTML = '<iframe></iframe>'.repeat(10)`)
   const frames = page.frames().slice(1)
   assert.equal(frames.length, 10)
-  for (const frame of frames) await frame.evaluate(withBase(1_500, 3_000))
+  // With many more links a frame can need longer for its answer than the engine waits for one. Then it is left out.
+  for (const frame of frames) await frame.evaluate(withBase(1_500, 100))
   const relative = await read(acting, '?links=relative')
   const full = await read(acting, '?links=full')
   assert.match(full.snapshot, /^- note: The full addresses of the links have more than 1,000,000 characters\./)
@@ -84,7 +85,7 @@ test('full addresses add at most a million characters and a note says when there
   const added = JSON.stringify(full).length - JSON.stringify(relative).length - note
   assert.ok(added > 900_000 && added <= 1_000_010, `${added} characters`)
   const addresses = addressesIn(full)
-  assert.equal(addresses.length, 30_000)
+  assert.equal(addresses.length, 1_000)
   // The first ones are full and all others are not.
   const first = addresses.indexOf('a')
   assert.ok(first > 0)

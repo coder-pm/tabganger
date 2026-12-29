@@ -38,13 +38,30 @@ test('a page with thousands of secrets and links does not hold up the engine', a
 })
 
 test('the removal of secrets ends with the time of the call', async (t) => {
-  const acting = await startActing(t, { actionMs: 2_500 })
-  const page = await acting.open(PAGE)
-  await page.evaluate(add(`${secrets(500)} + ${links(5000, 6000)}`))
-  const begin = performance.now()
-  const turn = await longestTurn(() => acting.agent.fails(504, 'timeout', 'GET', `/tabs/${acting.tabId}/content`))
-  t.diagnostic(`ended after ${Math.round(performance.now() - begin)} ms, longest turn ${Math.round(turn)} ms`)
-  assert.ok(performance.now() - begin < 9_000)
+  // The removal begins when the page has given its last answer. On a slow computer the time of the call can be over
+  // before that. Then the next try has more of it.
+  let hasBegun = false
+  let turn = 0
+  for (let actionMs = 2_500; !hasBegun && actionMs <= 40_000; actionMs *= 2) {
+    const acting = await startActing(t, { actionMs })
+    const page = await acting.open(PAGE)
+    await page.evaluate(add(`${secrets(500)} + ${links(5000, 6000)}`))
+    const main = page.mainFrame()
+    const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
+    let readAt = Infinity
+    main.evaluate = (async (work: unknown, argument?: unknown) => {
+      const answer = await evaluate(work, argument)
+      if (Array.isArray(argument) && argument[1] === 'read') readAt = performance.now()
+      return answer
+    }) as typeof main.evaluate
+    const begin = performance.now()
+    turn = await longestTurn(() => acting.agent.fails(504, 'timeout', 'GET', `/tabs/${acting.tabId}/content`))
+    const tookMs = performance.now() - begin
+    hasBegun = readAt - begin < actionMs
+    t.diagnostic(`${actionMs} ms: read after ${Math.round(readAt - begin)} ms, ended after ${Math.round(tookMs)} ms, longest turn ${Math.round(turn)} ms`)
+    assert.ok(tookMs < actionMs + 6_500, `${tookMs} ms`)
+  }
+  assert.ok(hasBegun, 'the page never answered in time')
   // Most of the turn is the answer of the page, which the browser library takes in one piece. A slow computer
   // needs longer for it.
   assert.ok(turn < 500, `${turn} ms`)

@@ -301,16 +301,16 @@ test('a profile holds 20 tabs, also when they are opened at once', async (t) => 
 })
 
 test('a tab that no call touches is closed and a call keeps it open', async (t) => {
-  const { engine, agent, site, profileId } = await setup(t, { limits: { idleTabMs: 700 } })
+  const { engine, agent, site, profileId } = await setup(t, { limits: { idleTabMs: 2_000 } })
   const { id } = await agent.openTab('work', `${site.url}/`)
   // Longer than the limit, but at work.
-  assert.equal((await agent.navigate(id, `${site.url}/slow?ms=1200`)).title, 'Slow')
-  await sleep(400)
+  assert.equal((await agent.navigate(id, `${site.url}/slow?ms=3000`)).title, 'Slow')
+  await sleep(1_000)
   // Looking at the list does not count as using a tab.
   assert.deepEqual(ids(await agent.tabs('work')), [id])
-  await sleep(500)
-  assert.deepEqual(await agent.tabs('work'), [])
-  assert.equal(engine.context(profileId).pages().length, 1)
+  await waitFor('the end of the tab', async () => (await agent.tabs('work')).length === 0)
+  // It is out of the list before the browser has closed it.
+  await waitFor('the browser to close it', () => engine.context(profileId).pages().length === 1)
   await agent.fails(404, 'tab_not_found', 'DELETE', `/tabs/${id}`)
 })
 
@@ -352,6 +352,8 @@ test('the last tab is replaced, so the browser goes on', async (t) => {
   // At once: each of them sees the other tab.
   const closing = [one, two].map(({ id }) => agent.call('DELETE', `/tabs/${id}`))
   assert.deepEqual((await Promise.all(closing)).map(({ status }) => status), [204, 204])
+  await waitFor('the new tab alone', () => context.pages().length === 1 && context.pages()[0]?.url() === 'about:blank')
+  // Time for one too many.
   await sleep(700)
   assert.deepEqual(context.pages().map((page) => page.url()), ['about:blank'])
   assert.equal(engine.profile(profileId)?.status, 'running')
@@ -377,8 +379,10 @@ test('a tab opened by a page gets an id, counts and is answered for', async (t) 
   assert.equal(await page('/alert').innerText('#answer'), 'false')
 
   // Over the limit the next one is closed again.
+  let next: Page | undefined
+  engine.context(profileId).once('page', (opened) => (next = opened))
   await page('/popup').click('#open')
-  await sleep(700)
+  await waitFor('the end of the next one', () => next?.isClosed())
   assert.equal((await agent.tabs('work')).length, 2)
   assert.equal(engine.context(profileId).pages().length, 3)
 

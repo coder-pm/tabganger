@@ -9,6 +9,7 @@ import type { AttentionEntry } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { tempDir } from '../helpers/cleanup.ts'
+import { watchGuard } from '../helpers/guard.ts'
 import { captureLog } from '../helpers/log.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -573,9 +574,10 @@ test('the guard goes back in when an ordinary page with a picture task follows a
   await acting.page.evaluate(GRID)
   const grid = await waitFor('the frame of the picture task', () => acting.page.frames().find((frame) => frame.url().includes('/recaptcha/api2/bframe')))
   await grid.waitForLoadState()
+  const isGuarded = watchGuard(acting.page.mainFrame())
   await acting.page.evaluate(UNSIGN)
   await waitFor('the other kind', () => entries(acting)[0]?.challenge === 'recaptcha')
-  await sleep(300)
+  await waitFor('the guard', isGuarded)
   await acting.page.evaluate(`document.getElementById('order').requestSubmit()`)
   await acting.answer(await acting.question(), false)
   await call
@@ -608,7 +610,7 @@ test('the forms in a tab that the call has opened are free while the user is nee
   const popup = given('<form method="post" action="/posted"><input name="u" value="user"><button id="send">Sign in</button></form>')
   await acting.open(given(`<button id="go" type="button" onclick="window.open('${popup}'); setTimeout(() => { ${SIGN} }, 50)">Go</button>`))
   const main = acting.page
-  const call = acting.act([click('#go'), wait(1), wait(1_500)])
+  const call = acting.act([click('#go'), wait(1), { type: 'wait', selector: '#done' }])
   await mark(acting)
   const opened = acting.page
   assert.notEqual(opened, main)
@@ -616,12 +618,15 @@ test('the forms in a tab that the call has opened are free while the user is nee
   await waitFor('the post', () => acting.site.posts.length === 1)
   assert.deepEqual(acting.questions, [])
   // After the wait the guard is back in both.
+  const areGuarded = [main, opened].map((page) => watchGuard(page.mainFrame()))
   await opened.goto(acting.site.url + popup)
   await main.evaluate(UNSIGN)
   await waitFor('the end of the wait', () => entries(acting).length === 0)
-  await sleep(400)
+  await waitFor('the guard in both', () => areGuarded.every((isGuarded) => isGuarded()))
   await opened.evaluate(`document.querySelector('form').requestSubmit()`)
   await acting.answer(await acting.question(), true)
+  await waitFor('the second post', () => acting.site.posts.length > 1)
+  await main.evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="done">Done</p>')`)
   await call
   assert.equal(acting.site.posts.length, 2)
 })

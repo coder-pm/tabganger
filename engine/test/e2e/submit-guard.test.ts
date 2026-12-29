@@ -59,6 +59,8 @@ test('a form that is sent in another way is held until the user allows it', asyn
       assert.equal(acting.site.posts.length, posts)
       await acting.answer(second, true)
       assert.equal((await allowed).results[0]?.submitted, true)
+      await waitFor('the post', () => acting.site.posts.length > posts)
+      // One too many would come at once.
       await sleep(200)
       const sent = acting.site.posts.slice(posts)
       assert.deepEqual(sent.map(({ path }) => path), [post.path])
@@ -296,6 +298,8 @@ test('a form that a script sends twice is asked about and sent once', async (t) 
   const call = acting.act([click('#go')])
   await acting.answer(await acting.question(), true)
   await call
+  await waitFor('the post', () => acting.site.posts.length > 0)
+  // One too many would come at once.
   await sleep(200)
   assert.deepEqual([acting.questions.length, acting.site.posts.length], [1, 1])
 })

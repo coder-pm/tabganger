@@ -9,6 +9,7 @@ import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { captureLog } from '../helpers/log.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -45,6 +46,16 @@ const paths = ({ site }: Acting): string[] => site.posts.map(({ path }) => path)
 /** Whether the user has got a page. */
 const wasHanded = ({ engine }: Acting): boolean => engine.states.some(({ attention }) => attention.length > 0)
 const mark = ({ engine }: Acting): Promise<true> => waitFor('an entry', () => engine.state.attention.length > 0 || null)
+/** Resolves when the engine has seen a challenge. */
+const seen = ({ dataDir }: Acting): Promise<true> =>
+  waitFor('a challenge', () => {
+    const log = join(dataDir, 'activity.log')
+    // The engine writes the log a moment after the event.
+    return (existsSync(log) && readFileSync(log, 'utf8').includes('challenge.seen')) || null
+  })
+/** Resolves when the engine knows that the client of a call with actions has left. `log` is what it has logged. */
+const left = (log: () => string): Promise<boolean> =>
+  waitFor('the engine to hear that the client has left', () => / route=\/v1\/tabs\/:id\/actions status=499 /.test(log()))
 /** Puts a picture task over the page. The engine knows its frame by the address, which the frame has a moment later. */
 async function showTask(page: Page): Promise<void> {
   await page.evaluate(GRID)
@@ -192,14 +203,14 @@ for (const [what, action] of [['a click', click('#save')], ['a key', { type: 'pr
 
   test(`${what} is not done when the page has sent the form before the user got it`, async (t) => {
     // The engine waits this long after the first click before it gives the page away.
-    const acting = await start(t, { submitMs: 2_500 })
+    const acting = await start(t, { submitMs: 5_000 })
     const page = await acting.open(given(`<p id="text">Text</p>${SAVE.replace('action=', 'target="frame" action=')}<iframe name="frame"></iframe><script>document.getElementById('save').addEventListener('mousedown', () => { document.body.dataset.pressed = 1 })</script>`))
     const focus = { type: 'press', key: 'Shift+Tab' }
     const calling = acting.act(what === 'a key' ? [click('#text'), { type: 'press', key: 'Tab' }, action] : [click('#text'), focus, action])
     const question = await acting.question()
     await page.evaluate(SIGN)
     await acting.answer(question, true)
-    await sleep(300)
+    await seen(acting)
     await page.evaluate(`document.getElementById('form').requestSubmit(document.getElementById('save'))`)
     await mark(acting)
     await page.evaluate(UNSIGN)
@@ -222,15 +233,15 @@ test('a form that a script sends is not let go when a challenge comes while the 
   assert.deepEqual([submitted, acting.questions.length, acting.site.posts], [undefined, 1, []])
 })
 
-for (const graceMs of [400, 3_000]) {
+for (const [graceMs, submitMs] of [[1_500, 2_000], [3_000, 500]] as const) {
   test(`the user is asked again about a form that a script sent when a challenge passes by itself, with ${graceMs} ms for that`, async (t) => {
-    const acting = await start(t, { challengeGraceMs: graceMs })
+    const acting = await start(t, { challengeGraceMs: graceMs, submitMs })
     const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
     const calling = acting.act([click('#go')])
     const question = await acting.question()
     await page.evaluate(SIGN)
     await acting.answer(question, true)
-    await sleep(150)
+    await seen(acting)
     await page.evaluate(UNSIGN)
     const again = await acting.question(1)
     assert.deepEqual(acting.site.posts, [])
@@ -563,13 +574,6 @@ test('the user is asked about a form of the page in a frame that it has sent int
   assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
 })
 
-/** Resolves when the engine has seen a challenge. */
-const seen = ({ dataDir }: Acting): Promise<true> =>
-  waitFor('a challenge', () => {
-    const log = join(dataDir, 'activity.log')
-    // The engine writes the log a moment after the event.
-    return (existsSync(log) && readFileSync(log, 'utf8').includes('challenge.seen')) || null
-  })
 /** Waits for the question that comes after this many others. Only this many forms have gone out by then. */
 async function askedFirst(acting: Acting, before = 0, posts = 0): Promise<ApprovalRequest> {
   const next = await waitFor('a question or a post', () => acting.questions[before] ?? (acting.site.posts.length > posts ? 'sent' : null))
@@ -760,8 +764,10 @@ async function givenUp(acting: Acting, html = ''): Promise<Page> {
 test('a form is held in a tab that was with the user and does not answer', async (t) => {
   const acting = await start(t, { submitMs: 500, challengeLookMs: 1_000, challengeGraceMs: 400 })
   const page = await givenUp(acting, hidden('order'))
-  await page.evaluate(`${UNSIGN}; setTimeout(() => { for (const end = Date.now() + 2300; Date.now() < end;); setTimeout(() => ${send('order')}, 200) }, 30)`)
-  await sleep(60)
+  // The page waits for the answer to its request and does nothing else from then on.
+  const hang = `const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=0', false); request.send(); for (const end = Date.now() + 2300; Date.now() < end;);`
+  await page.evaluate(`${UNSIGN}; setTimeout(() => { ${hang} setTimeout(() => ${send('order')}, 200) })`)
+  await waitFor('the page to hang', () => acting.site.asked.includes('/slow'))
   const calling = acting.act([wait(4_000)])
   await acting.answer(await askedFirst(acting), true)
   await calling
@@ -785,17 +791,25 @@ test('a page that comes while the engine looks at a challenge keeps the guard', 
   const acting = await start(t, RARE)
   const page = await acting.open(leadsTo(STAYS))
   const evaluate = page.evaluate.bind(page) as (work: unknown, argument?: unknown) => Promise<unknown>
+  // The engine hears of a new page by the same event.
+  let pages = 0
+  const context = page.context()
+  const open = context.newCDPSession.bind(context)
+  context.newCDPSession = async (target) => {
+    const session = await open(target)
+    if (target === page) session.on('Page.frameNavigated', ({ frame: { parentId } }) => void (parentId === undefined && pages++))
+    return session
+  }
   let looks = 0
   // The first look is the one that finds the challenge. The second one is right before the guard leaves.
   page.evaluate = (async (work: unknown, argument?: unknown) => {
     const isLook = typeof work === 'string' && work.includes('textLength') && isAtChallenge(page)
     const answer = await evaluate(work, argument)
     if (isLook && ++looks === 2) {
-      const began = performance.now()
+      const [began, before] = [performance.now(), pages]
       await page.goto(acting.site.url + given(sender(1_000)), { waitUntil: 'commit' })
       t.diagnostic(`the page came in ${Math.round(performance.now() - began)} ms`)
-      // The engine hears of the new page a moment later. The look has one second in all.
-      await sleep(150)
+      await waitFor('the engine to hear of the page', () => pages > before, 5_000)
     }
     return answer
   }) as Page['evaluate']
@@ -806,7 +820,7 @@ test('a page that comes while the engine looks at a challenge keeps the guard', 
 })
 
 test('a new page sends its form when the client has left during a challenge', async (t) => {
-  const acting = await start(t, { challengeLookMs: 1_000, challengeGraceMs: 8_000 })
+  const acting = await start(t, { challengeLookMs: 3_000, challengeGraceMs: 8_000 })
   const page = await acting.open(leadsTo(STAYS))
   const main = page.mainFrame()
   const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
@@ -817,15 +831,15 @@ test('a new page sends its form when the client has left during a challenge', as
     return answer
   }) as Frame['evaluate']
   const client = new AbortController()
+  const log = captureLog(t)
   const body = { actions: [click('#go'), wait(12_000)] }
-  const left = assert.rejects(acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal }), { name: 'AbortError' })
+  const calling = assert.rejects(acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal }), { name: 'AbortError' })
   await waitFor('the guard to leave', () => isOut)
   // Right after a look, so that the call still waits for the next one when the page comes.
   await sleep(100)
   client.abort()
-  await left
-  // The engine hears of it a moment later.
-  await sleep(100)
+  await calling
+  await left(log)
   await page.goto(acting.site.url + given(`${FRAMED_ORDER}<script>setTimeout(() => ${send('order')}, 200)</script>`))
   await waitFor('the post', () => acting.site.posts.length > 0)
   assert.deepEqual([acting.questions, paths(acting)], [[], ['/posted']])
@@ -837,6 +851,7 @@ test('a page sends its form again after a call whose client left as the guard wa
   const main = page.mainFrame()
   const evaluate = main.evaluate.bind(main) as (work: unknown, argument?: unknown) => Promise<unknown>
   const client = new AbortController()
+  const log = captureLog(t)
   let isLeaving = false
   main.evaluate = (async (work: unknown, argument?: unknown) => {
     if (!isLeaving && Array.isArray(argument) && argument[1] === 'disarm' && isAtChallenge(page)) {
@@ -844,7 +859,7 @@ test('a page sends its form again after a call whose client left as the guard wa
       // The guard stays where a form is held in this moment.
       await evaluate(send('order'))
       client.abort()
-      await sleep(30)
+      await left(log)
     }
     return evaluate(work, argument)
   }) as Frame['evaluate']

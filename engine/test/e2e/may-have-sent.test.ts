@@ -10,6 +10,7 @@ import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import type { Failure } from '../helpers/api.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
+import { watchCalls } from '../helpers/calls.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { startMcp } from '../helpers/mcp-client.ts'
 import { bodies, click, page, press, type } from '../helpers/presses.ts'
@@ -301,16 +302,17 @@ test('what a page sends when the mouse comes over a button counts', async (t) =>
 
 test('what a page sends by itself before the first input does not count', async (t) => {
   const acting = await startActing(t, { pace: 1 })
-  // The mouse is an input too, so the page has stopped long before it moves.
+  // The mouse is an input too, so it moves only when the page has stopped.
   const tab = await acting.open(
     page(
       '<button id="go" type="button">Go</button>',
-      `addEventListener('begin', () => { const timer = setInterval(() => post('still here'), 50); setTimeout(() => clearInterval(timer), 300) })`,
+      `addEventListener('begin', () => { let left = 5; const timer = setInterval(() => { post('still here'); if (--left === 0) { clearInterval(timer); document.body.insertAdjacentHTML('beforeend', '<p id="quiet">Quiet</p>') } }, 50) })`,
     ),
   )
   const before = acting.site.posts.length
-  const failed = acting.fails(404, 'element_not_found', [{ type: 'wait', ms: 1_000 }, GO, NONE])
-  await sleep(100)
+  const calls = watchCalls(t)
+  const failed = acting.fails(404, 'element_not_found', [{ type: 'wait', selector: '#quiet' }, GO, NONE])
+  await waitFor('the call', () => calls().length === 1)
   await tab.evaluate(`void dispatchEvent(new Event('begin'))`)
   const { mayHaveSent } = await failed
   assert.ok(acting.site.posts.length > before + 2, 'it has posted during the call')

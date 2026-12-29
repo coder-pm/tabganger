@@ -5,7 +5,9 @@ import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { constants, inflateSync } from 'node:zlib'
+import { within } from '../../src/time.ts'
 import { SECTION } from '../site/server.ts'
+import { watchCalls } from '../helpers/calls.ts'
 import { assertNothingLeft, installed, onPicture, setupCaptures } from '../helpers/capture.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
@@ -252,10 +254,10 @@ test('the profile of a capture is the one named or the default one', async (t) =
 // Jobs
 
 test('a capture of a page whose script loops gives 504 and closes the tab', async (t) => {
-  const { agent, site, tmpDir } = await setupCaptures(t)
+  const { agent, site, tmpDir, newest } = await setupCaptures(t)
   for (const format of ['png', 'pdf']) {
     const { id } = await agent.openTab('work', `${site.url}/loop?ms=300`)
-    await sleep(500)
+    await waitFor('the page to hang', async () => !(await within(newest().evaluate('1'), 500)))
     const started = Date.now()
     const body = { format, timeoutMs: 1_000 }
     assert.equal((await agent.fails(504, 'timeout', 'POST', `/tabs/${id}/capture`, { body })).tabId, undefined)
@@ -274,10 +276,12 @@ test('a capture and a navigation on one tab run one after another', async (t) =>
       order.push(name)
       return bytes.readUInt32BE(20)
     })
+  // Calls on one tab run in the order in which they reach the engine.
+  const calls = watchCalls(t)
   const before = capture('home')
-  await sleep(50)
+  await waitFor('the first capture', () => calls().length === 1)
   const moving = agent.navigate(id, `${site.url}/long?n=20`).then(() => order.push('navigate'))
-  await sleep(50)
+  await waitFor('the navigation', () => calls().length === 2)
   const after = capture('long')
   await moving
   assert.ok((await before) < 20 * SECTION)

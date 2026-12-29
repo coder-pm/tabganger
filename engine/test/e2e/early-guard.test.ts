@@ -303,6 +303,16 @@ test('the user can send every form after a call', async (t) => {
   await t.test('of a page that comes as the call ends', async () => {
     const page = await acting.open('/submit')
     let isFirst = true
+    // The new page can have the guard from its beginning, so the user can send only when it is out there too.
+    let isOut = false
+    const main = page.mainFrame()
+    const evaluate = main.evaluate.bind(main) as Evaluate
+    main.evaluate = (async (work: unknown, argument?: unknown) => {
+      const isInNew = page.url().endsWith('/submit/summary')
+      const answer = await evaluate(work, argument)
+      if (isInNew && Array.isArray(argument) && argument[1] === 'disarm') isOut = true
+      return answer
+    }) as Frame['evaluate']
     // The page comes right before the engine takes the script out of the browser.
     changeSessions(acting, (session) => {
       let hasScript = false
@@ -318,7 +328,7 @@ test('the user can send every form after a call', async (t) => {
     })
     await acting.act([click('#agree')])
     await page.waitForURL('**/submit/summary')
-    await sleep(100)
+    await waitFor('the end of the guard', () => isOut)
     assert.equal(isFirst, false)
     await page.click('#save')
     await waitFor('the post', () => acting.site.posts.length === 1, 2_000)
@@ -352,6 +362,7 @@ test('the last action waits for a page that the tab leaves for a moment later an
       await acting.answer(await acting.question(asked), allow)
       const { status, body } = await calling
       if (allow) assert.equal((body as { results?: Array<{ submitted?: boolean }> }).results?.[0]?.submitted, true)
+      if (allow) await waitFor('the post', () => acting.site.posts.length > posts)
       await sleep(200)
       assert.deepEqual([status, acting.questions.length, acting.site.posts.length], [allow ? 200 : 403, asked + 1, posts + (allow ? 1 : 0)])
     })
@@ -371,6 +382,7 @@ test('a wait asks about the form of a page that comes while it runs', async (t) 
       await acting.answer(await acting.question(asked), allow)
       const ended = await calling
       if (allow) assert.deepEqual((ended as ActionsAnswer).results.map(({ submitted }) => submitted), [undefined, true])
+      if (allow) await waitFor('the post', () => acting.site.posts.length > posts)
       await sleep(200)
       assert.deepEqual([acting.questions.length, acting.site.posts.length], [asked + 1, posts + (allow ? 1 : 0)])
     })
@@ -592,22 +604,29 @@ test('a form of a service goes out as it is when the guard leaves its frame', as
         assert.deepEqual([posts, acting.questions], [expected, []])
       })
     }
-    await t.test(`${kind}, a form with a required field that the service empties`, async () => {
-      const { page, posts } = await openInner(acting, kind, `<form method="post" action="https://www.google.com/recaptcha/inner"><input name="v" value="1" required></form><script>const [form] = document.forms; form.requestSubmit(); form.elements.v.value = ''</script>`)
-      const { promise: seen, resolve: letGo } = Promise.withResolvers<void>()
-      let inside: Evaluate | null = null
-      page.on('frameattached', (frame) => {
-        // No post tells that the engine has let the form go, so that waits until the test has seen the form held.
-        inside ??= beforeCalling(frame, 'disarm', () => seen)
+    for (const [what, its, script] of [
+      ['with a required field that the service empties', '', `form.requestSubmit(); form.elements.v.value = ''`],
+      // The engine sends these two without their button, which the browser checks in the same way.
+      ['with a required field that the service empties and without its button', button, `button.click(); button.remove(); form.elements.v.value = ''`],
+      ['that the service stops itself and without its button', button, `button.click(); button.remove(); form.addEventListener('submit', (event) => event.preventDefault())`],
+    ] as const) {
+      await t.test(`${kind}, a form ${what}`, async () => {
+        const { page, posts } = await openInner(acting, kind, `<form method="post" action="https://www.google.com/recaptcha/inner"><input name="v" value="1" required>${its}</form><script>const [form] = document.forms; const button = document.querySelector('button'); ${script}</script>`)
+        const { promise: seen, resolve: letGo } = Promise.withResolvers<void>()
+        let inside: Evaluate | null = null
+        page.on('frameattached', (frame) => {
+          // No post tells that the engine has let the form go, so that waits until the test has seen the form held.
+          inside ??= beforeCalling(frame, 'disarm', () => seen)
+        })
+        await goUntil(acting, page, 'the held form', () => inside !== null && holds(inside))
+        const evaluate = await waitFor('the inner frame', () => inside)
+        assert.equal(await holds(evaluate), true)
+        letGo()
+        await waitFor('the release', async () => !(await holds(evaluate)), 5_000)
+        await sleep(200)
+        assert.deepEqual([posts, acting.questions], [[], []])
       })
-      await goUntil(acting, page, 'the held form', () => inside !== null && holds(inside))
-      const evaluate = await waitFor('the inner frame', () => inside)
-      assert.equal(await holds(evaluate), true)
-      letGo()
-      await waitFor('the release', async () => !(await holds(evaluate)), 5_000)
-      await sleep(200)
-      assert.deepEqual([posts, acting.questions], [[], []])
-    })
+    }
   }
 })
 

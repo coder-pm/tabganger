@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { onPicture } from '../helpers/capture.ts'
+import { watchCalls } from '../helpers/calls.ts'
 import { tempDir } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -155,7 +156,8 @@ test('profiles made, renamed and deleted through the API have their lines', asyn
 })
 
 test('a challenge that is seen, given up and cleared has its lines', async (t) => {
-  const acting = await startActing(t, { challengeGraceMs: 200, challengeLookMs: 50, challengeLateLookMs: 100, challengeLateMs: 1_000 })
+  // The engine closes a tab this long after its last call when the challenge stays. The first tab has to be cleared before that.
+  const acting = await startActing(t, { challengeGraceMs: 200, challengeLookMs: 50, challengeLateLookMs: 100, challengeLateMs: 6_000 })
   await acting.open('/')
   const { agent, site, tabId } = acting
   const passing = agent.navigate(tabId, `${site.url}/challenge`)
@@ -170,6 +172,7 @@ test('a challenge that is seen, given up and cleared has its lines', async (t) =
   const { tabId: captured } = await agent.fails(409, 'challenge_required', 'POST', '/capture', {
     body: { url: `${site.url}/challenge?sign=perimeterx`, profile: 'work', format: 'png', challengeTimeoutMs: 0 },
   })
+  await waitFor('the end of the other tab', () => linesOf(acting).some(({ action }) => action === 'tab.close'))
   const seen = (await lines(acting, 11)).slice(1).map(({ action, outcome, tabId, challenge, reason }) => [action, outcome, tabId, challenge ?? reason])
   assert.deepEqual(seen, [
     ['challenge.seen', 'ok', tabId, 'cloudflare'],
@@ -183,6 +186,24 @@ test('a challenge that is seen, given up and cleared has its lines', async (t) =
     ['capture', 'challenge_required', captured, undefined],
     ['tab.close', 'ok', captured, 'challenge'],
   ])
+})
+
+test('a challenge that ends with another page while the call waits has its line', async (t) => {
+  // So long that the user never gets the tab. That way has a line of its own.
+  const acting = await startActing(t, { challengeGraceMs: 30_000, challengeLookMs: 50 })
+  await acting.open('/')
+  const { agent, engine, site, tabId } = acting
+  const passing = agent.navigate(tabId, `${site.url}/challenge`)
+  await waitFor('the line of the challenge', () => linesOf(acting).some(({ action }) => action === 'challenge.seen'))
+  await acting.page.evaluate(`location.replace('/challenge?sign=none')`)
+  assert.equal((await passing).title, 'Cleared')
+  const seen = (await lines(acting, 4)).slice(1).map(({ action, outcome, tabId, challenge }) => [action, outcome, tabId, challenge])
+  assert.deepEqual(seen, [
+    ['challenge.seen', 'ok', tabId, 'cloudflare'],
+    ['challenge.cleared', 'ok', tabId, 'cloudflare'],
+    ['navigate', 'ok', tabId, undefined],
+  ])
+  assert.ok(engine.states.every(({ attention }) => attention.length === 0), 'the user got the tab')
 })
 
 test('nothing that was typed, sent, uploaded or pressed is in a log', async (t) => {
@@ -257,7 +278,10 @@ test('a call whose client went away says so in its line', async (t) => {
   const before = (await lines(acting, 1)).length
   const client = new AbortController()
   const body = { actions: [{ type: 'wait', ms: 5_000 }] }
+  const calls = watchCalls(t)
   const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body, signal: client.signal })
+  await waitFor('the call', () => calls().length === 1)
+  // Time for the wait to begin. The line is the same when it has not.
   await sleep(300)
   client.abort()
   await assert.rejects(call, { name: 'AbortError' })
@@ -270,21 +294,25 @@ const brief = (all: Line[]): Array<Array<string | undefined>> => all.map(({ acti
 test('a call that ends before its first action has one line', async (t) => {
   const acting = await startActing(t)
   const { agent } = acting
-  await acting.open('/submit')
+  const page = await acting.open('/submit')
   const before = (await lines(acting, 1)).length
   const path = `/tabs/${acting.tabId}`
   const actions = [{ type: 'scroll', dy: 1 }, { type: 'wait', ms: 1 }]
   const fields = [{ selector: '#title', value: 'x' }]
-  const running = acting.act([{ type: 'wait', ms: 1_500 }])
-  await sleep(200)
+  const calls = watchCalls(t)
+  const running = acting.act([{ type: 'wait', selector: '#done' }])
+  await waitFor('the first call', () => calls().length === 1)
   // They wait for the first call until their own time is up or their client goes.
   await acting.fails(504, 'timeout', actions, { timeoutMs: 100 })
   await acting.formFails(504, 'timeout', { fields, timeoutMs: 100 })
   const client = new AbortController()
   const gone = agent.call('POST', `${path}/form`, { body: { fields }, signal: client.signal })
-  await sleep(100)
+  await waitFor('the call of the client', () => calls().length === 4)
   client.abort()
   await assert.rejects(gone, { name: 'AbortError' })
+  // The first call goes on until all three have their lines.
+  await lines(acting, before + 3)
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<p id="done">Done</p>')`)
   await running
   const denied = acting.fails(403, 'approval_denied', [{ type: 'click', selector: '#save' }])
   const question = await acting.question()

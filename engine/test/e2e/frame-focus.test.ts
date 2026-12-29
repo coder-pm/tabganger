@@ -171,9 +171,11 @@ const INNER = 'https://inner.example/puzzle'
 const OWN_INNER = 'https://puzzle.google.com/inner'
 const framed = (id: string, src: string): string => `<iframe id="${id}" src="${src}" width="304" height="78"></iframe>`
 const at = (page: Page, url: string): Promise<Frame> => waitFor(`the frame at ${url}`, () => page.frames().find((frame) => frame.url() === url))
+const readFocus = (frame: Frame): Promise<boolean[]> => frame.evaluate<boolean[]>('JSON.parse(document.documentElement.dataset.focus)')
+/** What the page was told, with time for a change that must not come. */
 const focusLog = async (frame: Frame): Promise<boolean[]> => {
   await sleep(200)
-  return frame.evaluate<boolean[]>('JSON.parse(document.documentElement.dataset.focus)')
+  return readFocus(frame)
 }
 
 /** An agent whose pages hold frames of services, which write down their focus. */
@@ -209,6 +211,7 @@ test('a service that comes later starts without the focus emulation of a frame o
   const neighbour = await at(page, NEIGHBOUR)
   await neighbour.focus('#box')
   await acting.content()
+  await waitFor('the focus of the neighbour', async () => (await readFocus(neighbour)).includes(true))
   assert.deepEqual(await focusLog(neighbour), [false, true])
   await page.evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(framed('check', 'about:blank'))}); document.getElementById('check').focus()`)
   await page.evaluate(`document.getElementById('check').src = ${JSON.stringify(SERVICES.reCAPTCHA)}`)
