@@ -6,7 +6,10 @@ export const SERVICES = {
   Cloudflare: 'https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv/x/auto/normal',
 }
 
-/** The test answers in place of the services. Nothing goes out. Returns the paths that a form was sent to. */
+/**
+ * The test answers in place of the services. Nothing goes out, because the browser of a test can not resolve their
+ * names (see offline.ts). Returns the paths that a form was sent to.
+ */
 export async function playServices(acting: Acting, body: string): Promise<string[]> {
   const posts: string[] = []
   await acting.open('/')

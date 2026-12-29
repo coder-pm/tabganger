@@ -236,6 +236,8 @@ The command runs two test files at once. More at once makes tests fail that have
 
 The smoke and end-to-end tests open browser windows. No test visits a real site.
 
+The browser of a test can reach only `localhost`, names that end in `.localhost`, `127.0.0.1` and `[::1]`. A test can answer for another host with a route. When no route answers, the page gets an error and nothing goes out. This also holds for the requests that the browser makes by itself.
+
 The tests of the `tabganger` command as it is built are not part of `npm test`, because they need the built files. This builds first and then runs them:
 
 ```sh

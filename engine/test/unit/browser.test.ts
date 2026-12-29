@@ -6,6 +6,7 @@ import { InstallProgress } from '../../src/browser/install.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
 import { launchFailure, launchSettings, parseBrowserPid, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
+import { loadLibrary } from '../helpers/library.ts'
 
 function progressOf(chunks: string[]): number[] {
   const values: number[] = []
@@ -42,7 +43,7 @@ test('a folder that holds another build or half of this one counts as missing', 
   assert.deepEqual(await driver.status(), { installed: false })
 
   // The build this driver needs, unpacked but without the marker that is written last.
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary(browsersDir)
   const executable = chromium.executablePath()
   mkdirSync(dirname(executable), { recursive: true })
   writeFileSync(executable, '')

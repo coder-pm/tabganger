@@ -13,6 +13,7 @@ import type { CaptureSetup } from '../helpers/capture.ts'
 import { checkLongPage, measureColours, setupCaptures, windowOf } from '../helpers/capture.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
+import { loadLibrary } from '../helpers/library.ts'
 import { captureLog } from '../helpers/log.ts'
 import { decodePng } from '../helpers/png.ts'
 import type { Page } from '../helpers/user.ts'
@@ -33,7 +34,7 @@ type Send = (method: string, params?: object) => Promise<unknown>
 
 /** Puts the hook between the engine and every connection to a browser itself that is made from here on. */
 async function onBrowserCall(t: TestContext, hook: (method: string, send: () => Promise<unknown>, session: CDPSession) => Promise<unknown>): Promise<void> {
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary()
   const launch = chromium.launchPersistentContext.bind(chromium)
   t.mock.method(chromium, 'launchPersistentContext', async (...args: Parameters<typeof launch>) => {
     const context = await launch(...args)

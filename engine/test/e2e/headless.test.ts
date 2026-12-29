@@ -15,6 +15,7 @@ import { Acting, startActing } from '../helpers/acting.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR } from '../helpers/environment.ts'
 import { TestEngine, WatchedDriver } from '../helpers/in-process.ts'
+import { loadLibrary } from '../helpers/library.ts'
 import { captureLog } from '../helpers/log.ts'
 import { decodePng } from '../helpers/png.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
@@ -348,7 +349,7 @@ type Launch = BrowserType['launchPersistentContext']
 
 /** Calls the listener after each start of a browser, before the engine has it. */
 async function watchLaunches(t: TestContext, listener: (folder: string, options: Parameters<Launch>[1]) => void): Promise<void> {
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary(browsers)
   const launch = chromium.launchPersistentContext.bind(chromium)
   t.mock.method(chromium, 'launchPersistentContext', async (folder: string, options: Parameters<Launch>[1]) => {
     const context = await launch(folder, options)
@@ -478,7 +479,7 @@ test('a stop of the engine also ends a reading of the identity that hangs', asyn
 })
 
 test('a browser that does not say what it is starts all the same and is asked again at the next start', async (t) => {
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary(browsers)
   const launch = chromium.launchPersistentContext.bind(chromium)
   const starts: string[] = []
   let isBroken = true

@@ -12,6 +12,7 @@ import { Agent } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import type { LiveEngine } from '../helpers/in-process.ts'
 import { startLiveEngine } from '../helpers/in-process.ts'
+import { loadLibrary } from './library.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel, runs } from '../helpers/png.ts'
 import type { Page } from '../helpers/user.ts'
@@ -32,7 +33,7 @@ export interface CaptureSetup {
 async function addBrowserArgs(t: TestContext): Promise<void> {
   const words = (process.env.TABGANGER_TEST_CAPTURE_ARGS ?? '').split(/\s+/).filter((word) => word !== '')
   if (words.length === 0) return
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary()
   const launch = chromium.launchPersistentContext.bind(chromium)
   t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
     launch(folder, { ...options, args: [...(options.args ?? []), ...words] }),

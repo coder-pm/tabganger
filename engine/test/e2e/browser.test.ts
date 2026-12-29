@@ -9,6 +9,7 @@ import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { EngineProcess } from '../helpers/engine-process.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
 import { startLiveEngine } from '../helpers/in-process.ts'
+import { loadLibrary } from '../helpers/library.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { firstTab } from '../helpers/user.ts'
@@ -28,7 +29,7 @@ const ENDED = 'the browser of a profile ended and the engine had not closed it'
 
 /** On macOS a browser always goes on without a window. Here it needs a switch that the engine never gives it. */
 async function keepWithoutWindow(t: TestContext): Promise<void> {
-  const { chromium } = await import('patchright')
+  const { chromium } = await loadLibrary()
   const launch = chromium.launchPersistentContext.bind(chromium)
   t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: Parameters<typeof launch>[1] = {}) =>
     launch(folder, { ...options, args: [...(options.args ?? []), '--keep-alive-for-test'] }),

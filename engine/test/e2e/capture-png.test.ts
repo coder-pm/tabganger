@@ -22,6 +22,7 @@ import {
 } from '../helpers/capture.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR, SANDBOX } from '../helpers/environment.ts'
+import { loadLibrary } from '../helpers/library.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel, runs } from '../helpers/png.ts'
 import { firstTab, windowIdOf } from '../helpers/user.ts'
@@ -179,7 +180,7 @@ test('a screen with two device pixels per CSS pixel', async (t) => {
   assert.ok((await new PatchrightDriver({ browsersDir: BROWSERS_DIR, tmpDir }).status()).installed)
   const { settings } = launchSettings({ userDataDir, downloadsDir: tmpDir, sandbox: SANDBOX, keychain: 'mock', headless: false }, tmpDir)
   const args = [...(settings.args ?? []), '--force-device-scale-factor=2']
-  const context = await (await import('patchright')).chromium.launchPersistentContext(userDataDir, { ...settings, args })
+  const context = await (await loadLibrary()).chromium.launchPersistentContext(userDataDir, { ...settings, args })
   onCleanup(t, () => context.close())
   const page = firstTab(context)
   const pointer = new Pointer(page)

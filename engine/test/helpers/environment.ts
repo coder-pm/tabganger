@@ -1,3 +1,4 @@
+import './offline.ts'
 import { join } from 'node:path'
 
 /** The sandbox of the browser can't start in some containers. It stays on unless this is set. */
