@@ -814,7 +814,7 @@ export class Tabs {
     if (!this.#tabs.delete(tab.id)) return false
     clearTimeout(tab.idle)
     if (reason instanceof EndedError) tab.jobs.close(reason)
-    else void reason.then((known) => tab.jobs.close(known))
+    else tab.jobs.closing(reason)
     this.#handoffs.forget(tab.id)
     for (const id of tab.uploads.splice(0)) void this.#copies.remove(id)
     return true

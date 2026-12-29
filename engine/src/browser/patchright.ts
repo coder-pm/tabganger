@@ -30,16 +30,25 @@ const CLOSE_TAB_LOOK_MS = 500
  */
 const CLOSE_FIRST_MS = 1_000
 const CLOSE_LIMIT_MS = 10_000
-/** How long a browser gets to answer that it is still there. Less than the time a call waits for the news of a closed tab. */
+/**
+ * How long the making of a new tab waits for news that is on its way: that the tab is gone, or that a browser which
+ * refused it has ended.
+ */
 const ENDED_MS = 100
 /**
- * How long a new tab that came back closed waits for the news that its browser has ended. A browser that the user
- * quits closes its tabs first and reports its end later, up to 0.4 seconds later on a Mac.
+ * How long a tab that closed without the engine waits for the news that its browser has ended, also a new one that
+ * came back closed. A browser that the user quits closes its tabs first and reports its end later, up to 0.4 seconds
+ * later on a Mac and 0.6 seconds later on a computer with a lot to do.
  */
 const QUIT_MS = 1_000
-// How long the browser may take to end by itself after its last tab was closed. On macOS it goes on
-// without a window, as it does everywhere after a start without its first window. The session closes it then.
+// How long the browser may take to end by itself after its last tab was closed, before it is asked for a new one.
 const LAST_TAB_GRACE_MS = 500
+/**
+ * When the session closes a browser that goes on without a tab. A browser does that on macOS and everywhere after a
+ * start without its first window. Longer than QUIT_MS: until then a call can still wait for the news of the end. After
+ * a close by the engine a browser that the user quits would count as one closed tab.
+ */
+const NO_TAB_CLOSE_MS = 1_500
 // How long the start may take that only reads what the browser says about itself.
 const IDENTITY_LIMIT_MS = 15_000
 // The longest file name that macOS and Linux take, in bytes.
@@ -454,7 +463,7 @@ export class PatchrightSession implements BrowserSession {
         resolve()
       })
     })
-    await within(Promise.race([refusal, this.#over]), ENDED_MS)
+    await within(Promise.race([refusal, this.#over]), QUIT_MS)
     return !this.isClosing && (this.#isOver || isRefused)
   }
 
@@ -580,7 +589,7 @@ export class PatchrightSession implements BrowserSession {
 
   /** Closes a browser that goes on without a tab. Nobody could see it and its profile would count as open. */
   async #endWithoutTab(): Promise<void> {
-    if (!this.#isIdle || (await within(this.#ended, LAST_TAB_GRACE_MS))) return
+    if (!this.#isIdle || (await within(this.#ended, NO_TAB_CLOSE_MS))) return
     if (this.#isIdle && !(await this.#hasTarget()) && this.#isIdle) await this.close()
   }
 

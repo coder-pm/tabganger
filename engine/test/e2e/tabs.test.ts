@@ -5,10 +5,12 @@ import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { EngineConfig } from '../../src/engine.ts'
+import type { PageContent } from '../../src/content.ts'
 import type { TabView } from '../../src/tabs.ts'
 import type { Site } from '../site/server.ts'
 import { given, startSite } from '../site/server.ts'
 import { Agent } from '../helpers/api.ts'
+import { onPicture } from '../helpers/capture.ts'
 import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import type { LiveEngine } from '../helpers/in-process.ts'
 import { startLiveEngine } from '../helpers/in-process.ts'
@@ -42,6 +44,20 @@ async function setup(t: TestContext, config: Partial<EngineConfig> = {}): Promis
   }
   const shown = (path: string): Promise<Page> => waitFor(`a tab with ${path}`, () => find(path))
   return { engine, agent: new Agent(engine.state.api.port), site, dataDir, profileId, page, shown }
+}
+
+/** The user quits a browser that closes its tabs first and reports its end this much later. */
+async function quitLate({ engine, profileId }: Setup, lateMs: number): Promise<void> {
+  const context = engine.context(profileId)
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  const { targetInfos } = await browser.send('Target.getTargets')
+  const tabs = targetInfos.filter(({ type }) => type === 'page')
+  await Promise.all(tabs.map(({ targetId }) => browser.send('Target.closeTarget', { targetId })))
+  await waitFor('the tabs to close', () => context.pages().length === 0)
+  await sleep(lateMs)
+  // The answer can be lost with the browser.
+  await browser.send('Browser.close').catch(() => {})
 }
 
 const ids = (tabs: TabView[]): string[] => tabs.map(({ id }) => id)
@@ -324,6 +340,34 @@ test('a tab the user closed is gone and its call ends', async (t) => {
   assert.deepEqual(await agent.tabs('work'), [])
 })
 
+test('a tab the user closed leaves the other tab and the browser alone', async (t) => {
+  const { engine, agent, site, profileId, shown } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const { id: other } = await agent.openTab('work', `${site.url}/`)
+  const calling = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
+  const page = await shown('/never')
+  const closed = Date.now()
+  await page.close()
+  await calling
+  assert.ok(Date.now() - closed < 2_500, `${Date.now() - closed} ms`)
+  assert.equal((await agent.navigate(other, `${site.url}/nothing`)).title, 'Not found')
+  assert.equal(engine.profile(profileId)?.status, 'running')
+  assert.equal(engine.driver.launches, 1)
+})
+
+test('the profile stops after the user closed the last tab and a new tab starts the browser again', async (t) => {
+  const { engine, agent, site, profileId, shown } = await setup(t)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const calling = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
+  const last = await shown('/never')
+  for (const page of engine.context(profileId).pages()) if (page !== last) await page.close()
+  await last.close()
+  await calling
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
+  await agent.openTab('work', `${site.url}/`)
+  assert.equal(engine.driver.launches, 2)
+})
+
 test('a tab that closes itself ends its call and leaves the call on another tab alone', async (t) => {
   const { agent, site, shown } = await setup(t)
   // The browser lets a page close its own tab only when a page has opened it.
@@ -554,6 +598,84 @@ for (const [what, errorStatus, code, end] of [
     await agent.openTab('work', `${site.url}/`)
   })
 }
+
+test('a browser that reports its end long after it closed its tabs ends their calls as one that ended', async (t) => {
+  const all = await setup(t)
+  const { agent, site, shown } = all
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const { id: other } = await agent.openTab('work', `${site.url}/`)
+  const call = (tabId: string, path: string) => agent.fails(502, 'browser_ended', 'POST', `/tabs/${tabId}/navigate`, { body: { url: site.url + path } })
+  const calls = [call(id, '/never'), call(other, '/never?n=2')]
+  await Promise.all([shown('/never'), shown('/never?n=2')])
+  await Promise.all([quitLate(all, 600), ...calls])
+})
+
+test('every kind of call says that the browser ended, also when that is known late', async (t) => {
+  const all = await setup(t)
+  const { engine, agent, site, profileId, page, shown } = all
+  type Kind = [what: string, path: string, start: (id: string) => Promise<Array<Promise<unknown>>>]
+  const ends = (method: string, path: string, body?: object) => agent.fails(502, 'browser_ended', method, path, body && { body })
+  const kinds: Kind[] = [
+    [
+      'a navigation and a call that waits for it',
+      '/',
+      async (id) => {
+        const loading = ends('POST', `/tabs/${id}/navigate`, { url: `${site.url}/never` })
+        await shown('/never')
+        return [loading, ends('POST', `/tabs/${id}/navigate`, { url: `${site.url}/` })]
+      },
+    ],
+    [
+      'reading a page that hangs',
+      '/login',
+      async (id) => {
+        page('/login').evaluate('setTimeout(() => { for (;;); })').catch(() => {})
+        await sleep(300)
+        return [ends('GET', `/tabs/${id}/content`)]
+      },
+    ],
+    [
+      'a capture',
+      '/login',
+      async (id) => {
+        const tab = page('/login')
+        let isTaking = false
+        // The picture takes until the tab is gone. The browser library then says so.
+        onPicture(tab, async (request, take) => {
+          isTaking = true
+          await new Promise<void>((resolve) => tab.once('close', () => resolve()))
+          return take(request)
+        })
+        const capturing = ends('POST', `/tabs/${id}/capture`, { format: 'png', fullPage: false })
+        await waitFor('the picture', () => isTaking)
+        return [capturing]
+      },
+    ],
+    [
+      'a wait for a time',
+      '/login',
+      (id) => Promise.resolve([ends('POST', `/tabs/${id}/actions`, { actions: [{ type: 'wait', ms: 10_000 }] })]),
+    ],
+    [
+      'a wait until an element is gone',
+      '/login',
+      async (id) => {
+        const { elements } = (await agent.call('GET', `/tabs/${id}/content`)).body as PageContent
+        return [ends('POST', `/tabs/${id}/actions`, { actions: [{ type: 'wait', ref: elements[0]?.ref, state: 'detached' }] })]
+      },
+    ],
+  ]
+  for (const [what, path, start] of kinds) {
+    await t.test(what, async () => {
+      const { id } = await agent.openTab('work', site.url + path)
+      const calls = await start(id)
+      await sleep(300)
+      // Later than a call waits by itself for the reason of a closed tab.
+      await Promise.all([quitLate(all, 300), ...calls])
+      await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
+    })
+  }
+})
 
 test('a browser that ends without an answer about a new tab holds up nothing', async (t) => {
   const { engine, agent, site, profileId } = await setup(t)

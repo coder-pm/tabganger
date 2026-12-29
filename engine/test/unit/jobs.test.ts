@@ -87,6 +87,94 @@ test('closing the queue ends the running job and the waiting ones', async () => 
   for (const job of jobs) job.end()
 })
 
+test('a queue that is ending answers with its reason and not with what a step says for itself', async () => {
+  const reason = new ApiError('browser_ended', 'ended')
+  for (const [what, settle] of [
+    ['a value', () => Promise.resolve('done')],
+    ['an error', () => Promise.reject(new Error('its own'))],
+    ['nothing', () => NEVER],
+  ] as Array<[string, () => Promise<unknown>]>) {
+    const queue = new JobQueue()
+    const job = new Job(caller(), 5_000)
+    const ending = Promise.withResolvers<ApiError>()
+    const go = Promise.withResolvers<void>()
+    let isOver = false
+    const work = queue.run(job, (step) => step(() => go.promise.then(settle)).finally(() => (isOver = true)))
+    const ended = assert.rejects(work, (error) => error === reason, what)
+    await sleep(5)
+    queue.closing(ending.promise)
+    go.resolve()
+    await sleep(20)
+    assert.equal(isOver, false, what)
+    ending.resolve(reason)
+    await ended
+    job.end()
+  }
+})
+
+test('a queue that is ending starts no further step and no waiting job', async () => {
+  const queue = new JobQueue()
+  const jobs = [new Job(caller(), 5_000), new Job(caller(), 5_000)]
+  const ending = Promise.withResolvers<ApiError>()
+  const started: string[] = []
+  const start = (name: string) => (): Promise<void> => {
+    started.push(name)
+    return Promise.resolve()
+  }
+  const go = Promise.withResolvers<void>()
+  const work = [
+    queue.run(jobs[0] as Job, async (step) => {
+      await go.promise
+      await step(start('a step'))
+    }),
+    queue.run(jobs[1] as Job, (step) => step(start('a waiting job'))),
+  ]
+  const ended = Promise.all(work.map((one) => assert.rejects(one, { code: 'browser_ended' })))
+  await sleep(5)
+  queue.closing(ending.promise)
+  go.resolve()
+  await sleep(20)
+  ending.resolve(new ApiError('browser_ended', 'ended'))
+  await ended
+  assert.deepEqual(started, [])
+  for (const job of jobs) job.end()
+})
+
+test('a job whose time is up does not wait for the reason of a queue that is ending', async () => {
+  const queue = new JobQueue()
+  const job = new Job(caller(), 40)
+  const go = Promise.withResolvers<void>()
+  const work = queue.run(job, (step) => step(() => go.promise))
+  const ended = assert.rejects(work, { code: 'timeout' })
+  await sleep(5)
+  queue.closing(NEVER)
+  go.resolve()
+  await ended
+})
+
+test('the first end of a queue counts', async () => {
+  const ends = (code: 'browser_ended' | 'tab_not_found'): ApiError => new ApiError(code, 'ended')
+  for (const end of [
+    (queue: JobQueue) => {
+      queue.close(ends('browser_ended'))
+      queue.closing(Promise.resolve(ends('tab_not_found')))
+    },
+    (queue: JobQueue) => {
+      queue.closing(sleep(20).then(() => ends('browser_ended')))
+      queue.closing(Promise.resolve(ends('tab_not_found')))
+    },
+  ]) {
+    const queue = new JobQueue()
+    const jobs = [new Job(caller(), 5_000), new Job(caller(), 5_000)]
+    const running = assert.rejects(queue.run(jobs[0] as Job, (step) => step(() => NEVER)), { code: 'browser_ended' })
+    await sleep(5)
+    end(queue)
+    await running
+    await assert.rejects(queue.run(jobs[1] as Job, (step) => step(() => Promise.resolve())), { code: 'browser_ended' })
+    for (const job of jobs) job.end()
+  }
+})
+
 test('a line lets two works run and the next one when a place is free', async () => {
   const line = new Line(2)
   const step = <T>(work: () => Promise<T>): Promise<T> => work()

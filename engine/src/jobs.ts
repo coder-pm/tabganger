@@ -75,6 +75,8 @@ export type Later = (rest: Promise<unknown>) => void
 /** The jobs of one tab, one after another. Two at once would mix their mouse and key events. */
 export class JobQueue {
   readonly #closed = new AbortController()
+  /** Why the queue ends, from the moment that it is ending. Never rejects. */
+  #ending: Promise<ApiError> | null = null
   /** Settles when every job so far is over. Never rejects. */
   #last: Promise<unknown> = Promise.resolve()
 
@@ -84,9 +86,24 @@ export class JobQueue {
    */
   run<T>(job: Job, work: (step: Step, signal: AbortSignal, later: Later) => Promise<T>): Promise<T> {
     const signal = AbortSignal.any([job.signal, this.#closed.signal])
-    const step: Step = async (start) => {
+    // Also ends with the job, whose own end does not wait for the reason of the queue.
+    const failWithReason = async (): Promise<never> => {
+      throw await unlessAborted(this.#ending as Promise<ApiError>, signal)
+    }
+    const step: Step = async <R>(start: () => Promise<R>) => {
       signal.throwIfAborted()
-      return unlessAborted(start(), signal)
+      if (this.#ending) return failWithReason()
+      let result: R
+      try {
+        result = await unlessAborted(start(), signal)
+      } catch (error) {
+        // It can fail because of what ends the queue. Its own error says less then.
+        if (this.#ending) return failWithReason()
+        throw error
+      }
+      // What it found out is about a tab that is gone.
+      if (this.#ending) return failWithReason()
+      return result
     }
     const previous = this.#last
     let rest: Promise<unknown> = Promise.resolve()
@@ -102,6 +119,16 @@ export class JobQueue {
   /** Ends the running job and every waiting one. */
   close(reason: ApiError): void {
     this.#closed.abort(reason)
+  }
+
+  /**
+   * The same when the reason is not known yet. Until it is there, no step answers with a result or an error of its
+   * own and none starts its work. The promise must not reject.
+   */
+  closing(reason: Promise<ApiError>): void {
+    if (this.#ending || this.#closed.signal.aborted) return
+    this.#ending = reason
+    void reason.then((known) => this.close(known))
   }
 }
 
