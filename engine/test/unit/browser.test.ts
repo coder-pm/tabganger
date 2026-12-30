@@ -159,7 +159,8 @@ test('the helper processes of a browser are those of its group that name its fol
   assert.deepEqual(find(line(14, 13, { type: '' })), [])
   // The same group with another folder or none.
   assert.deepEqual(find(line(14, 13, { path: '/tmp/data folder/profiles/p_bbbbbbbbbbbb' }), '  15 13 /x/other --type=renderer'), [])
-  // The same profile in a copied data folder, next to a process with the exact folder.
+  // The same profile in a copied data folder, alone and next to a process with the exact folder.
+  assert.deepEqual(find(line(15, 13, { path: '/tmp/copy/profiles/p_aaaaaaaaaaaa' })), [])
   assert.deepEqual(find(helper, line(15, 13, { path: '/tmp/copy/profiles/p_aaaaaaaaaaaa' })), [14])
   // A path that only starts the same.
   assert.deepEqual(find(line(14, 13, { path: `${folder}b` }), line(15, 13, { path: `${folder}/sub` })), [])

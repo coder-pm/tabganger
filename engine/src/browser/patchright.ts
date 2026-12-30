@@ -1054,13 +1054,18 @@ export function parseBrowserPid(psOutput: string, userDataDir: string, executabl
  * The helper processes of a browser, from what ps prints with the process group in the second column. `browser` is
  * the process id of the browser, which is also the id of its group. The system gives that id to no other process
  * while a member of the group lives. So a program with the same arguments and another browser on the same folder or
- * on a copy of it stay out. That is why the last part of the path is enough when ps does not print the path as it
- * is: inside the group it can only be the browser's own.
+ * on a copy of it stay out. ps prints a path of plain letters as it is, so such a folder has to be there exactly. A
+ * folder with another letter is also looked for by the last part of its path. A process in the group that runs on a
+ * copy of that folder would then be taken for a helper. The engine starts no such process.
  */
 export function parseHelperPids(psOutput: string, browser: number, userDataDir: string): number[] {
-  const helpers = linesOfFolder(linesOfGroup(psOutput, browser), userDataDir).filter(hasType)
-  return helpers.map((line) => Number.parseInt(line, 10))
+  const inGroup = linesOfGroup(psOutput, browser)
+  const named = PLAIN.test(userDataDir) ? inGroup.filter((line) => line.includes(`${FOLDER_FLAG}${userDataDir} `)) : linesOfFolder(inGroup, userDataDir)
+  return named.filter(hasType).map((line) => Number.parseInt(line, 10))
 }
+
+/** A text that ps prints as it is. */
+const PLAIN = /^[\x20-\x7e]*$/
 
 /** The other processes in the group of a browser, from what ps prints with the process group in the second column. */
 function linesOfGroup(psOutput: string, browser: number): string[] {
