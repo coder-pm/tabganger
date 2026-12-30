@@ -3,6 +3,7 @@ import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Frame } from 'patchright'
+import { Happenings } from '../../src/happenings.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { ActionsAnswer } from '../../src/tabs.ts'
@@ -231,10 +232,16 @@ test('a call with little time left does not wait for the answer to a form that t
     // The second action needs its time too, so the page is watched only shortly after it.
     const acting = await start(t, { submitMs: 50 })
     await acting.open(sending(3_500))
-    const calling = acting.act([click('#go'), click('p')], { timeoutMs: 6_000 })
+    // How long each wait for a page may last. A click needs up to a second and a half on a slow computer, so the call
+    // has more time than it needs, and the test looks at the limit of the wait and not at what the clock leaves over.
+    const settles = t.mock.method(Happenings.prototype, 'settle')
+    const calling = acting.act([click('#go'), click('p')], { timeoutMs: 7_500 })
     await acting.answer(await acting.question(), true)
     assert.deepEqual((await calling).results.map(({ submitted }) => submitted), [true, undefined])
     assert.equal(acting.site.posts.length, 1)
+    // A wait that was cut by the time of the call would be shorter than the others.
+    const waits = settles.mock.calls.map(({ arguments: [, limits] }) => limits.arriveMs)
+    assert.ok(waits.length >= 2 && new Set(waits).size === 1, waits.join())
   })
 })
 
@@ -595,9 +602,10 @@ test('a restless tab is watched for a moment after its half second', async (t) =
 })
 
 test('a page whose content comes right after the first wait and that then goes on to a page with a form gets a second wait', async (t) => {
-  // The tab has to leave while the page is watched and the page with the form has to come after that.
+  // The tab has to leave while the page is watched and the page with the form has to come after that. It leaves at
+  // once: the engine watches for a tenth of a second and a slow computer is late with a timer of 50 ms.
   const acting = await start(t, { arriveMs: 2_500, submitMs: 1_000 })
-  const page = await acting.open(leads('/first', 50))
+  const page = await acting.open(leads('/first', 0))
   await answersLate(page, '/first', 0, '<script src="/on.js"></script>')
   const { promise: released, resolve: release } = Promise.withResolvers<void>()
   await page.route('**/on.js', async (route) => {
