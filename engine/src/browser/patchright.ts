@@ -966,18 +966,26 @@ export function parseBrowserPid(psOutput: string, userDataDir: string, executabl
  * The helper processes of a browser, from what ps prints with the process group in the second column. `browser` is
  * the process id of the browser, which is also the id of its group. The system gives that id to no other process
  * while a member of the group lives. So a program with the same arguments and another browser on the same folder or
- * on a copy of it stay out. The folder has to match exactly: when ps does not print the path as it is, no helper is
- * found and the profile gets no clean-up.
+ * on a copy of it stay out. That is why the last part of the path is enough when ps does not print the path as it
+ * is: inside the group it can only be the browser's own.
  */
 export function parseHelperPids(psOutput: string, browser: number, userDataDir: string): number[] {
-  const helpers: number[] = []
-  for (const line of psOutput.split('\n').map((text) => `${text} `)) {
-    const [pid = NaN, group] = line.trimStart().split(/\s+/, 2).map(Number)
-    if (group !== browser || pid === browser) continue
-    if (line.includes(`${FOLDER_FLAG}${userDataDir} `) && line.includes(' --type=')) helpers.push(pid)
-  }
-  return helpers
+  const helpers = linesOfFolder(linesOfGroup(psOutput, browser), userDataDir).filter(hasType)
+  return helpers.map((line) => Number.parseInt(line, 10))
 }
+
+/** The other processes in the group of a browser, from what ps prints with the process group in the second column. */
+function linesOfGroup(psOutput: string, browser: number): string[] {
+  return psOutput
+    .split('\n')
+    .map((line) => `${line} `)
+    .filter((line) => {
+      const [pid, group] = line.trimStart().split(/\s+/, 2).map(Number)
+      return group === browser && pid !== browser
+    })
+}
+
+const hasType = (line: string): boolean => line.includes(' --type=')
 
 function linesOfFolder(lines: string[], userDataDir: string): string[] {
   const exact = lines.filter((line) => line.includes(`${FOLDER_FLAG}${userDataDir} `))
@@ -1031,8 +1039,13 @@ async function endHelpers(browser: number, userDataDir: string): Promise<void> {
   await sleep(HELPER_END_MS, undefined, { ref: false })
   const output = await readProcesses(PS_GROUP_ARGUMENTS)
   if (output === null) return
+  const helpers = parseHelperPids(output, browser, userDataDir)
+  const typed = linesOfGroup(output, browser).filter(hasType).length
+  if (helpers.length === 0 && typed > 0) {
+    log.warn('processes in the group of a browser that has ended are left because none of them names its folder', { count: typed })
+  }
   let count = 0
-  for (const pid of parseHelperPids(output, browser, userDataDir)) {
+  for (const pid of helpers) {
     try {
       process.kill(pid, 'SIGKILL')
       count++

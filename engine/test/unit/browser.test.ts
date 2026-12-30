@@ -159,18 +159,40 @@ test('the helper processes of a browser are those of its group that name its fol
   assert.deepEqual(find(line(14, 13, { type: '' })), [])
   // The same group with another folder or none.
   assert.deepEqual(find(line(14, 13, { path: '/tmp/data folder/profiles/p_bbbbbbbbbbbb' }), '  15 13 /x/other --type=renderer'), [])
-  // The same profile in a copied data folder.
-  assert.deepEqual(find(line(14, 13, { path: '/tmp/copy/profiles/p_aaaaaaaaaaaa' })), [])
+  // The same profile in a copied data folder, next to a process with the exact folder.
+  assert.deepEqual(find(helper, line(15, 13, { path: '/tmp/copy/profiles/p_aaaaaaaaaaaa' })), [14])
   // A path that only starts the same.
   assert.deepEqual(find(line(14, 13, { path: `${folder}b` }), line(15, 13, { path: `${folder}/sub` })), [])
   assert.deepEqual(find(), [])
 })
 
-test('the helper processes of a browser are not guessed when ps does not print the path as it is', () => {
-  const line = (path: string) => `  14 13 /x/chrome --type=renderer --user-data-dir=${path}/profiles/p_aaaaaaaaaaaa --lang=en`
+test('the helper processes of a browser are found in its group when ps does not print the path as it is', () => {
   const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
-  assert.deepEqual(parseHelperPids(line('/tmp/Zo\u00eb'), 13, folder), [14])
-  for (const printed of ['/tmp/Zo\\303\\253', '/tmp/Zo??']) assert.deepEqual(parseHelperPids(line(printed), 13, folder), [])
+  const line = (pid: number, group: number, path: string, type = ' --type=renderer') =>
+    `  ${pid} ${group} /x/chrome${type} --user-data-dir=${path} --lang=en`
+  for (const printed of ['/tmp/Zo\u00eb', '/tmp/Zo\\303\\253', '/tmp/Zo??']) {
+    const own = `${printed}/profiles/p_aaaaaaaaaaaa`
+    const ps = [
+      line(13, 13, own, ''),
+      line(14, 13, own),
+      line(15, 13, own, ' --type=gpu-process'),
+      line(16, 13, own, ''),
+      line(17, 13, `${printed}/profiles/p_bbbbbbbbbbbb`),
+      // A new browser of the same profile and a program with the same arguments, each in a group of its own.
+      line(20, 20, own, ''),
+      line(21, 20, own),
+      line(22, 22, own),
+    ]
+    assert.deepEqual(parseHelperPids(ps.join('\n'), 13, folder), [14, 15])
+  }
+})
+
+test('a process in the group of a browser with a type and another folder is not its helper', () => {
+  const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
+  const line = (path: string) => `  14 13 /x/chrome --type=renderer --user-data-dir=${path} --lang=en`
+  for (const other of ['/tmp/Zo??/profiles/p_bbbbbbbbbbbb', '/tmp/Zo??/profiles/p_aaaaaaaaaaaab', '/tmp/Zo??/profiles/p_aaaaaaaaaaaa/sub']) {
+    assert.deepEqual(parseHelperPids(line(other), 13, folder), [])
+  }
 })
 
 test('a browser process that is not found is logged', (t) => {

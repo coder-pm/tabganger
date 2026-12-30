@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { TestContext } from 'node:test'
@@ -322,6 +322,10 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
 
 /** What the log says about helper processes that were left after their browser. */
 const LEFT = 'processes of a browser that were left after its end are ended'
+/** What the log says when no process with a type in the group of a browser names its folder. */
+const UNKNOWN = 'processes in the group of a browser that has ended are left because none of them names its folder'
+/** What the log says about a process list that can not be read. */
+const NOT_READ = 'the process list was not read'
 const NO_SIGNAL = process.platform === 'win32' && 'a signal on Windows ends a process at once, so the engine sends none there'
 
 interface Watched {
@@ -407,6 +411,44 @@ async function assertAnswers(engine: Watched['engine'], profileId: string): Prom
   assert.equal(await Promise.race([answer, sleep(5_000, 'no answer', { ref: false })]), 2)
 }
 
+/**
+ * Starts a program together with the next browser, in the process group of that browser. Only a process of the same
+ * session can join a group, so a script starts the program and then becomes the browser. Returns whether the program
+ * is still in the group.
+ */
+async function addToGroup(t: TestContext, argument: string): Promise<() => boolean> {
+  const folder = tempDir(t)
+  const [script, ids] = [join(folder, 'start'), join(folder, 'ids')]
+  const { chromium } = await loadLibrary()
+  const wait = 'setTimeout(() => {}, 120_000)'
+  // The program keeps no pipe of the browser open. The library waits for their end.
+  const lines = [
+    '#!/bin/sh',
+    `'${process.execPath}' -e '${wait}' -- ${argument} </dev/null >/dev/null 2>&1 3>&- 4>&- &`,
+    `echo "$$ $!" >'${ids}'`,
+    `exec '${chromium.executablePath()}' "$@"`,
+  ]
+  writeFileSync(script, `${lines.join('\n')}\n`, { mode: 0o755 })
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', (userDataDir: string, options: Parameters<typeof launch>[1] = {}) =>
+    launch(userDataDir, { ...options, executablePath: script }),
+  )
+  const idsOf = (): number[] => readFileSync(ids, 'utf8').trim().split(' ').map(Number)
+  const isThere = (): boolean => {
+    const [browser, program] = idsOf()
+    return processGroups().some(([pid, group]) => pid === program && group === browser)
+  }
+  onCleanup(t, () => {
+    if (existsSync(ids) && isThere()) process.kill(idsOf()[1] ?? NaN, 'SIGKILL')
+  })
+  return isThere
+}
+
+/** The process id and the group of every running process. */
+function processGroups(): number[][] {
+  return execFileSync('ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number))
+}
+
 test('a browser that ends by the signal leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
   await keepSomething(watched)
@@ -426,11 +468,14 @@ test('a browser that ends by the signal leaves no helper process that stands sti
   const lines = linesWith(log(), LEFT)
   assert.equal(lines.length, 1, log())
   assert.ok(lines[0]?.includes(` warn ${LEFT} count=`) && endedIn(lines[0]) >= 1 && endedIn(lines[0]) <= atOnce, lines[0])
+  assert.ok(!log().includes(UNKNOWN), log())
   await assertKept(watched.engine, watched)
 })
 
-test('another program with the arguments of a helper process goes on after the clean-up', { skip: NO_SIGNAL }, async (t) => {
+test('another program with the arguments of a helper process and one in the group of the browser go on after the clean-up', { skip: NO_SIGNAL }, async (t) => {
+  const isInGroup = await addToGroup(t, 'other')
   const watched = await openTwoTabs(t)
+  assert.ok(isInGroup())
   const left = freeze(t, watched, STANDS_STILL)
   const count = left().length
   const folder = join(watched.dataDir, 'profiles', watched.profileId)
@@ -446,24 +491,50 @@ test('another program with the arguments of a helper process goes on after the c
   await sleep(500)
   assert.deepEqual(left(), [])
   assert.deepEqual([other.exitCode, other.signalCode], [null, null])
+  assert.ok(isInGroup(), log())
   // Never one more than stood still. On macOS the browser ends some of them itself.
   const ended = endedIn(linesWith(log(), LEFT)[0])
   assert.ok(ended >= 1 && ended <= count, log())
 })
 
-test('the close of a browser does not wait for the process list', { skip: NO_SIGNAL }, async (t) => {
+test('a process with a type in the group of a browser that does not name its folder is left and the log says so', { skip: NO_SIGNAL }, async (t) => {
+  const isInGroup = await addToGroup(t, '--type=other')
   const watched = await openTwoTabs(t)
-  freeze(t, watched, STANDS_STILL)
+  assert.ok(isInGroup())
   const log = captureLog(t)
-  const bin = join(watched.dataDir, 'bin')
-  mkdirSync(bin)
-  const path = process.env.PATH ?? ''
-  writeFileSync(join(bin, 'ps'), `#!/bin/sh\nsleep 4\nPATH='${path}'\nexec ps "$@"\n`, { mode: 0o755 })
-  setEnvironment(t, { PATH: `${bin}${delimiter}${path}` })
-  const took = await closeTimed(watched)
-  assert.ok(took > 2_500 && took < 5_000, `${took} ms`)
-  await waitFor('the line in the log', () => log().includes(LEFT), 10_000)
+  watched.engine.context(watched.profileId).close = () => new Promise(() => {})
+  await closeTimed(watched)
+  await waitFor('the line in the log', () => log().includes(UNKNOWN), 5_000)
+  const lines = linesWith(log(), UNKNOWN)
+  assert.equal(lines.length, 1, log())
+  assert.ok(lines[0]?.endsWith(` warn ${UNKNOWN} count=1`), lines[0])
+  assert.ok(!log().includes(LEFT), log())
+  await sleep(500)
+  assert.ok(isInGroup(), log())
 })
+
+for (const [what, script, line] of [
+  ['that takes long', (path: string) => `sleep 4\nPATH='${path}'\nexec ps "$@"`, LEFT],
+  ['that can not be read', () => 'exit 1', NOT_READ],
+] as const) {
+  test(`the close of a browser does not wait for a process list ${what}`, { skip: NO_SIGNAL }, async (t) => {
+    const watched = await openTwoTabs(t)
+    freeze(t, watched, STANDS_STILL)
+    const log = captureLog(t)
+    const bin = join(watched.dataDir, 'bin')
+    mkdirSync(bin)
+    const path = process.env.PATH ?? ''
+    writeFileSync(join(bin, 'ps'), `#!/bin/sh\n${script(path)}\n`, { mode: 0o755 })
+    setEnvironment(t, { PATH: `${bin}${delimiter}${path}` })
+    const took = await closeTimed(watched)
+    assert.ok(took > 2_500 && took < 5_000, `${took} ms`)
+    await waitFor('the line in the log', () => log().includes(line), 10_000)
+    // The next browser gets a ps that works.
+    setEnvironment(t, { PATH: path })
+    await watched.engine.ok({ type: 'profile.open', profileId: watched.profileId })
+    await assertAnswers(watched.engine, watched.profileId)
+  })
+}
 
 test('a browser that ends when it is asked gets no signal and leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
