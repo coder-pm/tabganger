@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -350,6 +351,12 @@ async function openTwoTabs(t: TestContext): Promise<Watched> {
   return { engine, dataDir, profileId, siteUrl: site.url, processes: () => processesWith(join(dataDir, 'profiles', profileId)) }
 }
 
+/**
+ * The helper process that the tests stop. Where the browser runs with its sandbox, the system ends the page processes
+ * together with the browser, whatever state they are in. The process for graphics is left everywhere.
+ */
+const STANDS_STILL = 'gpu-process'
+
 /** Stops the processes of the profile that have this type. Returns those of them that are still there. */
 function freeze(t: TestContext, { processes }: Watched, type: string): () => string[] {
   const pidOf = (line: string): number => Number.parseInt(line, 10)
@@ -395,10 +402,10 @@ async function assertAnswers(engine: Watched['engine'], profileId: string): Prom
   assert.equal(await Promise.race([answer, sleep(5_000, 'no answer', { ref: false })]), 2)
 }
 
-test('a browser that ends by the signal leaves no page process that stands still', { skip: NO_SIGNAL }, async (t) => {
+test('a browser that ends by the signal leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
   await keepSomething(watched)
-  const left = freeze(t, watched, 'renderer')
+  const left = freeze(t, watched, STANDS_STILL)
   const count = left().length
   const log = captureLog(t)
   watched.engine.context(watched.profileId).close = () => new Promise(() => {})
@@ -416,9 +423,43 @@ test('a browser that ends by the signal leaves no page process that stands still
   await assertKept(watched.engine, watched)
 })
 
-test('a browser that ends when it is asked gets no signal and leaves no page process that stands still', { skip: NO_SIGNAL }, async (t) => {
+test('another program with the arguments of a helper process goes on after the clean-up', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
-  const left = freeze(t, watched, 'renderer')
+  const left = freeze(t, watched, STANDS_STILL)
+  const count = left().length
+  const folder = join(watched.dataDir, 'profiles', watched.profileId)
+  const wait = 'setTimeout(() => {}, 60_000)'
+  // Detached, so it leads a group of its own.
+  const other = spawn(process.execPath, ['-e', wait, '--', `--user-data-dir=${folder}`, '--type=renderer'], { detached: true, stdio: 'ignore' })
+  onCleanup(t, () => void other.kill('SIGKILL'))
+  await waitFor('the other program', () => watched.processes().some((line) => Number.parseInt(line, 10) === other.pid), 5_000)
+  const log = captureLog(t)
+  await closeTimed(watched)
+  await waitFor('the line in the log', () => log().includes(LEFT), 5_000)
+  // The news of an end takes a moment.
+  await sleep(500)
+  assert.deepEqual(left(), [])
+  assert.deepEqual([other.exitCode, other.signalCode], [null, null])
+  assert.ok(linesWith(log(), LEFT)[0]?.endsWith(` count=${count}`), log())
+})
+
+test('the close of a browser does not wait for the process list', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  freeze(t, watched, STANDS_STILL)
+  const log = captureLog(t)
+  const bin = join(watched.dataDir, 'bin')
+  mkdirSync(bin)
+  const path = process.env.PATH ?? ''
+  writeFileSync(join(bin, 'ps'), `#!/bin/sh\nsleep 4\nPATH='${path}'\nexec ps "$@"\n`, { mode: 0o755 })
+  setEnvironment(t, { PATH: `${bin}${delimiter}${path}` })
+  const took = await closeTimed(watched)
+  assert.ok(took > 2_500 && took < 5_000, `${took} ms`)
+  await waitFor('the line in the log', () => log().includes(LEFT), 10_000)
+})
+
+test('a browser that ends when it is asked gets no signal and leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  const left = freeze(t, watched, STANDS_STILL)
   const count = left().length
   const log = captureLog(t)
   const took = await closeTimed(watched)
@@ -433,7 +474,7 @@ test('a browser that ends when it is asked gets no signal and leaves no page pro
 test('a profile that opens again at once keeps its new browser while the old one is cleaned up', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
   const { engine, profileId } = watched
-  const left = freeze(t, watched, 'renderer')
+  const left = freeze(t, watched, STANDS_STILL)
   engine.context(profileId).close = () => new Promise(() => {})
   await closeTimed(watched)
   assert.ok(left().length > 0)
@@ -444,16 +485,21 @@ test('a profile that opens again at once keeps its new browser while the old one
   assert.ok(watched.processes().some((line) => line.includes(' --type=')))
 })
 
-test('a profile that opens again while its old browser is still closing keeps its new browser', { skip: NO_SIGNAL }, async (t) => {
+test('a profile that opens again while its old browser is still closing keeps its new browser and the old one is cleaned up', { skip: NO_SIGNAL }, async (t) => {
   await keepWithoutWindow(t)
   const watched = await openTwoTabs(t)
   const { engine, profileId } = watched
   for (const page of engine.context(profileId).pages()) await page.close()
   // The session closes a browser without a tab by itself, so the next open does not wait for the end of that close.
-  freeze(t, watched, 'gpu-process')
+  const left = freeze(t, watched, 'gpu-process')
+  const count = left().length
+  const log = captureLog(t)
   await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
   await engine.ok({ type: 'profile.open', profileId })
-  await sleep(6_000)
+  await waitFor('the line in the log', () => log().includes(LEFT), 10_000)
+  await waitFor('the old process to end', () => left().length === 0, 1_000)
+  // As many as stood still, so none of the new browser is among them.
+  assert.ok(linesWith(log(), LEFT)[0]?.endsWith(` count=${count}`), log())
   await assertAnswers(engine, profileId)
 })
 

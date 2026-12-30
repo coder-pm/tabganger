@@ -34,13 +34,13 @@ const CLOSE_LIMIT_MS = 10_000
  * How long a browser may take to end after it was asked, before it gets the signal to end. One that is well ends in
  * under 2 seconds, measured up to 1.9 seconds on a slow computer. After that the signal is cleaner than more waiting
  * and a kill: the browser still writes what it has to keep, such as fresh cookies, and leaves out the rest. The price
- * is the history: the pages visited in about the last ten seconds are not written into it. Visits up to 6 seconds
- * before the close were missing and visits from 8 seconds before were there. Cookies and storage are kept.
+ * is the history: the visits of the last seconds can be missing from it, up to about ten seconds. The number varies.
+ * Cookies and storage are kept when the helper processes of the browser are well.
  */
 const CLOSE_ASK_MS = 3_000
 /**
  * How long the helper processes of a browser may take to end after its main process, before they are killed. One that
- * is well ends by itself in that time. One of them writes the cookies, so it must not be cut short.
+ * is well ends by itself within some 30 ms, measured 26 ms at most in 160 closes. 2 seconds are a wide margin.
  */
 const HELPER_END_MS = 2_000
 // On Windows a signal ends a process at once, like a kill.
@@ -91,6 +91,8 @@ const ASKED_PERMISSIONS = [
 ]
 
 const PS_ARGUMENTS = ['-axww', '-o', 'pid=,ppid=,args=']
+/** The same with the process group in the place of the parent. */
+const PS_GROUP_ARGUMENTS = ['-axww', '-o', 'pid=,pgid=,args=']
 const PS_OPTIONS = { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 5_000 } as const
 
 interface Library {
@@ -837,29 +839,17 @@ export class PatchrightSession implements BrowserSession {
     // The library settles its close after it has removed its own temporary files, so an ordinary close waits for both.
     let hasEnded = await within(Promise.all([closed, this.#exited]), HAS_END_SIGNAL ? CLOSE_ASK_MS : CLOSE_LIMIT_MS)
     if (!hasEnded && HAS_END_SIGNAL) {
-      const helpers = this.#findHelpers()
       this.#signalEnd()
       // Only the process counts from here on. The close of the library may never settle.
       hasEnded = await within(this.#exited, CLOSE_LIMIT_MS - CLOSE_ASK_MS)
-      // The list is complete before the profile can be opened again. The kill below ends the helpers too.
-      if (hasEnded) void endHelpers(await helpers, this.#userDataDir)
+      // The next open does not have to wait for this. When the browser goes on, the kill below ends its helpers too.
+      if (hasEnded && this.pid !== null) void endHelpers(this.pid, this.#userDataDir)
     }
     if (!hasEnded) {
       log.warn('the browser did not close in time and is killed', { pid: this.pid })
       this.kill()
     }
     await this.#ended
-  }
-
-  /** The helper processes of this browser. Never rejects. */
-  async #findHelpers(): Promise<number[]> {
-    const output = await readProcesses()
-    if (output === null) return []
-    // A browser without a tab is closed outside the queue of its profile, which can have a new browser by now. The
-    // helpers of the two look the same, so none is taken.
-    const browser = parseBrowserPid(output, this.#userDataDir, loaded?.executable)
-    if (browser !== null && browser !== this.pid) return []
-    return parseHelperPids(output, this.#userDataDir)
   }
 
   /**
@@ -944,9 +934,9 @@ async function findBrowserPid(userDataDir: string): Promise<number | null> {
 }
 
 /** What ps prints. Null when it can not be read. */
-async function readProcesses(): Promise<string | null> {
+async function readProcesses(psArguments = PS_ARGUMENTS): Promise<string | null> {
   try {
-    return (await promisify(execFile)('ps', PS_ARGUMENTS, PS_OPTIONS)).stdout
+    return (await promisify(execFile)('ps', psArguments, PS_OPTIONS)).stdout
   } catch (error) {
     log.warn('the process list was not read', errorFields(error))
     return null
@@ -989,16 +979,21 @@ export function parseBrowserPid(psOutput: string, userDataDir: string, executabl
   return browser === '' || more.length > 0 ? null : Number.parseInt(browser, 10)
 }
 
-/** The helper processes of the browser with this folder, whatever file they run from. */
-export function parseHelperPids(psOutput: string, userDataDir: string): number[] {
-  const helpers = psOutput
-    .split('\n')
-    .map((line) => `${line} `)
-    .filter((line) => line.includes(FOLDER_FLAG) && line.includes(' --type='))
-  const found = linesOfFolder(helpers, userDataDir)
-  // Two paths can only be a copied data folder. Which one is meant can't be told.
-  const paths = new Set(found.map((line) => line.slice(line.indexOf(FOLDER_FLAG)).split(`${sep}${basename(userDataDir)} `)[0]))
-  return paths.size > 1 ? [] : found.map((line) => Number.parseInt(line, 10))
+/**
+ * The helper processes of a browser, from what ps prints with the process group in the second column. `browser` is
+ * the process id of the browser, which is also the id of its group. The system gives that id to no other process
+ * while a member of the group lives. So a program with the same arguments and another browser on the same folder or
+ * on a copy of it stay out. The folder has to match exactly: when ps does not print the path as it is, no helper is
+ * found and the profile gets no clean-up.
+ */
+export function parseHelperPids(psOutput: string, browser: number, userDataDir: string): number[] {
+  const helpers: number[] = []
+  for (const line of psOutput.split('\n').map((text) => `${text} `)) {
+    const [pid = NaN, group] = line.trimStart().split(/\s+/, 2).map(Number)
+    if (group !== browser || pid === browser) continue
+    if (line.includes(`${FOLDER_FLAG}${userDataDir} `) && line.includes(' --type=')) helpers.push(pid)
+  }
+  return helpers
 }
 
 function linesOfFolder(lines: string[], userDataDir: string): string[] {
@@ -1046,17 +1041,15 @@ function killBrowser(pid: number): void {
 }
 
 /**
- * Kills those of the helper processes that are still there a moment after their browser. One by one and only these: a
- * new browser can run in the same folder by then. Never rejects.
+ * Kills the helper processes that are still there a moment after their browser. One by one, so that nothing else in
+ * the group is hit. Never rejects.
  */
-async function endHelpers(helpers: number[], userDataDir: string): Promise<void> {
-  if (helpers.length === 0) return
+async function endHelpers(browser: number, userDataDir: string): Promise<void> {
   await sleep(HELPER_END_MS, undefined, { ref: false })
-  const output = await readProcesses()
+  const output = await readProcesses(PS_GROUP_ARGUMENTS)
   if (output === null) return
-  const running = new Set(parseHelperPids(output, userDataDir))
   let count = 0
-  for (const pid of helpers.filter((helper) => running.has(helper))) {
+  for (const pid of parseHelperPids(output, browser, userDataDir)) {
     try {
       process.kill(pid, 'SIGKILL')
       count++

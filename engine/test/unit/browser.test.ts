@@ -140,24 +140,37 @@ test('the file of the browser is known when ps does not print its path as it is'
   }
 })
 
-test('the helper processes of a browser are found by its folder', () => {
+test('the helper processes of a browser are those of its group that name its folder and a type', () => {
+  const folder = '/tmp/data folder/profiles/p_aaaaaaaaaaaa'
+  const line = (pid: number, group: number | string, { path = folder, type = ' --type=renderer', file = '/x/chrome' } = {}) =>
+    `  ${pid} ${group} ${file}${type} --user-data-dir=${path} --lang=en`
+  const find = (...lines: string[]) => parseHelperPids(lines.join('\n'), 13, folder)
+  const browser = line(13, 13, { type: '' })
+  const helper = line(14, 13)
+
+  assert.deepEqual(find(browser, helper, line(15, 13, { type: ' --type=gpu-process', file: '/x/Helper (GPU)' })), [14, 15])
+  assert.deepEqual(find('  14 13 /x/chrome --user-data-dir=' + folder + ' --type=renderer'), [14])
+  assert.deepEqual(find(helper.replace(` --user-data-dir=${folder} --lang=en`, ` --user-data-dir=${folder}`)), [14])
+  // The process of the browser itself, whatever its arguments are.
+  assert.deepEqual(find(browser, line(13, 13)), [])
+  // Another group: a program with the same arguments and a new browser of the same profile.
+  assert.deepEqual(find(line(20, 20, { file: 'grep' }), line(21, 20), line(22, 1), line(23, 130), line(24, '-')), [])
+  // The same group without a type.
+  assert.deepEqual(find(line(14, 13, { type: '' })), [])
+  // The same group with another folder or none.
+  assert.deepEqual(find(line(14, 13, { path: '/tmp/data folder/profiles/p_bbbbbbbbbbbb' }), '  15 13 /x/other --type=renderer'), [])
+  // The same profile in a copied data folder.
+  assert.deepEqual(find(line(14, 13, { path: '/tmp/copy/profiles/p_aaaaaaaaaaaa' })), [])
+  // A path that only starts the same.
+  assert.deepEqual(find(line(14, 13, { path: `${folder}b` }), line(15, 13, { path: `${folder}/sub` })), [])
+  assert.deepEqual(find(), [])
+})
+
+test('the helper processes of a browser are not guessed when ps does not print the path as it is', () => {
+  const line = (path: string) => `  14 13 /x/chrome --type=renderer --user-data-dir=${path}/profiles/p_aaaaaaaaaaaa --lang=en`
   const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
-  const line = (pid: number, path: string, rest = '--type=renderer', file = '/x/chrome') =>
-    `  ${pid} 1 ${file} ${rest} --user-data-dir=${path} --lang=en`
-  for (const printed of ['/tmp/Zo\u00eb', '/tmp/Zo\\303\\253', '/tmp/Zo??']) {
-    const ps = [
-      line(11, `${printed}/profiles/p_aaaaaaaaaaaa`),
-      line(12, `${printed}/profiles/p_aaaaaaaaaaaa`, '--type=gpu-process', '/x/Helper (GPU)'),
-      line(13, `${printed}/profiles/p_aaaaaaaaaaaa`, ''),
-      line(14, `${printed}/profiles/p_bbbbbbbbbbbb`),
-      '  15 1 /x/other --type=renderer',
-    ]
-    assert.deepEqual(parseHelperPids(ps.join('\n'), folder), [11, 12])
-  }
-  // The same profile in a copied data folder. Only the exact folder tells which one is meant.
-  const both = [line(11, '/tmp/Zo??/profiles/p_aaaaaaaaaaaa'), line(12, '/tmp/copy/profiles/p_aaaaaaaaaaaa')]
-  assert.deepEqual(parseHelperPids(both.join('\n'), folder), [])
-  assert.deepEqual(parseHelperPids([...both, line(16, folder)].join('\n'), folder), [16])
+  assert.deepEqual(parseHelperPids(line('/tmp/Zo\u00eb'), 13, folder), [14])
+  for (const printed of ['/tmp/Zo\\303\\253', '/tmp/Zo??']) assert.deepEqual(parseHelperPids(line(printed), 13, folder), [])
 })
 
 test('a browser process that is not found is logged', (t) => {
