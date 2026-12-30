@@ -9,6 +9,7 @@ import type { PageContent } from '../../src/content.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
 import { PatchrightDriver } from '../../src/browser/patchright.ts'
 import { setLogLevel } from '../../src/log.ts'
+import type { Site } from '../site/server.ts'
 import { SECTION } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
 import { checkLongPage, measureColours, setupCaptures, windowOf } from '../helpers/capture.ts'
@@ -71,6 +72,34 @@ async function closeNextTab(context: BrowserContext, count = 1): Promise<void> {
     if (left === 0 || type !== 'page') return
     left--
     browser.send('Target.closeTarget', { targetId }).catch(() => {})
+  })
+}
+
+/** Lets a page of the user stand still: its script waits for an answer that never comes. */
+async function blockPage(page: Page, site: Site): Promise<void> {
+  await page.goto(`${site.url}/`)
+  await page.evaluate(`setTimeout(() => { const request = new XMLHttpRequest(); request.open('GET', '/silent', false); request.send() })`)
+  await waitFor('the page to stand still', () => site.asked.includes('/silent'))
+}
+
+/** The user quits the browser as soon as it reports its next tab. All tabs close and the end comes this much later. */
+async function quitAtNextTab(context: BrowserContext, lateMs: number): Promise<void> {
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await browser.send('Target.setDiscoverTargets', { discover: true })
+  let isQuitting = false
+  const quit = async (): Promise<void> => {
+    const { targetInfos } = await browser.send('Target.getTargets')
+    const tabs = targetInfos.filter(({ type }) => type === 'page')
+    await Promise.all(tabs.map(({ targetId }) => browser.send('Target.closeTarget', { targetId })))
+    await waitFor('the tabs to close', () => context.pages().length === 0)
+    await sleep(lateMs)
+    await browser.send('Browser.close')
+  }
+  browser.on('Target.targetCreated', ({ targetInfo: { type } }) => {
+    if (isQuitting || type !== 'page') return
+    isQuitting = true
+    quit().catch(() => {})
   })
 }
 
@@ -329,7 +358,7 @@ test('a browser that reports its end some time after it closed its tabs is start
   await browser.send('Target.setDiscoverTargets', { discover: true })
   const quit = async (targetId: string): Promise<void> => {
     await Promise.all([browser.send('Target.closeTarget', { targetId }), firstTab(context).close()])
-    await sleep(400)
+    await sleep(700)
     await browser.send('Browser.close')
   }
   browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
@@ -362,6 +391,74 @@ test('a browser whose other tab closes a moment after the new one and that repor
   const [{ status }] = await Promise.all([agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } }), quit()])
   assert.equal(status, 201)
   assert.equal(engine.driver.launches, 2)
+})
+
+test('a browser that loses its tabs one after another while a tab is made is started again', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  const second = await context.newPage()
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await browser.send('Target.setDiscoverTargets', { discover: true })
+  // The first tab goes with the new one, the second one 300 ms later and the browser 300 ms after that. The second
+  // tab is well and answers until then.
+  const quit = async (targetId: string): Promise<void> => {
+    await Promise.all([browser.send('Target.closeTarget', { targetId }), firstTab(context).close()])
+    await sleep(300)
+    await second.close()
+    await sleep(300)
+    await browser.send('Browser.close')
+  }
+  let isQuitting = false
+  browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
+    if (isQuitting || type !== 'page') return
+    isQuitting = true
+    quit(targetId).catch(() => {})
+  })
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.deepEqual([status, engine.driver.launches], [201, 2])
+})
+
+test('a browser that the user quits while another page stands still is started again', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  await blockPage(firstTab(context), site)
+  await quitAtNextTab(context, 300)
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(status, 201)
+  assert.equal(engine.driver.launches, 2)
+})
+
+test('a browser that the user quits with twenty tabs is started again', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  while (context.pages().length < 19) await context.newPage()
+  await Promise.all(context.pages().map((page) => page.goto(`${site.url}/`)))
+  await quitAtNextTab(context, 300)
+  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(status, 201)
+  assert.equal(engine.driver.launches, 2)
+})
+
+test('a new tab that is closed at once beside a page that stands still is answered after a second', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  await blockPage(firstTab(context), site)
+  await closeNextTab(context)
+  const started = Date.now()
+  await agent.fails(404, 'tab_not_found', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  // A page that does not answer can be one that a quit is closing, so the engine waits for the news of the end.
+  const ms = Date.now() - started
+  assert.ok(ms > 900 && ms < 3_000, `${ms} ms`)
+  assert.equal(engine.driver.launches, 1)
 })
 
 test('a tab that comes later than the library waits is closed', async (t) => {
@@ -417,7 +514,7 @@ test('the tab that replaces the last one can be closed at once', async (t) => {
 })
 
 for (const [when, moment] of [
-  ['300 ms after the call', () => sleep(300)],
+  ['50 ms after the call', () => sleep(50)],
   [
     'as soon as that tab is closed',
     async (context) => {
@@ -442,6 +539,37 @@ for (const [when, moment] of [
     assert.equal(status, 204, JSON.stringify(body))
   })
 }
+
+test('the last tab closes when the user quits the browser while the tab that replaces it is made', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const context = engine.context(profileId)
+  await firstTab(context).close()
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await browser.send('Target.setDiscoverTargets', { discover: true })
+  browser.on('Target.targetCreated', ({ targetInfo: { type } }) => {
+    if (type === 'page') browser.send('Browser.close').catch(() => {})
+  })
+  const { status, body } = await agent.call('DELETE', `/tabs/${id}`)
+  assert.equal(status, 204, JSON.stringify(body))
+})
+
+test('the close of the last tab fails when the browser does not answer about the tab that replaces it', async (t) => {
+  let isSilent = false
+  await onBrowserCall(t, (method, send) => (isSilent && method === 'Target.createTarget' ? new Promise(() => {}) : send()))
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  await firstTab(engine.context(profileId)).close()
+  isSilent = true
+  const started = Date.now()
+  await agent.fails(500, 'internal', 'DELETE', `/tabs/${id}`)
+  assert.ok(Date.now() - started > 4_900, `${Date.now() - started} ms`)
+})
 
 for (const isMovedLater of [false, true]) {
   const when = isMovedLater ? 'moved after the tabs were made' : 'moved before'
