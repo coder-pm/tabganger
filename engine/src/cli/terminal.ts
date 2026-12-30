@@ -66,7 +66,7 @@ const FOLDER_FAULTS = {
   user: 'Tabganger does not know the home folder of another user. Type `captures` with the whole path.',
 }
 
-const CHECKS_FULL = 'Two folders are still being checked. This line waits for one of them.'
+const CHECKS_FULL = 'Two folders are still being checked. This line waits for one of them. If neither answers, stop Tabganger and start it again.'
 const UNTIL_STOP = 'This holds until Tabganger stops.'
 const NO_TOKEN_CHANGE = 'The token stays as it was.'
 
@@ -644,10 +644,13 @@ export class Terminal {
     if (!this.#checks.has(folder) && this.#checks.size >= MOST_CHECKS) {
       this.#print(CHECKS_FULL)
       await Promise.race(this.#checks.values())
+      // A check that began now would make its folder for nobody.
+      if (this.#runner.stopping) return
       // Only the last line goes on from here, so it finds a free place.
       if (line !== this.#captureLines) return this.#printBehind(replaced)
     }
     const found = await this.#check(folder)
+    if (this.#runner.stopping) return
     if (line !== this.#captureLines) return this.#printBehind(replaced)
     if (found === 'inside') return this.#printBehind('This folder lies inside the data folder, which holds your logins. Type `captures` with another one.')
     if (found === 'closed') return this.#printBehind("Tabganger can't write to this folder. Type `captures` with another one.")

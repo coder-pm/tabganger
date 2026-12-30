@@ -15,8 +15,11 @@ import { within } from './time.ts'
 import { readOrCreateToken } from './token-file.ts'
 
 const SHUTDOWN_LIMIT_MS = 8_000
-/** A folder that is only slow gets this time at the end. One that does not answer would keep the process for ever. */
-const WATCHED_LIMIT_MS = 1_000
+/**
+ * A folder that is only slow gets this time at the end, for example one on a disk that has to wake up. One that
+ * does not answer would keep the process for ever.
+ */
+const WATCHED_LIMIT_MS = 3_000
 
 /** Lets a test start the same process with other limits or with a driver it can watch. */
 export interface RunnerOverrides {
@@ -122,7 +125,9 @@ export class Runner {
    */
   watch(work: Promise<unknown>): void {
     this.#watched.add(work)
-    void work.finally(() => this.#watched.delete(work))
+    const forget = (): void => void this.#watched.delete(work)
+    // The promise of `finally` would reject with the work and nobody would handle it.
+    void work.then(forget, forget)
   }
 
   shutdown(reason: string, exit: Exit = { code: 0 }): void {
@@ -145,12 +150,13 @@ export class Runner {
     })().catch((error: unknown) => {
       log.error('the shutdown failed', errorFields(error))
       this.#engine?.killBrowsers()
-      process.exit(1)
+      if (this.#watched.size > 0) killSelf()
+      else process.exit(1)
     })
   }
 
   async #watchedEnded(): Promise<void> {
-    // More can begin when one has ended.
+    // A loop, in case more begins during the wait. The prompt begins none once Tabganger is stopping.
     while (this.#watched.size > 0) await Promise.all(this.#watched)
   }
 
