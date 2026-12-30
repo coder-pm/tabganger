@@ -600,11 +600,17 @@ export class PatchrightSession implements BrowserSession {
       return page
     }
     const page = await coming.finally(() => browser.off('Target.targetDestroyed', note))
-    // A browser that ends closes its tabs too. After an error the caller starts another one. The other calls that open
-    // a tab in the profile wait for this second. Another tab that is still open does not show that the browser lives:
-    // a quit closes the tabs one after another, and one whose page stands still stays for half a second.
-    if (page.isClosed() && ((await within(this.#over, QUIT_MS)) || this.isClosing)) throw new Error('the browser has ended')
+    await this.#checkEnd(page)
     return page
+  }
+
+  /**
+   * Throws when a new tab is closed because its browser ends. After an error the caller starts another one. The other
+   * calls that open a tab in the profile wait for this second. Another tab that is still open does not show that the
+   * browser lives: a quit closes the tabs one after another, and one whose page stands still stays for half a second.
+   */
+  async #checkEnd(page: Page): Promise<void> {
+    if (page.isClosed() && ((await within(this.#over, QUIT_MS)) || this.isClosing)) throw new Error('the browser has ended')
   }
 
   /** Whether the session knows of nothing that needs the browser. It does not know of a tab that still loads. */
@@ -652,9 +658,12 @@ export class PatchrightSession implements BrowserSession {
 
   async #openAgentTab(): Promise<Page> {
     const page = await this.#newPage()
+    const cameClosed = page.isClosed()
     // In this order: #adopt sees the new tab too and must not take it for a popup.
     this.#agentPages.add(page)
     await this.#remember(page)
+    // The browser can begin to end while it says the id. A tab that came closed has had its second.
+    if (!cameClosed) await this.#checkEnd(page)
     return page
   }
 

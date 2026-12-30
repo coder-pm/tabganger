@@ -103,6 +103,37 @@ async function quitAtNextTab(context: BrowserContext, lateMs: number): Promise<v
   })
 }
 
+/** The user quits the browser. Its tabs close at once. The end comes this much later, or as the browser makes it. */
+async function quitNow(context: BrowserContext, lateMs: number | null): Promise<void> {
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  const quit = (): Promise<unknown> => browser.send('Browser.close').catch(() => {})
+  if (lateMs === null) return void quit()
+  await Promise.all(context.pages().map((page) => page.close()))
+  void sleep(lateMs).then(quit)
+}
+
+/**
+ * Does something at the moment when the engine has seen the next new tab open and asks for its id once more, to
+ * remember the tab. That question goes on when the tab is closed. Returns whether the moment has come.
+ */
+function whileRemembered(context: BrowserContext, act: (page: Page) => Promise<unknown>): () => boolean {
+  const before = new Set<unknown>(context.pages())
+  const connect = context.newCDPSession.bind(context)
+  let questions = 0
+  let hasCome = false
+  context.newCDPSession = async (target) => {
+    // The first two questions are whether it is the tab that was asked for and whether a page has opened it.
+    if (before.has(target) || ++questions !== 3) return connect(target)
+    const page = target as Page
+    hasCome = !page.isClosed()
+    await act(page)
+    await waitFor('the end of the new tab', () => page.isClosed())
+    return connect(target)
+  }
+  return () => hasCome
+}
+
 /** How often the engine asks the library for a tab the plain way from here on. */
 function plainTabs(context: BrowserContext): () => number {
   let count = 0
@@ -417,13 +448,58 @@ test('a browser that loses its tabs one after another while a tab is made is sta
   assert.deepEqual([status, engine.driver.launches], [201, 2])
 })
 
+for (const [how, lateMs] of [
+  ['and that ends at once', null],
+  ['and that ends 300 ms after its tabs', 300],
+] as const) {
+  test(`a browser that the user quits while the engine remembers a new tab ${how} is started again`, async (t) => {
+    const all = await setupCaptures(t)
+    const { engine, agent, site, profileId } = all
+    await openWindow(all)
+    const context = engine.context(profileId)
+    const hasCome = whileRemembered(context, () => quitNow(context, lateMs))
+    const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+    assert.deepEqual([hasCome(), status, engine.driver.launches], [true, 201, 2])
+  })
+}
+
+test('a tab that is closed while the engine remembers it is answered as a closed tab', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const hasCome = whileRemembered(engine.context(profileId), (page) => page.close())
+  const started = Date.now()
+  await agent.fails(404, 'tab_not_found', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.ok(Date.now() - started < 3_000, `${Date.now() - started} ms`)
+  assert.deepEqual([hasCome(), engine.driver.launches], [true, 1])
+})
+
+for (const [what, again, expected] of [
+  ['the tab of the second one is closed too', (_, page) => page.close(), [404, 'tab_not_found']],
+  ['the user quits the second one too', (context) => quitNow(context, null), [502, 'browser_launch_failed']],
+] as Array<[string, (context: BrowserContext, page: Page) => Promise<unknown>, [number, string]]>) {
+  test(`a browser is started again only once when ${what}`, async (t) => {
+    const moments: Array<() => boolean> = []
+    await onLaunch(t, (context) => {
+      const act = moments.length === 0 ? () => quitNow(context, null) : (page: Page) => again(context, page)
+      moments.push(whileRemembered(context, act))
+    })
+    const all = await setupCaptures(t)
+    const { engine, agent, site } = all
+    await openWindow(all)
+    await agent.fails(...expected, 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+    assert.deepEqual(moments.map((hasCome) => hasCome()), [true, true])
+    assert.equal(engine.driver.launches, 2)
+  })
+}
+
 test('a browser that the user quits while another page stands still is started again', async (t) => {
   const all = await setupCaptures(t)
   const { engine, agent, site, profileId } = all
   await openWindow(all)
   const context = engine.context(profileId)
   await blockPage(firstTab(context), site)
-  await quitAtNextTab(context, 300)
+  await quitAtNextTab(context, 100)
   const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
   assert.equal(status, 201)
   assert.equal(engine.driver.launches, 2)
@@ -452,8 +528,9 @@ test('a new tab that is closed at once beside a page that stands still is answer
   const started = Date.now()
   await agent.fails(404, 'tab_not_found', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
   // A page that does not answer can be one that a quit is closing, so the engine waits for the news of the end.
+  // It waits once.
   const ms = Date.now() - started
-  assert.ok(ms > 900 && ms < 3_000, `${ms} ms`)
+  assert.ok(ms > 900 && ms < 1_900, `${ms} ms`)
   assert.equal(engine.driver.launches, 1)
 })
 
