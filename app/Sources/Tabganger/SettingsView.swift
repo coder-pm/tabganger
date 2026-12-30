@@ -8,10 +8,10 @@ struct SettingsView: View {
     }
 
     @ObservedObject var controller: AppController
-    @State private var portText = ""
-    @State private var opensAtLogin = LoginItem.isOn
-    @State private var problems: [Field: String] = [:]
-    @State private var tokenNote: String?
+    @ViewState private var portText = ""
+    @ViewState private var opensAtLogin = LoginItem.isOn
+    @ViewState private var problems: [Field: String] = [:]
+    @ViewState private var tokenNote: String?
 
     var body: some View {
         Form {

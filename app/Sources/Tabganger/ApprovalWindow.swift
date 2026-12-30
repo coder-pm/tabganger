@@ -137,7 +137,7 @@ struct ApprovalContent: View {
 @MainActor
 struct ApprovalValue: View {
     let value: ApprovalView.Value
-    @State private var isOpened = false
+    @ViewState private var isOpened = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

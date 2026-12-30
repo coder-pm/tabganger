@@ -5,7 +5,7 @@ import TabgangerCore
 @MainActor
 struct NodeSetupView: View {
     @ObservedObject var controller: AppController
-    @State private var problem: String?
+    @ViewState private var problem: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
