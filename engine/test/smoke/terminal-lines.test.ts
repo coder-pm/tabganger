@@ -814,14 +814,14 @@ test('the line about a later screenshot folder waits below a question and shows 
 test('the line about a screenshot folder that had waited for a check waits below a question too', async (t) => {
   const root = tempDir(t)
   const [one, two, three, four] = ['one', 'two', 'three', 'four'].map((name) => join(root, name)) as [string, string, string, string]
-  const { first, looks } = holdUp(t, [one, two], 'missing', 500)
+  const { first, looks } = holdUp(t, [one, two], 'missing', 1_500)
   const terminal = await setUp(t, [], { first })
   terminal.type(`captures ${one}`, `captures ${two}`)
-  await waitFor('two looks', () => looks() === 2)
+  await waitFor('two looks', () => looks() >= 2)
   const before = terminal.stdout.length
   await terminal.answers([`captures ${three}`, `captures ${four}`, 'token new'], 'leaves the token as it is.\n')
   // Both checks end while the question waits.
-  await sleep(2_000)
+  await sleep(4_000)
   const shown = terminal.stdout.slice(before)
   assert.ok(shown.startsWith(`${CHECKS_FULL}${CHECKS_FULL}This makes a new token.`) && shown.endsWith('leaves the token as it is.\n'), shown)
   const answer = await terminal.answers('no', `Screenshot folder: ${four}\n`)
@@ -863,11 +863,11 @@ test('a third screenshot folder gets its turn when one of two checks ends and th
 test('a third line with a screenshot folder that is being checked gets the result of that check', async (t) => {
   const root = tempDir(t)
   const [one, two] = [join(root, 'one'), join(root, 'two')]
-  const { first, looks } = holdUp(t, [one, two], 'missing', 500)
+  const { first, looks } = holdUp(t, [one, two], 'missing', 1_500)
   const terminal = await setUp(t, [], { first })
   const before = terminal.stdout.length
   terminal.type(`captures ${one}`, `captures ${two}`)
-  await waitFor('two looks', () => looks() === 2)
+  await waitFor('two looks', () => looks() >= 2)
   terminal.type(`captures ${one}`)
   await terminal.shows(replacedLine(two), before)
   const shown = await terminal.shows(`Screenshot folder: ${one}\nThe folder was not there and was made. `, before)
@@ -930,8 +930,12 @@ for (const [how, end] of [
     const terminal = await setUp(t, [], { first })
     terminal.type(`captures ${marked}`)
     await held()
+    const stopped = Date.now()
     end(terminal)
     assert.deepEqual(await endOf(terminal), KILLED)
+    // The folder gets three seconds.
+    const took = Date.now() - stopped
+    assert.ok(took > 2_500 && took < 5_000, `${took} ms`)
     assert.ok(terminal.stdout.endsWith(STOPPING), terminal.stdout)
     assert.equal(existsSync(join(terminal.dataDir, 'engine.pid')), false)
     const next = await setUp(t, [], { dataDir: terminal.dataDir })
@@ -962,15 +966,16 @@ test('a screenshot folder that needs 1.5 seconds does not get Tabganger killed a
 
 test('a screenshot folder that waits for a check is not made after stop', async (t) => {
   const root = tempDir(t)
-  const [one, two, three] = ['one', 'two', 'three'].map((name) => join(root, name)) as [string, string, string]
-  // Two looks at each folder, so each needs 600 ms.
-  const { first, looks } = holdUp(t, [one, two, three], 'missing', 300)
+  const [one, two, three, four] = ['one', 'two', 'three', 'four'].map((name) => join(root, name)) as [string, string, string, string]
+  // Two looks at each folder, so each needs 2 seconds. That is less than the three seconds that the end waits.
+  const { first, looks } = holdUp(t, [one, two, three, four], 'missing', 1_000)
   const terminal = await setUp(t, [], { first })
-  terminal.type(`captures ${one}`, `captures ${two}`, `captures ${three}`)
-  await waitFor('two looks', () => looks() === 2)
+  terminal.type(`captures ${one}`, `captures ${two}`, `captures ${three}`, `captures ${four}`)
+  await waitFor('two looks', () => looks() >= 2)
   terminal.type('stop')
   assert.deepEqual(await endOf(terminal), CLEAN)
-  assert.equal(existsSync(three), false)
+  assert.deepEqual([three, four].map((folder) => existsSync(folder)), [false, false])
+  assert.ok(terminal.stdout.endsWith(STOPPING), terminal.stdout)
 })
 
 test('a captures line right before stop prints nothing below the line about stopping', async (t) => {
