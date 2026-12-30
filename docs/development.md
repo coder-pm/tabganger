@@ -161,7 +161,7 @@ Know this before you use it:
 - Chrome has to be at its usual place: `/Applications/Google Chrome.app` on macOS, `/opt/google/chrome` on Linux. Without it the profile does not start and the call says so.
 - Chrome can show a bar in the window that warns of a command-line switch. Tabganger does not hide it.
 - On a Mac the Dock shows a second Chrome while the profile runs. A click on Chrome in the Dock or a link from another program can open in the window of the profile.
-- Policies and extensions that a company sets for Chrome apply to the profile too. When a policy keeps Chrome from answering Tabganger, the start ends after 20 seconds at the latest and the call says so, if it has that much time. The first start without a window can take 15 seconds more. Tabganger does not get around a policy.
+- Policies and extensions that a company sets for Chrome apply to the profile too. When a policy keeps Chrome from answering Tabganger, the start ends after 20 seconds at the latest and the call says so, if it has that much time. A start without a window that first has to ask Chrome what it is can take 15 seconds more. Tabganger does not get around a policy.
 - Chrome updates itself. The profile runs in the new version from its next start.
 - The cookies of the profile are not protected by the Keychain. That is the same for every profile of Tabganger.
 - A site can still find out that the browser is automated. Only the brand is that of Google Chrome.

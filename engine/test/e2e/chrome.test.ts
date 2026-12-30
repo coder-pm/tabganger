@@ -276,6 +276,7 @@ async function watchStarts(t: TestContext): Promise<string[]> {
 
 test('without a window each kind of browser is asked once what it is', { skip: NO_STAND_IN }, async (t) => {
   const log = captureLog(t)
+  const home = otherHome(t)
   const starts = await watchStarts(t)
   const acting = await start(t, { chromePath: await standIn(t) })
   const { id } = await create(acting.engine, 'lab-a', 'own')
@@ -294,6 +295,9 @@ test('without a window each kind of browser is asked once what it is', { skip: N
   assert.deepEqual(await open(acting.profileId), ['profile chrome'])
   assert.deepEqual(await open(id), ['profile own'])
   assert.doesNotMatch(log(), / warn /)
+  // The browser that is only asked keeps its crash reports in its own folder, which goes with it.
+  assert.deepEqual(USUAL_CRASH_FOLDERS.filter((name) => existsSync(join(home, name))), [])
+  assert.deepEqual(readdirSync(join(acting.dataDir, 'tmp')), [])
 })
 
 test('without a window Google Chrome is asked again after its file has changed', { skip: NO_CHANGE }, async (t) => {
