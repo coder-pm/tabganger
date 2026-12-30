@@ -229,6 +229,7 @@ test('the limits are the ones in the documentation', () => {
       sliceHeight: DEFAULT_LIMITS.sliceHeight,
       slicePixels: DEFAULT_LIMITS.slicePixels,
       reactMs: DEFAULT_LIMITS.reactMs,
+      lookMs: DEFAULT_LIMITS.lookMs,
       pace: DEFAULT_LIMITS.pace,
     },
     DEFAULT_LIMITS,

@@ -35,13 +35,7 @@ const DRAWN_MS = 150
 const UNDRAWN_MS = 50
 /** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
 const MOVE_LIMIT_MS = 500
-/**
- * How long the look at an element that did not stand still may take at most. A call with less time left has a shorter
- * look or none. A page that is busy at that moment does not say whether the element is visible. The answer is then that
- * it is hidden or moves.
- */
-const LOOK_MS = 500
-/** Kept from the time of a call for the answer after that look. A call that runs out of time loses its tab. */
+/** Kept from the time of a call for the answer after the look at an element that did not stand still. A call that runs out of time loses its tab. */
 const LOOK_SPARE_MS = 100
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
@@ -432,7 +426,7 @@ export class Hand {
             if (error instanceof ApiError) throw error
           }
         }
-        const lookMs = Math.min(LOOK_MS, this.#job.remainingMs - LOOK_SPARE_MS)
+        const lookMs = Math.min(this.#limits.lookMs, this.#job.remainingMs - LOOK_SPARE_MS)
         if (lookMs <= 0 || !(await within(look(), lookMs))) throw new ApiError('bad_request', HIDDEN_OR_MOVING)
         throw notReady(isVisible ? 'stable' : 'visible')
       },

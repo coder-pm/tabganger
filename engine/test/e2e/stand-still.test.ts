@@ -286,9 +286,9 @@ for (const [what, atLook, status, code, reason, stays] of [
   ['is answered with the closed tab when the page crashes at the look', crash, 404, 'tab_not_found', /was closed/, false],
 ] satisfies Array<[string, (page: Page, protocol: CDPSession) => Promise<unknown>, number, string, RegExp, boolean]>) {
   test(`an element that keeps moving ${what}`, async (t) => {
-    const acting = await startActing(t, { readyMs: 1_000 })
+    // What the test does at the look takes its time on a slow computer, so the look gets more than it needs.
+    const acting = await startActing(t, { readyMs: 1_000, lookMs: 10_000 })
     const page = await acting.open(whenSeen(MOVES_EACH_FRAME))
-    // The look is short, so what the test needs for it is there before.
     const protocol = await page.context().newCDPSession(page)
     const looks = await beforeLook(t, page, () => atLook(page, protocol))
     const { message } = await acting.fails(status, code, CLICK)
