@@ -47,16 +47,13 @@ const HELPER_END_MS = 2_000
 const HAS_END_SIGNAL = process.platform !== 'win32'
 /**
  * How long the making of a new tab waits for news that is on its way: that the tab is gone, or that a browser which
- * refused it or closed it has ended.
+ * refused it has ended.
  */
 const ENDED_MS = 100
-// How long a tab may take to answer when the engine asks whether its browser lives. One that is well needs a few ms.
-const ANSWER_MS = 150
 /**
  * How long a tab that closed without the engine waits for the news that its browser has ended, also a new one that
- * came back closed when no other tab shows that the browser lives. A browser that the user quits closes its tabs
- * first and reports its end later, up to 0.4 seconds later on a Mac and 0.6 seconds later on a computer with a lot
- * to do.
+ * came back closed. A browser that the user quits closes its tabs first and reports its end later, up to 0.4 seconds
+ * later on a Mac and 0.6 seconds later on a computer with a lot to do.
  */
 const QUIT_MS = 1_000
 // How long the browser may take to end by itself after its last tab was closed, before it is asked for a new one.
@@ -553,7 +550,6 @@ export class PatchrightSession implements BrowserSession {
   async #makePage(): Promise<Page> {
     if (!this.hasWindow) return this.context.newPage()
     const browser = this.#browser
-    const before = this.context.pages()
     const { promise: made, resolve: name } = Promise.withResolvers<string>()
     const { promise: gone, resolve: lose } = Promise.withResolvers<void>()
     const refused = new AbortController()
@@ -604,33 +600,11 @@ export class PatchrightSession implements BrowserSession {
       return page
     }
     const page = await coming.finally(() => browser.off('Target.targetDestroyed', note))
-    if (!page.isClosed()) return page
-    // A browser that ends closes its tabs too. After an error the caller starts another one. Every other call that
-    // opens a tab in the profile waits for this one, so the whole time is only for a browser that may be ending.
-    const closed = performance.now()
-    await within(this.#over, ENDED_MS)
-    if (!this.#isOver && !(await this.#isAlive(before))) await within(this.#over, QUIT_MS - (performance.now() - closed))
-    if (this.#isOver || this.isClosing) throw new Error('the browser has ended')
+    // A browser that ends closes its tabs too. After an error the caller starts another one. The other calls that open
+    // a tab in the profile wait for this second. Another tab that is still open does not show that the browser lives:
+    // a quit closes the tabs one after another, and one whose page stands still stays for half a second.
+    if (page.isClosed() && ((await within(this.#over, QUIT_MS)) || this.isClosing)) throw new Error('the browser has ended')
     return page
-  }
-
-  /**
-   * Whether the tabs that are left show that the browser lives. An open tab alone does not prove it: a quit closes the
-   * tabs one after another and one whose page stands still stays for half a second. So the browser counts as alive when
-   * none of the tabs from `before` has closed and one that is left answers. The process of the page has to give this
-   * answer. No script runs for it and the page can not notice it.
-   */
-  async #isAlive(before: Page[]): Promise<boolean> {
-    const hasLost = (): boolean => before.some((page) => page.isClosed())
-    const ask = async (page: Page): Promise<void> => {
-      const protocol = await this.context.newCDPSession(page)
-      await protocol.send('Page.getFrameTree')
-      protocol.detach().catch(() => {})
-    }
-    if (hasLost()) return false
-    // Without a tab, or when all of them refuse, this rejects.
-    const answer = Promise.any(this.context.pages().map(ask))
-    return (await within(answer, ANSWER_MS).catch(() => false)) && !hasLost()
   }
 
   /** Whether the session knows of nothing that needs the browser. It does not know of a tab that still loads. */
