@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ApiError } from '../../src/api/errors.ts'
@@ -298,6 +299,28 @@ test('the first end of a queue counts', async () => {
     await assert.rejects(queue.run(jobs[1] as Job, (step) => step(() => Promise.resolve())), { code: 'browser_ended' })
     for (const job of jobs) job.end()
   }
+})
+
+test('a job that is over leaves no listener on the signals of its run', async (t) => {
+  const queue = new JobQueue()
+  const jobs = [1, 2, 3].map(() => new Job(caller(), 5_000))
+  // Node keeps a signal with a listener for as long as the queue is there, so a tab would hold on to every call.
+  const made: AbortSignal[] = []
+  const any = AbortSignal.any.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'any', (signals: AbortSignal[]) => {
+    made.push(any(signals))
+    return made.at(-1)
+  })
+  const [first, second, third] = jobs as [Job, Job, Job]
+  const good = queue.run(first, (step) => step(() => sleep(5)))
+  const behind = queue.run(second, (step) => step(() => sleep(5)))
+  const failed = queue.run(third, () => Promise.reject(new Error('its own')))
+  await Promise.all([good, behind, assert.rejects(failed, /its own/)])
+  // The queue is done with a job a moment after its answer.
+  await sleep(5)
+  for (const job of jobs) job.end()
+  assert.equal(made.length, 6)
+  assert.deepEqual(made.map((signal) => getEventListeners(signal, 'abort').length), [0, 0, 0, 0, 0, 0])
 })
 
 test('a line lets two works run and the next one when a place is free', async () => {
