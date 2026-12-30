@@ -2,7 +2,7 @@
 
 `tabganger mcp` is an MCP server. An agent program that speaks MCP over stdio starts it and gets five tools to read and use web pages in your profiles. The server calls the engine, which runs in a terminal window of yours and asks you there before a form or a post is sent, unless the question is turned off for the profile.
 
-There is no release yet. Everything on this page works from the source code and has been tested on Linux only.
+There is no release yet. Everything on this page works from the source code. Its tests run on Linux and macOS.
 
 ## Start the engine
 

@@ -6,19 +6,19 @@ Everyone has a double somewhere. Yours lives in the menu bar. Log in to a site o
 
 Tabganger is in development. There is no release yet.
 
-What works today, from the source code and tested on Linux only:
+What works today from the source code. The tests of everything in this list run on Linux and macOS. Nothing has been tried on Windows yet.
 
 - The engine. It keeps a ganger (a named browser profile) for each account. You log in by hand in a normal browser window.
 - A local API that lets agents open and read pages, take full-page PNG or PDF captures, fill in forms and post in those profiles. A form or a post waits for your answer before it is sent.
-- The engine in a terminal window, where you create profiles and answer its questions. Tested on Linux only.
-- The command `tabganger`, which starts the engine and checks with `tabganger doctor` why an agent can't reach it. Tested on Linux only.
-- A profile can run without a window as an option. Tested on Linux only.
-- A profile can run in the installed Google Chrome as an option. Tested on Linux only.
-- An MCP server, `tabganger mcp`, with five tools for an agent program. Tested on Linux only.
+- The engine in a terminal window, where you create profiles and answer its questions.
+- The command `tabganger`, which starts the engine and checks with `tabganger doctor` why an agent can't reach it.
+- A profile can run without a window as an option.
+- A profile can run in the installed Google Chrome as an option.
+- An MCP server, `tabganger mcp`, with five tools for an agent program.
 
 [Connect an agent](docs/agents.md) says how to give an agent the tools. [Development](docs/development.md) says how to start the engine and [API](docs/api.md) describes the calls.
 
-The source of the Mac app is in `app/`. It has not been compiled or run on a Mac yet.
+The source of the Mac app is in `app/`. It builds and starts on a Mac. Its windows have not been tried step by step yet.
 
 ## Planned for the first version
 

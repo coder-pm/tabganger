@@ -1,8 +1,8 @@
 # Development
 
-The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. [Connect an agent](agents.md) describes the MCP server, `tabganger mcp`. The source of the Mac app is in `app/`. It is meant to start the engine and show it in the menu bar. It has not been compiled or run on a Mac yet.
+The engine is a Node.js program in `engine/`. It opens browser profiles, keeps their list, reports its state and has an HTTP API for agents. [API](api.md) describes the calls that exist so far. [Connect an agent](agents.md) describes the MCP server, `tabganger mcp`. The source of the Mac app is in `app/`. It is meant to start the engine and show it in the menu bar. It builds and starts on a Mac. Its windows have not been tried step by step yet.
 
-The engine and its tests have only been run on Linux so far, with the sandbox of the browser off. They have not been run on macOS yet.
+The tests of the engine run on Linux and macOS. Nothing has been tried on Windows yet.
 
 ## Install
 
@@ -166,7 +166,7 @@ Know this before you use it:
 - The cookies of the profile are not protected by the Keychain. That is the same for every profile of Tabganger.
 - A site can still find out that the browser is automated. Only the brand is that of Google Chrome.
 
-Tested on Linux only.
+The tests of this option run in the Google Chrome of Linux and of macOS.
 
 ### Questions in the terminal
 
@@ -321,7 +321,7 @@ npm run build
 
 ## The Mac app
 
-The app has not been compiled or run on a Mac yet. Only its core, `TabgangerCore`, has been built and tested, on Linux.
+The app builds and starts on a Mac, with Xcode or with the Command Line Tools alone. Its windows have not been tried step by step yet. The tests of its core, `TabgangerCore`, run on macOS.
 
 It is a Swift package in `app/` for macOS 14 or later and needs Swift 5.9 or later. `TabgangerCore` holds everything that can be tested without a window. `Tabganger` holds the menu, the windows, the notifications and the Keychain. It is only built on a Mac.
 

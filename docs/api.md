@@ -2,7 +2,7 @@
 
 The engine has an HTTP API on your own computer. A local agent uses it to open, read and use pages in the browser profiles you logged in to. This page describes the API as it is now, in the engine started from the source code.
 
-The Mac app has not been compiled or run on a Mac yet.
+The Mac app builds and starts on a Mac. Its windows have not been tried step by step yet.
 
 ## Address and token
 
@@ -888,7 +888,7 @@ The page can also have a frame with another page from the site of the service. I
 
 ## What the user must allow
 
-Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. The Mac app that asks has not run on a Mac yet, so the engine started alone has the option `--approve`:
+Renaming a profile, deleting a profile and uploading a file always wait for the user. Sending a form does too, unless the user turned that off for the profile. The Mac app that asks has not been tried step by step yet, so the engine started alone has the option `--approve`:
 
 - `ask` is the default. The engine writes a line of the type `approval.request` to stdout and waits for an answer on stdin.
 - `allow` allows everything without a question.
