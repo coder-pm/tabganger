@@ -54,6 +54,9 @@ jobs:
       - run: |
           ulimit -c 0
           xvfb-run -a -s "-screen 0 1440x900x24 -noreset" npm test
+        env:
+          # Also tests in the Google Chrome of the runner.
+          TABGANGER_TEST_CHROME: '1'
       - run: npm run test:built
 
   client-node-20:
@@ -113,6 +116,8 @@ jobs:
         env:
           # Lets one test move the focus between Finder and the browser.
           TABGANGER_TEST_FOCUS: '1'
+          # Also tests in the Google Chrome of the runner.
+          TABGANGER_TEST_CHROME: '1'
       - if: matrix.part == 1
         run: npm run test:built
 

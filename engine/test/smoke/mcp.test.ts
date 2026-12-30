@@ -188,7 +188,7 @@ test('what a page chose stands below the line, one line each, and the rest above
   ]
   const played = await play(t, { status: 201, body: { tab } }, { status: 200, body: { ...place, results } }, { status: 201, body: { tab: { ...tab, status: null } } }, {
     status: 200,
-    body: { profiles: [{ id: PROFILE, name: 'work', status: 'running', askBeforeSubmit: true }, { id: PROFILE, name: 'a "b": stopped', status: 'stopped', askBeforeSubmit: false, headless: false, hasWindow: false }, { id: PROFILE, name: 'lab', status: 'stopped', askBeforeSubmit: true, headless: true, hasWindow: false }] },
+    body: { profiles: [{ id: PROFILE, name: 'work', status: 'running', askBeforeSubmit: true }, { id: PROFILE, name: 'a "b": stopped', status: 'stopped', askBeforeSubmit: false, headless: false, hasWindow: false }, { id: PROFILE, name: 'lab', status: 'stopped', askBeforeSubmit: true, headless: true, hasWindow: false, browser: 'own' }, { id: PROFILE, name: 'lab-a', status: 'stopped', askBeforeSubmit: true, headless: false, hasWindow: false, browser: 'chrome' }, { id: PROFILE, name: 'lab-b', status: 'stopped', askBeforeSubmit: true, headless: true, hasWindow: false, browser: 'chrome' }] },
   })
   const client = await startMcp(t, { port: played.port })
   assert.deepEqual((await client.ok('open', INPUTS.open)).split('\n'), [
@@ -214,7 +214,7 @@ test('what a page chose stands below the line, one line each, and the rest above
     `Title of tab ${OTHER}: ${shown}`,
   ])
   assert.match(await client.ok('open', INPUTS.open), /^Tab \S+ is open\. It has no HTTP status\. Read it with read\.\n/)
-  assert.equal(await client.ok('profiles'), '- "work": running, asks before a form is sent\n- "a \\"b\\": stopped": stopped, does not ask before a form is sent\n- "lab": stopped, asks before a form is sent, runs without a window')
+  assert.equal(await client.ok('profiles'), '- "work": running, asks before a form is sent\n- "a \\"b\\": stopped": stopped, does not ask before a form is sent\n- "lab": stopped, asks before a form is sent, runs without a window\n- "lab-a": stopped, asks before a form is sent, in Google Chrome\n- "lab-b": stopped, asks before a form is sent, in Google Chrome, runs without a window')
 })
 
 test('what the actions before a failed one did is told as in a success', async (t) => {

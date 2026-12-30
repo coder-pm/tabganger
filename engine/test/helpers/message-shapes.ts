@@ -47,6 +47,7 @@ const profile = object({
   askBeforeSubmit: flag,
   headless: flag,
   hasWindow: flag,
+  browser: oneOf('own', 'chrome'),
   createdAt: time,
   status: oneOf(...PROFILE_STATUSES),
   pid: nullable(number),

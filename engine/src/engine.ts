@@ -19,7 +19,7 @@ import { DataLock, readOwnerPid } from './lock.ts'
 import { log } from './log.ts'
 import type { DataPaths } from './paths.ts'
 import { dataPaths } from './paths.ts'
-import type { Profile } from './profiles.ts'
+import type { BrowserKind, Profile } from './profiles.ts'
 import { profileNotFound, ProfileStore } from './profiles.ts'
 import type { BrowserView, Command, EngineMessage, ProfileStatus, ProfileView, StateMessage } from './protocol.ts'
 import { PROTOCOL_VERSION } from './protocol.ts'
@@ -234,7 +234,7 @@ export class Engine implements ApiHost {
   killBrowsers(): void {
     for (const [profileId, slot] of this.#slots) {
       if (slot.session) slot.session.kill()
-      else if (slot.status === 'starting') this.#driver.kill(this.#profiles.folder(profileId))
+      else if (slot.status === 'starting') this.#driver.kill(this.#profiles.folder(profileId), this.#profiles.get(profileId).browser)
     }
   }
 
@@ -498,7 +498,7 @@ export class Engine implements ApiHost {
       case 'profiles.list':
         return { profiles: this.#views() }
       case 'profiles.create':
-        return { profile: this.#view(this.#create(command.name)) }
+        return { profile: this.#view(this.#create(command.name, command.browser)) }
       case 'profiles.rename':
         return { profile: this.#view(this.#rename(command.profileId, command.name)) }
       case 'profiles.update': {
@@ -568,6 +568,7 @@ export class Engine implements ApiHost {
       askBeforeSubmit: profile.askBeforeSubmit,
       headless: profile.headless,
       hasWindow: slot?.status === 'running' && slot.session?.hasWindow === true,
+      browser: profile.browser,
       createdAt: profile.createdAt,
       status: slot?.deleting ? 'deleting' : (slot?.status ?? 'stopped'),
       pid: slot?.session?.pid ?? null,
@@ -575,12 +576,12 @@ export class Engine implements ApiHost {
   }
 
   #apiView(profile: Profile): ApiProfile {
-    const { id, name, askBeforeSubmit, headless, hasWindow, createdAt, status } = this.#view(profile)
-    return { id, name, askBeforeSubmit, headless, hasWindow, createdAt, status }
+    const { id, name, askBeforeSubmit, headless, hasWindow, browser, createdAt, status } = this.#view(profile)
+    return { id, name, askBeforeSubmit, headless, hasWindow, browser, createdAt, status }
   }
 
-  #create(name: string): Profile {
-    const profile = this.#profiles.create(name)
+  #create(name: string, browser?: BrowserKind): Profile {
+    const profile = this.#profiles.create(name, browser)
     this.sendState()
     return profile
   }
@@ -709,7 +710,9 @@ export class Engine implements ApiHost {
   }
 
   async #launch(slot: Slot, profile: Profile, headless: boolean): Promise<BrowserSession> {
-    if (this.#browser.status !== 'ready') throw browserMissing()
+    // Google Chrome is not the engine's to download.
+    const isOwn = profile.browser === 'own'
+    if (isOwn && this.#browser.status !== 'ready') throw browserMissing()
     const userDataDir = this.#profiles.ensureFolder(profile.id)
     this.#setStatus(slot, 'starting')
     const launch = this.#driver
@@ -719,6 +722,7 @@ export class Engine implements ApiHost {
         sandbox: this.#config.sandbox,
         keychain: profile.keychain,
         headless,
+        browser: profile.browser,
       })
       .then((session) => {
         slot.session = session
@@ -755,12 +759,14 @@ export class Engine implements ApiHost {
         profileId: profile.id,
         ...(error instanceof LaunchError ? { reason: error.reason } : errorFields(error)),
       })
-      await this.#checkBrowser()
-      if (this.#browser.status !== 'ready') {
-        this.sendState()
-        throw browserMissing()
+      if (isOwn) {
+        await this.#checkBrowser()
+        if (this.#browser.status !== 'ready') {
+          this.sendState()
+          throw browserMissing()
+        }
       }
-      throw error instanceof LaunchError && error.reason === 'no_display' ? noDisplay() : launchFailed()
+      throw notStarted(error)
     }
     if (this.#stopping) throw shuttingDown()
     if (slot.deleting) throw profileNotFound()
@@ -897,6 +903,26 @@ function shuttingDown(): EngineError {
 
 function browserMissing(): EngineError {
   return new EngineError('browser_missing', 'The browser is not downloaded yet. Download it first.')
+}
+
+/** What the user is told about a start that failed. */
+function notStarted(error: unknown): EngineError {
+  switch (error instanceof LaunchError ? error.reason : null) {
+    case 'no_display':
+      return noDisplay()
+    case 'chrome_missing':
+      return new EngineError(
+        'browser_launch_failed',
+        'This profile runs in Google Chrome, which is not installed on this computer. Install Google Chrome, or use a profile that runs in the browser of Tabganger.',
+      )
+    case 'chrome_no_answer':
+      return new EngineError(
+        'browser_launch_failed',
+        'Google Chrome started and did not answer Tabganger. A policy of a company or of an administrator can forbid this. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger.',
+      )
+    default:
+      return launchFailed()
+  }
 }
 
 function launchFailed(): EngineError {

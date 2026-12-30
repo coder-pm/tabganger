@@ -93,6 +93,7 @@ curl -H "Authorization: Bearer $TOKEN" $API/profiles
       "askBeforeSubmit": true,
       "headless": false,
       "hasWindow": false,
+      "browser": "own",
       "createdAt": "2026-12-23T21:00:00.000Z",
       "status": "stopped"
     }
@@ -103,6 +104,8 @@ curl -H "Authorization: Bearer $TOKEN" $API/profiles
 `status` is `stopped`, `starting`, `running` or `closing`. `askBeforeSubmit` can't be changed through the API. The user changes it at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt).
 
 `headless` is the setting that the browser of the profile starts without a window when an agent needs it. It can't be changed through the API either. The user changes it at the same prompt. `hasWindow` is `true` only while the browser runs with a window. Both can be `true` at the same time. The user always gets a window with `profile open` and a change of the setting counts from the next start. [Development](development.md#run-a-profile-without-a-window) says how the user changes it and how a browser without a window differs.
+
+`browser` is `own` for the browser of Tabganger or `chrome` for the [Google Chrome that is installed on the computer](development.md#run-a-profile-in-google-chrome). The user chooses it when the profile is made and no call changes it.
 
 Create a profile:
 
@@ -950,7 +953,7 @@ Every error has this shape:
 | 500 | `internal` | something failed in the engine, its log has the details |
 | 500 | `delete_incomplete` | the profile is gone but its folder could not be removed yet |
 | 502 | `navigation_failed` | the page could not be loaded |
-| 502 | `browser_launch_failed` | the browser of the profile did not start. The message says so when the computer has no screen for a window |
+| 502 | `browser_launch_failed` | the browser of the profile did not start. The message says so when the computer has no screen for a window. For a profile in Google Chrome it also says when Chrome is not installed or does not answer |
 | 502 | `browser_ended` | the browser of the profile ended while the call was open. Its tabs are gone. A new tab starts the browser again |
 | 503 | `browser_missing` | the browser is not downloaded yet |
 | 503 | `shutting_down` | the engine is stopping |

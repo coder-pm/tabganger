@@ -17,6 +17,7 @@ import type { EngineConfig } from '../../src/engine.ts'
 import { EngineError } from '../../src/errors.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import type { ApprovalRequest, EngineMessage } from '../../src/protocol.ts'
+import { parseCommand } from '../../src/protocol.ts'
 import type { Answer } from '../helpers/api.ts'
 import { Agent, assertError, MAY_HAVE_SENT, rawRequest, sendRaw } from '../helpers/api.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
@@ -98,12 +99,29 @@ test('a profile made through the API is in the list and in the state of the app'
   const answer = await agent.call('POST', '/profiles', { body: { name: ' work ' } })
   assert.equal(answer.status, 201)
   const { profile } = answer.body as { profile: Record<string, unknown> }
-  assert.deepEqual(Object.keys(profile).sort(), ['askBeforeSubmit', 'createdAt', 'hasWindow', 'headless', 'id', 'name', 'status'])
+  assert.deepEqual(Object.keys(profile).sort(), ['askBeforeSubmit', 'browser', 'createdAt', 'hasWindow', 'headless', 'id', 'name', 'status'])
   assert.deepEqual([profile.name, profile.askBeforeSubmit, profile.headless, profile.hasWindow, profile.status], ['work', true, false, false, 'stopped'])
+  assert.equal(profile.browser, 'own')
   assert.deepEqual((await agent.call('GET', '/profiles')).body, { profiles: [profile] })
   assert.deepEqual(engine.state.profiles, [{ ...profile, pid: null }])
   await agent.fails(400, 'name_invalid', 'POST', '/profiles', { body: { name: '' } })
   await agent.fails(409, 'name_taken', 'POST', '/profiles', { body: { name: 'WORK' } })
+})
+
+test('the list shows the kind of browser, which stays when the settings change', async (t) => {
+  const { engine, agent } = await setup(t)
+  const { profile } = (await engine.ok({ type: 'profiles.create', name: 'work', browser: 'chrome' })) as { profile: { id: string } }
+  await engine.create('lab-a')
+  const kinds = async (): Promise<unknown> =>
+    ((await agent.call('GET', '/profiles')).body as { profiles: Array<Record<string, unknown>> }).profiles.map(({ name, browser, headless }) => [name, browser, headless])
+  assert.deepEqual(await kinds(), [['work', 'chrome', false], ['lab-a', 'own', false]])
+  // As a line from the app comes in, with a field that this command does not have.
+  const parsed = parseCommand(JSON.stringify({ type: 'profiles.update', id: '1', profileId: profile.id, headless: true, browser: 'own' }))
+  assert.ok(parsed.kind === 'command')
+  await engine.ok(parsed.command)
+  // The same past the check of the line.
+  await engine.ok({ type: 'profiles.update', profileId: profile.id, askBeforeSubmit: false, ...{ browser: 'own' } })
+  assert.deepEqual(await kinds(), [['work', 'chrome', true], ['lab-a', 'own', false]])
 })
 
 test('a profile is found by its id and by every way to write its name', async (t) => {
@@ -347,7 +365,7 @@ test('no call takes a setting of the user', async (t) => {
   assert.equal(text.match(/(?<!Promise)\.(get|post|put|patch|route|all)\(.*/g), null)
 
   const pathOf = (route: string): string => route.replace(':id', route.startsWith('/tabs') ? 't_example' : id)
-  const settings = { askBeforeSubmit: false, headless: true, token: 'x'.repeat(40), port: 7718, defaultProfile: id, captureDir: '/tmp' }
+  const settings = { askBeforeSubmit: false, headless: true, browser: 'chrome', token: 'x'.repeat(40), port: 7718, defaultProfile: id, captureDir: '/tmp' }
   for (const [method, route, body] of calls) {
     const path = pathOf(route)
     if (method === 'GET') {
@@ -361,7 +379,7 @@ test('no call takes a setting of the user', async (t) => {
       assert.match(message, /a field this call does not take/, `${method} ${path} ${name}`)
     }
   }
-  assert.deepEqual(engine.state.profiles.map(({ name, askBeforeSubmit, headless }) => [name, askBeforeSubmit, headless]), [['work', true, false]])
+  assert.deepEqual(engine.state.profiles.map(({ name, askBeforeSubmit, headless, browser }) => [name, askBeforeSubmit, headless, browser]), [['work', true, false, 'own']])
 })
 
 test('a wrong form is refused with the position of its field', async (t) => {

@@ -91,7 +91,7 @@ A container keeps the agent away from your logins only when it has no Docker soc
 
 | Tool | What it does |
 |---|---|
-| `profiles` | Lists your profiles, their state, whether they ask before a form is sent and whether they run without a window. A name that can't be printed as it is comes with the id of the profile, which `open` takes too. |
+| `profiles` | Lists your profiles, their state, whether they ask before a form is sent, whether they run in Google Chrome and whether they run without a window. A name that can't be printed as it is comes with the id of the profile, which `open` takes too. |
 | `open` | Opens an address in a new tab of a profile or in a tab that is open. |
 | `read` | Returns the page as an indented list of texts, links and fields. A page of more than 20,000 characters comes in parts. |
 | `act` | Clicks, types, selects, scrolls, presses keys and waits. One call takes up to 20 actions. Its answer holds up to 20,000 characters of what the pages chose, such as the texts of dialogs. When there is more, its last line says how many lines are left out. |

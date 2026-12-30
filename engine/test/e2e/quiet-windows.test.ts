@@ -29,7 +29,7 @@ const openWindow = ({ engine, profileId }: CaptureSetup): Promise<unknown> => en
 
 /** What a driver needs to start a browser with a window. */
 function launchOptions(t: TestContext): LaunchOptions {
-  return { userDataDir: tempDir(t), downloadsDir: tempDir(t), sandbox: SANDBOX, keychain: 'mock', headless: false }
+  return { userDataDir: tempDir(t), downloadsDir: tempDir(t), sandbox: SANDBOX, keychain: 'mock', headless: false, browser: 'own' }
 }
 
 type Send = (method: string, params?: object) => Promise<unknown>

@@ -133,6 +133,7 @@ test('the help names every line within 80 columns', async (t) => {
   const terminal = await setUp(t, [])
   const help = await terminal.answers('help', 'Ctrl+C\n')
   for (const line of [
+    'profile create-chrome <name>',
     'profile ask <name> on|off',
     'profile rename <name> to <new name>',
     'profile delete <name>',
@@ -158,7 +159,8 @@ test('each new line in a wrong form says what to type', async (t) => {
   const ask = 'Type `profile ask` with the name of the profile and `on` or `off`, for example `profile ask work on`.\n'
   const none = 'There is no profile with the name other. Type `profile list` to see them.\n'
   for (const [line, answer] of [
-    ['profile', 'Type `profile list` or `profile create`, `profile open`, `profile close`, `profile headless`, `profile ask`, `profile rename` or `profile delete` with a name.\n'],
+    ['profile', 'Type `profile list` or `profile create`, `profile create-chrome`, `profile open`, `profile close`, `profile headless`, `profile ask`, `profile rename` or `profile delete` with a name.\n'],
+    ['profile create-chrome', 'Type the name of the profile, for example `profile create-chrome work`.\n'],
     ['profile rename', RENAME],
     ['profile rename other', RENAME],
     ['profile rename other to', RENAME],

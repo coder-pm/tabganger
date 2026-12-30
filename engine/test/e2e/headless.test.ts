@@ -20,6 +20,7 @@ import { captureLog } from '../helpers/log.ts'
 import { decodePng } from '../helpers/png.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
 import type { Page } from '../helpers/user.ts'
+import { firstTab } from '../helpers/user.ts'
 import { browsersIn, waitFor } from '../helpers/wait.ts'
 import { escapeHtml } from '../site/html.ts'
 import { given, startSite } from '../site/server.ts'
@@ -374,6 +375,58 @@ test('when the library can not be changed, pages see the user agent of a window 
   }
   assert.deepEqual(userAgents, [false, false])
   assert.deepEqual(log().match(/ warn .*/g), [' warn the browser library is not as expected, pages see the user agent of a window and empty detailed hints'])
+})
+
+/** Lets each kind of browser say a brand of its own when it is read. Its user agent stays, so both have the same. */
+async function brandReadings(t: TestContext): Promise<void> {
+  const { chromium } = await loadLibrary(browsers)
+  const launch = chromium.launchPersistentContext.bind(chromium)
+  t.mock.method(chromium, 'launchPersistentContext', async (folder: string, options: Parameters<Launch>[1] = {}) => {
+    const context = await launch(folder, options)
+    const [page] = context.pages()
+    if (folder.includes('/profiles/') || !page) return context
+    const brands = [{ brand: options.executablePath === undefined ? 'Own' : 'Chrome', version: '1' }]
+    const evaluate = page.evaluate.bind(page) as (...args: unknown[]) => Promise<{ hints: object }>
+    t.mock.method(page, 'evaluate', async (...args: unknown[]) => {
+      const said = await evaluate(...args)
+      return { ...said, hints: { ...said.hints, brands, fullVersionList: brands } }
+    })
+    return context
+  })
+}
+
+test('two kinds of browser with the same user agent each keep their own brand', async (t) => {
+  await brandReadings(t)
+  const { chromium } = await loadLibrary(browsers)
+  const acting = await startWith(t, { chromePath: chromium.executablePath() })
+  const { profile } = (await acting.engine.ok({ type: 'profiles.create', name: 'chrome', browser: 'chrome' })) as { profile: ProfileView }
+  await acting.engine.ok({ type: 'profiles.update', profileId: profile.id, headless: true })
+  const userAgents = new Set<string>()
+  const brandsOf = (said: Record<string, Said>): unknown[] => {
+    for (const { userAgent } of Object.values(said)) userAgents.add(userAgent)
+    return Object.entries(said).map(([name, { hints }]) => [name, hints.brands, hints.fullVersionList])
+  }
+  const check = async (profileId: string, brand: string): Promise<void> => {
+    const brands = [{ brand, version: '1' }]
+    await acting.agent.openTab(profileId, acting.site.url + given(EVERYONE))
+    const context = acting.engine.context(profileId)
+    const page = context.pages().at(-1)
+    assert.ok(page)
+    const { page: inPage, frame, worker, serviceWorker } = await saidIn(page, 'page', 'frame', 'worker', 'serviceWorker')
+    assert.deepEqual(brandsOf({ inPage, frame, worker, serviceWorker }), ['inPage', 'frame', 'worker', 'serviceWorker'].map((name) => [name, brands, brands]))
+    // The tab that was there from the start.
+    const first = firstTab(context)
+    assert.notEqual(first, page)
+    await first.goto(acting.site.url + given(SAYS))
+    assert.deepEqual(brandsOf({ first: (await saidIn(first, 'page')).page }), [['first', brands, brands]])
+  }
+  await check(acting.profileId, 'Own')
+  await check(profile.id, 'Chrome')
+  // The other kind was read last.
+  await check(acting.profileId, 'Own')
+  await close(acting)
+  await check(acting.profileId, 'Own')
+  assert.equal(userAgents.size, 1)
 })
 
 test('a profile with a window is sent no user agent, also beside one without', async (t) => {

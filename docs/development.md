@@ -29,7 +29,7 @@ Create a profile:
 {"type":"profiles.create","id":"1","name":"work"}
 ```
 
-The answer has the id of the new profile. Use it to open the browser window:
+The command takes `"browser":"chrome"` for a [profile in Google Chrome](#run-a-profile-in-google-chrome). The answer has the id of the new profile. Use it to open the browser window:
 
 ```json
 {"type":"profile.open","id":"2","profileId":"<id of the profile>"}
@@ -85,6 +85,7 @@ Type one of these lines and press Enter:
 | `status` | Prints the version, the address, the state of the browser, the profiles and the open questions. |
 | `profile list` | Prints the profiles with their state. |
 | `profile create <name>` | Creates a profile. The name may hold spaces. |
+| `profile create-chrome <name>` | Creates a profile that runs in the Google Chrome of this computer. See [Run a profile in Google Chrome](#run-a-profile-in-google-chrome). |
 | `profile open <name>` | Opens its window, so that you can log in by hand. |
 | `profile close <name>` | Closes its tabs and its browser. |
 | `profile headless <name> on`, `profile headless <name> off` | Runs the profile without a window when an agent needs it, or with one again. See [Run a profile without a window](#run-a-profile-without-a-window). |
@@ -129,7 +130,7 @@ A check inside a page, such as a box to tick in a form, can't be done without a 
 
 A site that looks closely can still tell a browser without a window from one with a window. The engine does not hide that the browser is automated and a site can still ask for a check.
 
-The browser reports the same user agent as with a window. The engine reads it from the browser itself: at the first start without a window it starts the browser once more for a moment. When that fails, the log has a warning, the profile starts all the same and sites see `HeadlessChrome` in the user agent. The next start tries again.
+The browser reports the same user agent as with a window. The engine reads it from the browser itself: at the first start without a window it starts the browser once more for a moment. It does this once for each kind of browser, its own and Google Chrome. When that fails, the log has a warning, the profile starts all the same and sites see `HeadlessChrome` in the user agent. The next start tries again. One failure is different. A Google Chrome that gives no answer in that moment is not started a second time and the call says that Chrome did not answer.
 
 This still differs from a browser with a window:
 
@@ -142,6 +143,30 @@ This still differs from a browser with a window:
 Measured on Linux only, with the browser build that Tabganger downloads.
 
 On Linux without a screen you can also start the engine under `xvfb-run -a -s "-screen 0 1440x900x24 -noreset"`, which runs every profile in a window that nobody sees and is the same browser as with a window. Keep `-noreset`. Without it the display starts over when its last window closes, and a browser that starts in that moment fails with 502 `browser_launch_failed`.
+
+### Run a profile in Google Chrome
+
+The browser of Tabganger is a copy of Chrome for Testing. A site can see that in the brand of the browser, which says `Chromium` where most browsers say `Google Chrome`. A profile can run in the Google Chrome that is installed on the computer instead:
+
+```
+profile create-chrome work
+```
+
+The profile keeps its data in the data folder of Tabganger, like every other profile. It never reads or changes a profile of your own Chrome. You log in to it by hand in its own window. Tabganger never installs, updates or removes Chrome.
+
+The kind of browser is chosen when the profile is made and can't be changed afterwards. An agent can see it in the list of profiles and can't make such a profile.
+
+Know this before you use it:
+
+- Chrome has to be at its usual place: `/Applications/Google Chrome.app` on macOS, `/opt/google/chrome` on Linux. Without it the profile does not start and the call says so.
+- Chrome can show a bar in the window that warns of a command-line switch. Tabganger does not hide it.
+- On a Mac the Dock shows a second Chrome while the profile runs. A click on Chrome in the Dock or a link from another program can open in the window of the profile.
+- Policies and extensions that a company sets for Chrome apply to the profile too. When a policy keeps Chrome from answering Tabganger, the start ends after 20 seconds at the latest and the call says so, if it has that much time. Tabganger does not get around a policy.
+- Chrome updates itself. The profile runs in the new version from its next start.
+- The cookies of the profile are not protected by the Keychain.
+- A site can still find out that the browser is automated. Only the brand is that of Google Chrome.
+
+Tested on Linux only.
 
 ### Questions in the terminal
 
@@ -255,6 +280,7 @@ These environment variables change a run:
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
 - `TABGANGER_TEST_QUIET=1` skips the ten tests that need a browser window with the focus. `npm run test:quiet` sets it, see [Run the tests beside your work on a Mac](#run-the-tests-beside-your-work-on-a-mac).
 - `TABGANGER_TEST_CAPTURE_ARGS` adds arguments to the browser of the capture tests, for example `--force-device-scale-factor=2`.
+- `TABGANGER_TEST_CHROME` also runs a test in the installed Google Chrome. `1` is its usual place, any other value is the path of the file.
 - `TABGANGER_TEST_FOCUS=1` also tests on a Mac that the work of an agent leaves the app in front where it is. The test puts Finder in front and ends with the browser in front, so it moves the focus of the computer that it runs on. It is skipped by default and on other systems.
 
 When `test/e2e/capture-size.test.ts` finds a wrong colour in the picture of a whole page, it keeps the picture in the temporary folder of the system and names the file.

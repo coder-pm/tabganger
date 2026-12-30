@@ -115,6 +115,9 @@ const invalid: Array<[string, Record<string, unknown>, string]> = [
   ['a missing field', { type: 'profile.open' }, 'bad_request'],
   ['a wrong field', { type: 'profiles.update', profileId: 'p', askBeforeSubmit: 'yes' }, 'bad_request'],
   ['another wrong field', { type: 'profiles.update', profileId: 'p', askBeforeSubmit: true, headless: 'yes' }, 'bad_request'],
+  ['a kind of browser that does not exist', { type: 'profiles.create', name: 'work', browser: 'firefox' }, 'bad_request'],
+  ['a kind of browser that is null', { type: 'profiles.create', name: 'work', browser: null }, 'bad_request'],
+  ['no setting to change but a kind of browser', { type: 'profiles.update', profileId: 'p', browser: 'chrome' }, 'bad_request'],
   ['no setting to change', { type: 'profiles.update', profileId: 'p' }, 'bad_request'],
   ['a port out of range', { type: 'settings.update', port: 70000 }, 'bad_request'],
   ['a relative path', { type: 'settings.update', captureDir: 'captures' }, 'bad_request'],
@@ -132,6 +135,15 @@ test('an update takes each setting alone and both together', () => {
     const command = { type: 'profiles.update', id: '1', profileId: 'p', ...settings }
     assert.deepEqual(parseCommand(JSON.stringify(command)), { kind: 'command', command })
   }
+})
+
+test('a new profile takes each kind of browser and an update takes none', () => {
+  for (const kind of [{}, { browser: 'own' }, { browser: 'chrome' }]) {
+    const command = { type: 'profiles.create', id: '1', name: 'work', ...kind }
+    assert.deepEqual(parseCommand(JSON.stringify(command)), { kind: 'command', command })
+  }
+  const update = { type: 'profiles.update', id: '1', profileId: 'p', headless: true }
+  assert.deepEqual(parseCommand(JSON.stringify({ ...update, browser: 'chrome' })), { kind: 'command', command: update })
 })
 
 test('a short token is refused and not repeated in the answer', () => {

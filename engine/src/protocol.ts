@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { ChallengeKind } from './challenge.ts'
+import type { BrowserKind } from './profiles.ts'
 
 export const PROTOCOL_VERSION = 1
 export const MIN_TOKEN_LENGTH = 32
@@ -60,7 +61,8 @@ export type ConfigureCommand = {
 export type Command =
   | ConfigureCommand
   | { type: 'profiles.list'; id: string }
-  | { type: 'profiles.create'; id: string; name: string }
+  /** Without `browser` the profile runs in the browser of Tabganger. */
+  | { type: 'profiles.create'; id: string; name: string; browser?: BrowserKind }
   | { type: 'profiles.rename'; id: string; profileId: string; name: string }
   /** With at least one of the two settings. */
   | { type: 'profiles.update'; id: string; profileId: string; askBeforeSubmit?: boolean; headless?: boolean }
@@ -88,6 +90,7 @@ export interface ProfileView {
   headless: boolean
   /** The browser runs and has a window. */
   hasWindow: boolean
+  browser: BrowserKind
   createdAt: string
   status: ProfileStatus
   pid: number | null
@@ -181,6 +184,7 @@ const port: Field = {
   test: (v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535,
   expected: 'a whole number from 1 to 65535',
 }
+const browser: Field = { test: (v) => v === 'own' || v === 'chrome', expected: '"own" or "chrome"' }
 const textOrNull: Field = { test: (v) => v === null || text.test(v), expected: 'a text or null' }
 
 const optional = (field: Field): Field => ({ ...field, optional: true })
@@ -197,7 +201,7 @@ const FIELDS: Record<CommandType, Record<string, Field>> = {
   },
   'profiles.list': {},
   // An empty name is answered with name_invalid, so it passes here.
-  'profiles.create': { name: { test: (v) => typeof v === 'string', expected: 'a text' } },
+  'profiles.create': { name: { test: (v) => typeof v === 'string', expected: 'a text' }, browser: optional(browser) },
   'profiles.rename': {
     profileId: text,
     name: { test: (v) => typeof v === 'string', expected: 'a text' },

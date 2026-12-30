@@ -21,6 +21,7 @@
       "askBeforeSubmit": true,
       "headless": false,
       "hasWindow": true,
+      "browser": "own",
       "createdAt": "2026-12-23T21:00:00.000Z",
       "status": "running",
       "pid": 4242

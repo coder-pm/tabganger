@@ -34,6 +34,7 @@ test('created profiles survive a new load', async (t) => {
   assert.equal(work.askBeforeSubmit, true)
   assert.equal(work.headless, false)
   assert.equal(work.keychain, 'mock')
+  assert.equal(work.browser, 'own')
   assert.deepEqual((await ProfileStore.load(p)).all(), store.all())
   assert.deepEqual(store.all().map((profile) => profile.name), ['work', 'lab-a'])
   assert.equal(statSync(p.profilesFile).mode & 0o777, 0o600)
@@ -56,8 +57,29 @@ test('a profile without the setting for the window has one and the setting is ke
   for (const [stored, headless] of [[undefined, false], [false, false], [true, true]] as const) {
     const p = paths(t)
     writeFileSync(p.profilesFile, JSON.stringify({ version: 1, profiles: [{ ...valid, headless: stored }], deleting: [] }))
-    assert.deepEqual((await ProfileStore.load(p)).all(), [{ ...valid, headless }])
+    assert.deepEqual((await ProfileStore.load(p)).all(), [{ ...valid, headless, browser: 'own' }])
   }
+})
+
+test('a profile without a kind of browser runs in the own one and a stored kind is kept', async (t) => {
+  for (const [stored, browser] of [[undefined, 'own'], ['own', 'own'], ['chrome', 'chrome']] as const) {
+    const p = paths(t)
+    writeFileSync(p.profilesFile, JSON.stringify({ version: 1, profiles: [{ ...valid, browser: stored }], deleting: [] }))
+    assert.deepEqual((await ProfileStore.load(p)).all(), [{ ...valid, headless: false, browser }])
+  }
+})
+
+test('a profile made for Google Chrome is stored with its kind and without the keychain of the system', async (t) => {
+  const p = paths(t)
+  const store = await ProfileStore.load(p)
+  const profile = store.create('work', 'chrome')
+  assert.deepEqual([profile.browser, profile.keychain], ['chrome', 'mock'])
+  assert.deepEqual(onDisk(p).profiles, [{ ...profile }])
+  // No setting changes the kind.
+  store.rename(profile.id, 'lab-a')
+  store.setAskBeforeSubmit(profile.id, false)
+  store.setHeadless(profile.id, true)
+  assert.deepEqual((await ProfileStore.load(p)).all(), [{ ...profile, name: 'lab-a', askBeforeSubmit: false, headless: true }])
 })
 
 test('a profile that uses the keychain of the system keeps it', async (t) => {
@@ -191,6 +213,9 @@ const corrupt: Array<[string, string]> = [
   ['a profile that does not say whether to ask before a submit', JSON.stringify({ version: 1, profiles: [{ ...valid, askBeforeSubmit: undefined }], deleting: [] })],
   ['a setting for the window that is a text', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: 'yes' }], deleting: [] })],
   ['a setting for the window that is null', JSON.stringify({ version: 1, profiles: [{ ...valid, headless: null }], deleting: [] })],
+  ['a kind of browser that does not exist', JSON.stringify({ version: 1, profiles: [{ ...valid, browser: 'x' }], deleting: [] })],
+  ['a kind of browser that is null', JSON.stringify({ version: 1, profiles: [{ ...valid, browser: null }], deleting: [] })],
+  ['a profile for Google Chrome that uses the keychain of the system', JSON.stringify({ version: 1, profiles: [{ ...valid, browser: 'chrome', keychain: 'system' }], deleting: [] })],
   ['a name with a line break', JSON.stringify({ version: 1, profiles: [{ ...valid, name: 'wo\nrk' }], deleting: [] })],
   ['a name with a space at its end', JSON.stringify({ version: 1, profiles: [{ ...valid, name: 'work ' }], deleting: [] })],
   ['a date that is none', JSON.stringify({ version: 1, profiles: [{ ...valid, createdAt: 'nonsense 1' }], deleting: [] })],

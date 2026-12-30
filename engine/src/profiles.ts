@@ -21,6 +21,9 @@ import { outsideCacheFolder } from './paths.ts'
 
 export type KeychainMode = 'mock' | 'system'
 
+/** The browser of Tabganger or the Google Chrome that is installed on the computer. */
+export type BrowserKind = 'own' | 'chrome'
+
 export interface Profile {
   id: string
   name: string
@@ -28,6 +31,8 @@ export interface Profile {
   askBeforeSubmit: boolean
   /** Whether the engine starts the browser without a window when an agent needs it. */
   headless: boolean
+  /** Which browser it runs in. Fixed for life: a data folder that one build has used is not opened by the other. */
+  browser: BrowserKind
   /** How the cookies are encrypted. Fixed for life: one mode can't read the cookies of the other. */
   keychain: KeychainMode
 }
@@ -39,8 +44,8 @@ interface ProfileList {
   deleting: string[]
 }
 
-/** A profile in the file. One that was written before there was the setting has no `headless`. */
-type StoredProfile = Omit<Profile, 'headless'> & Partial<Pick<Profile, 'headless'>>
+/** A profile in the file. One that was written before there were these fields has no `headless` or no `browser`. */
+type StoredProfile = Omit<Profile, 'headless' | 'browser'> & Partial<Pick<Profile, 'headless' | 'browser'>>
 
 type StoredList = Omit<ProfileList, 'profiles'> & { profiles: StoredProfile[] }
 
@@ -104,14 +109,16 @@ export class ProfileStore {
     return parsed.name
   }
 
-  create(name: string): Profile {
+  create(name: string, browser: BrowserKind = 'own'): Profile {
     const profile: Profile = {
       id: randomId('p'),
       name: this.checkName(name),
       createdAt: new Date().toISOString(),
       askBeforeSubmit: true,
       headless: false,
-      keychain: DEFAULT_KEYCHAIN,
+      browser,
+      // With the keychain of the system, Chrome would use the item of the user's own Chrome.
+      keychain: browser === 'chrome' ? 'mock' : DEFAULT_KEYCHAIN,
     }
     this.#save({ ...this.#list, profiles: [...this.#list.profiles, profile] })
     return profile
@@ -230,7 +237,10 @@ function readList(file: string): ProfileList {
   if (!isProfileList(value)) throw corrupt(file)
   const twice = sameNames(value.profiles)
   if (twice) throw sameName(file, twice)
-  return { ...value, profiles: value.profiles.map((profile) => ({ ...profile, headless: profile.headless ?? false })) }
+  return {
+    ...value,
+    profiles: value.profiles.map((profile) => ({ ...profile, headless: profile.headless ?? false, browser: profile.browser ?? 'own' })),
+  }
 }
 
 function corrupt(file: string): FatalError {
@@ -285,7 +295,8 @@ function isProfile(value: unknown): value is StoredProfile {
     isStoredDate(p.createdAt) &&
     typeof p.askBeforeSubmit === 'boolean' &&
     (p.headless === undefined || typeof p.headless === 'boolean') &&
-    (p.keychain === 'mock' || p.keychain === 'system')
+    (p.browser === undefined || p.browser === 'own' || p.browser === 'chrome') &&
+    (p.keychain === 'mock' || (p.keychain === 'system' && p.browser !== 'chrome'))
   )
 }
 

@@ -343,6 +343,7 @@ for (const [what, flags, sandbox] of [
       sandbox,
       keychain: 'mock',
       headless: false,
+      browser: 'own',
     })
   })
 }

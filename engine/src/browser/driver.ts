@@ -1,5 +1,5 @@
 import type { Page } from 'patchright'
-import type { KeychainMode } from '../profiles.ts'
+import type { BrowserKind, KeychainMode } from '../profiles.ts'
 
 export interface LaunchOptions {
   userDataDir: string
@@ -9,17 +9,18 @@ export interface LaunchOptions {
   keychain: KeychainMode
   /** Starts the browser without a window. */
   headless: boolean
+  browser: BrowserKind
 }
 
 /** Everything the engine needs from a browser. Another browser means another implementation. */
 export interface BrowserDriver {
-  /** Installed means that the exact build this driver needs is on disk. */
+  /** About the browser of Tabganger. Installed means that the exact build this driver needs is on disk. */
   status(): Promise<{ installed: boolean }>
   install(onProgress: (fraction: number) => void, signal: AbortSignal): Promise<void>
   /** Rejects with a LaunchError. */
   launch(options: LaunchOptions): Promise<BrowserSession>
   /** Kills the browser on this profile folder at once, also when its launch has not returned yet. */
-  kill(userDataDir: string): void
+  kill(userDataDir: string, browser: BrowserKind): void
 }
 
 export interface BrowserSession {
@@ -71,6 +72,12 @@ export type LaunchFailure =
   | 'missing_libraries'
   | 'no_display'
   | 'timeout'
+  /** Google Chrome is not at its usual place. */
+  | 'chrome_missing'
+  /** Google Chrome was started and did not answer in time. */
+  | 'chrome_no_answer'
+  /** The start was ended before it had started its browser. */
+  | 'stopped'
   | 'unknown'
 
 /** Carries a reason from a fixed list. The browser library's own message can hold private data. */

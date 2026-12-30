@@ -83,6 +83,8 @@ export async function readIdentity(context: BrowserContext, folder: string): Pro
 }
 
 const identities = new Map<unknown, Identity>()
+/** The identity of one browser, by the library's connection to it. Two browsers can have the same user agent. */
+const bound = new WeakMap<object, Identity>()
 const changed = new WeakSet<SessionPrototype>()
 let hasWarned = false
 let sent = 0
@@ -90,6 +92,33 @@ let sent = 0
 /** From now on the library's messages with the user agent of this identity carry its detailed hints. */
 export function registerIdentity(identity: Identity): void {
   identities.set(identity.userAgent, identity)
+}
+
+/**
+ * From now on the messages to the browser of this page carry the hints of this identity, whatever another browser with
+ * the same user agent says. Returns false and changes nothing when the library is not as expected. Never throws.
+ */
+export function bindIdentity(page: Page, identity: Identity): boolean {
+  const connection = findSession(page)?.connection
+  if (typeof connection !== 'object' || connection === null) return false
+  bound.set(connection, identity)
+  return true
+}
+
+/**
+ * Sends the page its user agent once more, for a page that got its first one before `bindIdentity`. It goes over the
+ * library's own session: what another session sets is gone when that session is detached. Returns whether it was
+ * sent. Never throws.
+ */
+export async function sendUserAgentAgain(page: Page, userAgent: string): Promise<boolean> {
+  try {
+    const session = findSession(page)
+    if (!session) return false
+    await session.client.send(OVERRIDE, { userAgent })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -104,7 +133,8 @@ export function sentUserAgents(): number {
  * With the option `userAgent` the library tells every page, frame and worker its user agent while the browser
  * still holds it, which no public call can do. But it makes up the detailed hints from the string. This puts the
  * ones that were read into that message. Private names of the library are touched only here, in
- * `frame-sessions.ts`, in `frame-objects.ts`, in `late-objects.ts` and in `quiet-start.ts`.
+ * `frame-sessions.ts`, in `frame-objects.ts`, in `late-objects.ts` and in `quiet-start.ts`. One more of them here is
+ * `_connection` of a session, which is one object for each browser.
  *
  * One request is earlier than that message: the first one of a tab that is opened without an opener. It carries
  * empty detailed hints when the site has asked for them.
@@ -113,7 +143,7 @@ export function sentUserAgents(): number {
  * library of another shape it changes nothing and warns once.
  */
 export function sendReadHints(page: Page): boolean {
-  const prototype = findPrototype(page)
+  const prototype = findSession(page)?.prototype
   if (!prototype) {
     if (!hasWarned) log.warn('the browser library is not as expected, pages see the user agent of a window and empty detailed hints')
     hasWarned = true
@@ -126,7 +156,8 @@ export function sendReadHints(page: Page): boolean {
     if (method !== OVERRIDE) return send.apply(this, args)
     const userAgent = field(params, 'userAgent')
     if (userAgent) sent++
-    const identity = identities.get(userAgent)
+    const own = bound.get(field(this, '_connection') as object)
+    const identity = own?.userAgent === userAgent ? own : identities.get(userAgent)
     if (!identity) return send.apply(this, args)
     return send.call(this, method, { ...(params as object), userAgentMetadata: identity.userAgentMetadata }, ...rest)
   }
@@ -134,8 +165,16 @@ export function sendReadHints(page: Page): boolean {
   return true
 }
 
+interface FoundSession {
+  /** The library's own session of the page. */
+  client: SessionPrototype
+  prototype: SessionPrototype
+  /** The library's connection to the browser of the page. */
+  connection: unknown
+}
+
 /** Null when anything on the way is not as expected. */
-function findPrototype(page: Page): SessionPrototype | null {
+function findSession(page: Page): FoundSession | null {
   try {
     const connection = field(page, '_connection') as { toImpl?: unknown } | undefined
     if (typeof connection?.toImpl !== 'function') return null
@@ -144,7 +183,8 @@ function findPrototype(page: Page): SessionPrototype | null {
     const prototype: unknown = Object.getPrototypeOf(client)
     const send = field(prototype, 'send')
     // A session with a `send` of its own would not use the new one.
-    return typeof send === 'function' && field(client, 'send') === send ? (prototype as SessionPrototype) : null
+    if (typeof send !== 'function' || field(client, 'send') !== send) return null
+    return { client: client as SessionPrototype, prototype: prototype as SessionPrototype, connection: field(client, '_connection') }
   } catch {
     return null
   }

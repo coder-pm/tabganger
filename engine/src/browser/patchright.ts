@@ -8,12 +8,14 @@ import type { BrowserContext, BrowserType, CDPSession, Dialog, Download, Page } 
 import { errorFields } from '../errors.ts'
 import { unlessAborted } from '../jobs.ts'
 import { log } from '../log.ts'
+import type { BrowserKind } from '../profiles.ts'
 import { within } from '../time.ts'
 import type { BrowserDriver, BrowserSession, LaunchFailure, LaunchOptions } from './driver.ts'
 import { LaunchError } from './driver.ts'
 import { keepFrameObjects } from './frame-objects.ts'
 import { keepFrameSessions } from './frame-sessions.ts'
-import { readIdentity, registerIdentity, sendReadHints } from './identity.ts'
+import type { Identity } from './identity.ts'
+import { bindIdentity, readIdentity, registerIdentity, sendReadHints, sendUserAgentAgain } from './identity.ts'
 import { installBrowser } from './install.ts'
 import { dropLateObjects } from './late-objects.ts'
 import { closeLists, closeOrFree } from './lists.ts'
@@ -67,6 +69,11 @@ const LAST_TAB_GRACE_MS = 500
 const NO_TAB_CLOSE_MS = 1_500
 // How long the start may take that only reads what the browser says about itself.
 const IDENTITY_LIMIT_MS = 15_000
+/**
+ * How long Google Chrome may take to answer at its start. When a policy forbids remote debugging, it opens its window
+ * and never answers. The library alone would then wait for 180 seconds.
+ */
+const CHROME_START_LIMIT_MS = 20_000
 // The longest file name that macOS and Linux take, in bytes.
 const MAX_FILE_NAME = 255
 const MAX_EXTENSION = 32
@@ -128,6 +135,8 @@ type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContex
  * `userAgent` is what the browser says in place of its own. `hasHints` means that the library sends the detailed
  * hints that belong to it. Without that its option would make some up. `startsQuietly` means that the library makes
  * the first tab of a browser that starts without its first window. Without that the start would wait for one.
+ * `executablePath` is the file of Google Chrome, for a profile that runs in it. Without that the library starts its own
+ * browser.
  */
 export function launchSettings(
   options: LaunchOptions,
@@ -135,6 +144,7 @@ export function launchSettings(
   userAgent?: string,
   hasHints = false,
   startsQuietly = false,
+  executablePath?: string,
 ): { userDataDir: string; settings: ContextOptions } {
   const { headless } = options
   const ignoreDefaultArgs = [
@@ -146,8 +156,9 @@ export function launchSettings(
     userDataDir: options.userDataDir,
     settings: {
       headless,
+      ...(executablePath === undefined ? {} : { executablePath }),
       // Without it Patchright starts the headless shell, another browser that is not installed.
-      ...(headless ? { channel: 'chromium' } : {}),
+      ...(headless && executablePath === undefined ? { channel: 'chromium' } : {}),
       ...(userAgent !== undefined && hasHints ? { userAgent } : {}),
       viewport: null,
       // Off by default in Patchright. This browser holds logins and loads untrusted pages.
@@ -181,6 +192,12 @@ export function launchSettings(
   }
 }
 
+/** Where the installer of Google Chrome puts it. Null on a system where the engine does not look for it. */
+export function chromePath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === 'darwin') return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  return platform === 'linux' ? '/opt/google/chrome/chrome' : null
+}
+
 interface DriverOptions {
   browsersDir: string
   tmpDir: string
@@ -188,6 +205,10 @@ interface DriverOptions {
   downloadHost?: string
   /** How long the start may take that only reads the identity. For tests. */
   identityLimitMs?: number
+  /** The file of Google Chrome, in place of the usual one. For tests. */
+  chromePath?: string
+  /** How long Google Chrome may take to answer at its start. For tests. */
+  chromeStartLimitMs?: number
   /** Puts the detailed hints into the messages of the library. For tests. */
   sendReadHints?: (page: Page) => boolean
   /** Lets the library make the first tab of a browser that starts without its first window. For tests. */
@@ -195,8 +216,8 @@ interface DriverOptions {
 }
 
 /** What the browser would say with a window. */
-interface WindowUserAgent {
-  userAgent: string
+interface WindowIdentity {
+  identity: Identity
   /** Whether the library sends the detailed hints that belong to it. */
   hasHints: boolean
 }
@@ -206,18 +227,24 @@ export class PatchrightDriver implements BrowserDriver {
   readonly #tmpDir: string
   readonly #downloadHost: string | undefined
   readonly #identityLimitMs: number
+  readonly #chromePath: string | null
+  readonly #chromeStartLimitMs: number
   readonly #sendReadHints: (page: Page) => boolean
   readonly #startQuietly: (chromium: BrowserType) => boolean
-  /** Never rejects. Null until a start without a window needs it. */
-  #identity: Promise<WindowUserAgent | null> | null = null
-  /** The folder of the browser that only reads the identity, while it runs. */
-  #readingFolder: string | null = null
+  /** By the kind of browser. There is none until a start without a window needs it. */
+  readonly #identities = new Map<BrowserKind, Promise<WindowIdentity | null>>()
+  /** The folders of the browsers that only read the identity, while they run. */
+  readonly #readingFolders = new Map<BrowserKind, string>()
+  /** The folders of the starts that were ended. One that has not started its browser yet starts none. */
+  readonly #endedStarts = new Set<string>()
 
   constructor(options: DriverOptions) {
     this.#browsersDir = options.browsersDir
     this.#tmpDir = options.tmpDir
     this.#downloadHost = options.downloadHost
     this.#identityLimitMs = options.identityLimitMs ?? IDENTITY_LIMIT_MS
+    this.#chromePath = options.chromePath ?? chromePath()
+    this.#chromeStartLimitMs = options.chromeStartLimitMs ?? CHROME_START_LIMIT_MS
     this.#sendReadHints = options.sendReadHints ?? sendReadHints
     this.#startQuietly = options.startQuietly ?? startQuietly
   }
@@ -248,44 +275,97 @@ export class PatchrightDriver implements BrowserDriver {
       // Chromium would report this as a profile that another browser uses.
       throw new LaunchError('profile_not_writable')
     }
+    this.#endedStarts.delete(options.userDataDir)
+    const chrome = options.browser === 'chrome' ? await this.#findChrome() : undefined
     const chromium = await loadChromium(this.#browsersDir)
     await mkdir(this.#tmpDir, { recursive: true, mode: 0o700 })
-    const identity = options.headless ? await this.#windowIdentity(chromium, options) : null
+    const { identity, hasHints } = (options.headless ? await this.#windowIdentity(chromium, options, chrome) : null) ?? {}
+    // The reading can have been ended in the place of this start, which had no browser yet.
+    if (this.#endedStarts.has(options.userDataDir)) throw new LaunchError('stopped')
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
     const startsQuietly = !options.headless && this.#startQuietly(chromium)
-    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, identity?.hasHints, startsQuietly)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, hasHints, startsQuietly, chrome)
     let context: BrowserContext
     try {
-      context = await chromium.launchPersistentContext(userDataDir, settings)
+      context = await (chrome === undefined
+        ? chromium.launchPersistentContext(userDataDir, settings)
+        : this.#startChrome(chromium, userDataDir, settings, chrome))
     } catch (error) {
       await removeFolder(downloadsPath)
-      throw new LaunchError(launchFailure(error))
+      throw error instanceof LaunchError ? error : new LaunchError(launchFailure(error))
     }
-    return PatchrightSession.start(context, options, downloadsPath)
+    const [page] = context.pages()
+    const isBound = identity !== undefined && hasHints === true && page !== undefined && bindIdentity(page, identity)
+    const session = await PatchrightSession.start(context, options, downloadsPath, this.#fileOf(options.browser))
+    // The pages of the start got theirs before the browser was known. It can have been that of the other kind.
+    if (isBound) await Promise.all(context.pages().map((one) => sendUserAgentAgain(one, identity.userAgent)))
+    return session
   }
 
-  kill(userDataDir: string): void {
-    killBrowserOf(userDataDir)
-    // This start can still wait for the reading, whose browser has another folder. All profiles share it, so
-    // another one that starts in the same moment then goes on without the identity and with the warning.
-    if (this.#readingFolder !== null) killBrowserOf(this.#readingFolder)
+  kill(userDataDir: string, browser: BrowserKind): void {
+    this.#endedStarts.add(userDataDir)
+    killBrowserOf(userDataDir, this.#fileOf(browser))
+    // This start can still wait for the reading, whose browser has another folder. All profiles of the kind share it,
+    // so another one that starts in the same moment then goes on without the identity and with the warning.
+    const folder = this.#readingFolders.get(browser)
+    if (folder !== undefined) killBrowserOf(folder, this.#fileOf(browser))
   }
 
-  /** Read once for all profiles. After a failure the next start tries again. */
-  #windowIdentity(chromium: BrowserType, options: LaunchOptions): Promise<WindowUserAgent | null> {
-    this.#identity ??= this.#readIdentity(chromium, options).catch((error: unknown) => {
+  /** The file that runs in the folder of such a profile, if it is known. */
+  #fileOf(browser: BrowserKind): string | null {
+    return browser === 'chrome' ? this.#chromePath : (loaded?.executable ?? null)
+  }
+
+  async #findChrome(): Promise<string> {
+    try {
+      if (this.#chromePath === null) throw new Error('no usual place')
+      await access(this.#chromePath, constants.X_OK)
+      return this.#chromePath
+    } catch {
+      throw new LaunchError('chrome_missing')
+    }
+  }
+
+  /** Ends a Chrome that does not answer in time. */
+  async #startChrome(chromium: BrowserType, userDataDir: string, settings: ContextOptions, file: string): Promise<BrowserContext> {
+    const starting = chromium.launchPersistentContext(userDataDir, { ...settings, timeout: this.#chromeStartLimitMs })
+    try {
+      if (await within(starting, this.#chromeStartLimitMs)) return await starting
+    } catch (error) {
+      if (launchFailure(error) !== 'timeout') throw error
+    }
+    // Also after a timeout of the library, which only asks the browser to close and does not wait for its end.
+    killBrowserOf(userDataDir, file)
+    // An answer that comes after all is of no use any more.
+    starting.then((context) => context.close()).catch(() => {})
+    await within(starting.catch(() => {}), CLOSE_LIMIT_MS)
+    throw new LaunchError('chrome_no_answer')
+  }
+
+  /**
+   * Read once for all profiles of the kind. After a failure the next start tries again. Rejects only when Google Chrome
+   * did not answer in time. Another start of it would take too long for the call that waits.
+   */
+  #windowIdentity(chromium: BrowserType, options: LaunchOptions, chrome?: string): Promise<WindowIdentity | null> {
+    const { browser } = options
+    const known = this.#identities.get(browser)
+    if (known) return known
+    const reading = this.#readIdentity(chromium, options, chrome).catch((error: unknown) => {
+      this.#identities.delete(browser)
+      if (error instanceof LaunchError) throw error
       log.warn('the user agent of a browser with a window was not read, pages see HeadlessChrome', errorFields(error))
-      this.#identity = null
       return null
     })
-    return this.#identity
+    this.#identities.set(browser, reading)
+    return reading
   }
 
   /** Starts the browser for a moment with a folder of its own. */
-  async #readIdentity(chromium: BrowserType, options: LaunchOptions): Promise<WindowUserAgent> {
+  async #readIdentity(chromium: BrowserType, options: LaunchOptions, chrome?: string): Promise<WindowIdentity> {
+    const { browser } = options
     const folder = await mkdtemp(join(this.#tmpDir, 'identity-'))
     // The folder is thrown away, so the keychain of the system stays out of it.
-    const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder)
+    const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder, undefined, false, false, chrome)
     const reading = (async () => {
       const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: this.#identityLimitMs })
       try {
@@ -294,22 +374,26 @@ export class PatchrightDriver implements BrowserDriver {
         const [page] = context.pages()
         if (!identity || !page) throw new Error('the browser did not say everything')
         registerIdentity(identity)
-        return { userAgent: identity.userAgent, hasHints: this.#sendReadHints(page) }
+        return { identity, hasHints: this.#sendReadHints(page) }
       } finally {
         await context.close()
       }
     })()
-    this.#readingFolder = folder
+    this.#readingFolders.set(browser, folder)
     try {
-      if (!(await within(reading, this.#identityLimitMs))) {
+      const isInTime = await within(reading, this.#identityLimitMs).catch((error: unknown) => {
+        if (chrome === undefined || launchFailure(error) !== 'timeout') throw error
+        return false
+      })
+      if (!isInTime) {
         // Its end lets the reading fail, which closes what is left.
-        killBrowserOf(folder)
+        killBrowserOf(folder, this.#fileOf(browser))
         await within(reading.catch(() => {}), CLOSE_LIMIT_MS)
-        throw new Error('the browser does not answer')
+        throw chrome === undefined ? new Error('the browser does not answer') : new LaunchError('chrome_no_answer')
       }
       return await reading
     } finally {
-      this.#readingFolder = null
+      this.#readingFolders.delete(browser)
       await removeFolder(folder)
     }
   }
@@ -320,6 +404,8 @@ export class PatchrightSession implements BrowserSession {
   readonly pid: number | null
   readonly hasWindow: boolean
   readonly #userDataDir: string
+  /** The file of the browser that runs in the folder, if it is known. */
+  readonly #file: string | null
   readonly #downloadsDir: string
   readonly #ended: Promise<void>
   /** Settles when the browser has reported its end. Its process can still be there. */
@@ -363,11 +449,13 @@ export class PatchrightSession implements BrowserSession {
     pid: number | null,
     options: LaunchOptions,
     downloadsPath: string,
+    file: string | null,
   ) {
     this.context = context
     this.pid = pid
     this.hasWindow = !options.headless
     this.#userDataDir = options.userDataDir
+    this.#file = file
     this.#downloadsDir = options.downloadsDir
     // The context reports its end a moment before the process is gone. A new browser on the same
     // folder must wait for the process.
@@ -381,7 +469,7 @@ export class PatchrightSession implements BrowserSession {
     this.#ended = this.#exited.then(() => removeFolder(downloadsPath))
   }
 
-  static async start(context: BrowserContext, options: LaunchOptions, downloadsPath: string): Promise<PatchrightSession> {
+  static async start(context: BrowserContext, options: LaunchOptions, downloadsPath: string, file: string | null): Promise<PatchrightSession> {
     keepSessionsOf(context)
     // Listen before the first await, or an early end of the browser goes unnoticed.
     const ended = new Promise<void>((resolve) => context.once('close', () => resolve()))
@@ -392,8 +480,8 @@ export class PatchrightSession implements BrowserSession {
     // nothing leaves the dialog on screen for the user.
     const quiet = (): void => {}
     context.on('dialog', quiet)
-    const pid = await findBrowserPid(options.userDataDir)
-    const session = new PatchrightSession(context, ended, pid, options, downloadsPath)
+    const pid = await findBrowserPid(options.userDataDir, file)
+    const session = new PatchrightSession(context, ended, pid, options, downloadsPath, file)
     await Promise.race([session.#watchTargets().then(() => session.#leavePermissionsOpen()), ended])
     context.off('download', early)
     context.on('download', (download) => void session.#take(download))
@@ -502,7 +590,7 @@ export class PatchrightSession implements BrowserSession {
   kill(): void {
     // The process id may belong to another program by now.
     if (this.#gone.signal.aborted) return
-    const pid = this.pid ?? findBrowserPidNow(this.#userDataDir)
+    const pid = this.pid ?? findBrowserPidNow(this.#userDataDir, this.#file)
     if (pid !== null) killBrowser(pid)
   }
 
@@ -911,9 +999,9 @@ function cutToBytes(text: string, limit: number): string {
 }
 
 /** Patchright gives no process id for a persistent context, so it is looked up. */
-async function findBrowserPid(userDataDir: string): Promise<number | null> {
+async function findBrowserPid(userDataDir: string, file: string | null): Promise<number | null> {
   const output = await readProcesses()
-  return output === null ? null : foundPid(output, userDataDir)
+  return output === null ? null : foundPid(output, userDataDir, file)
 }
 
 /** What ps prints. Null when it can not be read. */
@@ -927,17 +1015,17 @@ async function readProcesses(psArguments = PS_ARGUMENTS): Promise<string | null>
 }
 
 /** The same without a pause, for the moments before the engine ends. */
-function findBrowserPidNow(userDataDir: string): number | null {
+function findBrowserPidNow(userDataDir: string, file: string | null): number | null {
   try {
-    return foundPid(execFileSync('ps', PS_ARGUMENTS, PS_OPTIONS), userDataDir)
+    return foundPid(execFileSync('ps', PS_ARGUMENTS, PS_OPTIONS), userDataDir, file)
   } catch (error) {
     log.warn('the process list was not read', errorFields(error))
     return null
   }
 }
 
-function foundPid(psOutput: string, userDataDir: string): number | null {
-  const pid = parseBrowserPid(psOutput, userDataDir, loaded?.executable)
+function foundPid(psOutput: string, userDataDir: string, file: string | null): number | null {
+  const pid = parseBrowserPid(psOutput, userDataDir, file)
   if (pid === null) log.warn('the browser process was not found', { profileId: basename(userDataDir) })
   return pid
 }
@@ -1014,8 +1102,8 @@ function commandOf(line: string): string {
   return line.replace(/^\s*\S+\s+\S+\s+/, '')
 }
 
-function killBrowserOf(userDataDir: string): void {
-  const pid = findBrowserPidNow(userDataDir)
+function killBrowserOf(userDataDir: string, file: string | null): void {
+  const pid = findBrowserPidNow(userDataDir, file)
   if (pid !== null) killBrowser(pid)
 }
 

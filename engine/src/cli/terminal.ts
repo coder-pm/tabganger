@@ -34,6 +34,9 @@ status                  the version, the address, the browser, the profiles,
                         the settings and the open questions
 profile list            the profiles with their state
 profile create <name>   create a profile
+profile create-chrome <name>
+                        create a profile that runs in the Google Chrome
+                        of this computer
 profile open <name>     open its window, so that you can log in by hand
 profile close <name>    close its tabs and its browser
 profile headless <name> on|off
@@ -473,13 +476,14 @@ export class Terminal {
     if (command === 'list') return this.#printProfiles()
     if (command === 'headless' || command === 'ask') return this.#onSwitch(command, name)
     if (command === 'rename') return this.#onRename(name)
-    if (command !== 'create' && command !== 'open' && command !== 'close' && command !== 'delete') {
+    if (command !== 'create' && command !== 'create-chrome' && command !== 'open' && command !== 'close' && command !== 'delete') {
       return this.#print(
-        'Type `profile list` or `profile create`, `profile open`, `profile close`, `profile headless`, `profile ask`, `profile rename` or `profile delete` with a name.',
+        'Type `profile list` or `profile create`, `profile create-chrome`, `profile open`, `profile close`, `profile headless`, `profile ask`, `profile rename` or `profile delete` with a name.',
       )
     }
     if (name === '') return this.#print(`Type the name of the profile, for example \`profile ${command} work\`.`)
     if (command === 'create') return void this.#create(name)
+    if (command === 'create-chrome') return void this.#create(name, 'chrome')
     const profile = this.#named(name)
     if (!profile) return
     if (command === 'delete') return this.#onDelete(profile, name === profile.id)
@@ -580,10 +584,15 @@ export class Terminal {
     this.#printBehind(`${first} ${this.#withCommand('Type', 'profile open', name, 'when you need the window, for example to log in.')}`)
   }
 
-  async #create(name: string): Promise<void> {
-    const reply = await this.#ask({ type: 'profiles.create', name })
+  async #create(name: string, browser?: 'chrome'): Promise<void> {
+    const reply = await this.#ask({ type: 'profiles.create', name, ...(browser ? { browser } : {}) })
     if (!reply.ok) return this.#printBehind(visible(reply.error.message))
     const { name: stored } = reply.result.profile as ProfileView
+    if (browser) {
+      return this.#printBehind(
+        this.#text`The profile ${stored} is there. It runs in the Google Chrome that is installed on this computer, with a data folder of its own. Open its window with \`profile open\` and its name to log in by hand.`,
+      )
+    }
     this.#printBehind(this.#text`The profile ${stored} is there. Open its window with \`profile open\` and its name to log in by hand.`)
   }
 
@@ -780,9 +789,9 @@ export class Terminal {
   #printProfiles(): void {
     const { profiles = [] } = this.#state ?? {}
     this.#print(profiles.length === 0 ? 'There is no profile yet. Type `profile create` and a name.' : 'Profiles:')
-    for (const { name, status, askBeforeSubmit, headless } of profiles) {
+    for (const { name, status, askBeforeSubmit, headless, browser } of profiles) {
       const asks = askBeforeSubmit ? 'asks before a form or a post is sent' : 'does not ask before a form or a post is sent'
-      this.#print(sentence(this.#width, ['- ', `: ${status}, ${asks}${headless ? ', runs without a window' : ''}`], name))
+      this.#print(sentence(this.#width, ['- ', `: ${status}, ${asks}${browser === 'chrome' ? ', in Google Chrome' : ''}${headless ? ', runs without a window' : ''}`], name))
     }
   }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Page } from 'patchright'
-import { registerIdentity, sendReadHints, sentUserAgents, windowIdentity } from '../../src/browser/identity.ts'
+import { bindIdentity, registerIdentity, sendReadHints, sendUserAgentAgain, sentUserAgents, windowIdentity } from '../../src/browser/identity.ts'
 import { captureLog } from '../helpers/log.ts'
 
 const WINDOW = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36'
@@ -143,4 +143,85 @@ test('a library of another shape keeps its messages and there is one warning', (
   assert.equal(log().split('\n').length, 2)
   // The same objects with nothing missing are taken.
   assert.equal(sendReadHints(client({ send }) as unknown as Page), true)
+})
+
+/** Browsers of one library. Each has a connection, a page and one more session, such as that of a frame. */
+function playedBrowsers(count: number) {
+  const calls: unknown[][] = []
+  class PlayedSession {
+    readonly _connection: unknown
+    constructor(connection: unknown) {
+      this._connection = connection
+    }
+    send(...args: unknown[]): Promise<void> {
+      calls.push(args)
+      return Promise.resolve()
+    }
+  }
+  const browser = (connection: unknown) => {
+    const delegate = { _mainFrameSession: { _client: new PlayedSession(connection) } }
+    const page = { _connection: { toImpl: () => ({ delegate }) } } as unknown as Page
+    return { page, client: delegate._mainFrameSession._client, other: new PlayedSession(connection) }
+  }
+  return { calls, browsers: Array.from({ length: count }, () => browser({})), browser }
+}
+
+/** An identity with this architecture that the module does not know. */
+function identityWith(userAgent: string, architecture: string) {
+  const identity = windowIdentity(userAgent, { ...hints, architecture })
+  assert.ok(identity)
+  return identity
+}
+
+test('two browsers with the same user agent each get their own hints', () => {
+  const { calls, browsers } = playedBrowsers(3)
+  const [one, two, unbound] = browsers
+  assert.ok(one && two && unbound)
+  const [first, second, listed] = ['x1', 'x2', 'x3'].map((architecture) => identityWith('same', architecture))
+  assert.ok(first && second && listed)
+  sendReadHints(one.page)
+  assert.deepEqual([bindIdentity(one.page, first), bindIdentity(two.page, second)], [true, true])
+  registerIdentity(listed)
+  for (const { client, other } of [one, two, unbound]) for (const session of [client, other]) void session.send(OVERRIDE, { userAgent: 'same' })
+  const expected = [first, first, second, second, listed, listed]
+  assert.deepEqual(calls, expected.map(({ userAgentMetadata }) => [OVERRIDE, { userAgent: 'same', userAgentMetadata }]))
+})
+
+test('a browser with an identity gets its hints only with its own user agent', () => {
+  const { calls, browsers: [one] } = playedBrowsers(1)
+  assert.ok(one)
+  sendReadHints(one.page)
+  assert.equal(bindIdentity(one.page, identityWith('bound', 'x1')), true)
+  const listed = identityWith('listed', 'x2')
+  registerIdentity(listed)
+  const messages = [[OVERRIDE, { userAgent: '' }], [OVERRIDE, {}], [OVERRIDE], [OVERRIDE, { userAgent: 'nobody' }], ['Page.enable']] as const
+  for (const args of messages) void one.other.send(...args)
+  assert.deepEqual(calls.splice(0), messages)
+  void one.other.send(OVERRIDE, { userAgent: 'listed' })
+  assert.deepEqual(calls, [[OVERRIDE, { userAgent: 'listed', userAgentMetadata: listed.userAgentMetadata }]])
+})
+
+test('a page gets its user agent once more over its own session', async () => {
+  const { calls, browsers: [one] } = playedBrowsers(1)
+  assert.ok(one)
+  sendReadHints(one.page)
+  const identity = identityWith('again', 'x1')
+  bindIdentity(one.page, identity)
+  assert.equal(await sendUserAgentAgain(one.page, 'again'), true)
+  assert.deepEqual(calls, [[OVERRIDE, { userAgent: 'again', userAgentMetadata: identity.userAgentMetadata }]])
+})
+
+test('a page of another shape takes no identity and no message', async () => {
+  const { browser } = playedBrowsers(0)
+  const identity = identityWith('other shape', 'x1')
+  const behind = (client: object): Page => ({ _connection: { toImpl: () => ({ delegate: { _mainFrameSession: { _client: client } } }) } }) as unknown as Page
+  const throwing = Object.create({ send: () => {} }, { _connection: { get: () => assert.fail('gone') } }) as object
+  for (const page of [{} as unknown as Page, behind({}), behind(throwing), { _connection: { toImpl: () => assert.fail('gone') } } as unknown as Page]) {
+    assert.deepEqual([bindIdentity(page, identity), await sendUserAgentAgain(page, 'other shape')], [false, false])
+  }
+  for (const connection of [undefined, null, 'text']) assert.equal(bindIdentity(browser(connection).page, identity), false)
+  // The page closes in between.
+  for (const send of [() => Promise.reject(new Error('closed')), () => { throw new Error('closed') }]) {
+    assert.equal(await sendUserAgentAgain(behind(Object.create({ send }) as object), 'other shape'), false)
+  }
 })

@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 import { test } from 'node:test'
 import { InstallProgress } from '../../src/browser/install.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
-import { launchFailure, launchSettings, parseBrowserPid, parseHelperPids, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
+import { chromePath, launchFailure, launchSettings, parseBrowserPid, parseHelperPids, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { loadLibrary } from '../helpers/library.ts'
 
@@ -201,7 +201,7 @@ test('a browser process that is not found is logged', (t) => {
     log += text
     return true
   })
-  new PatchrightDriver({ browsersDir: '/tmp/none', tmpDir: '/tmp/none' }).kill('/tmp/none/profiles/p_aaaaaaaaaaaa')
+  new PatchrightDriver({ browsersDir: '/tmp/none', tmpDir: '/tmp/none' }).kill('/tmp/none/profiles/p_aaaaaaaaaaaa', 'own')
   assert.match(log, /warn the browser process was not found profileId=p_aaaaaaaaaaaa\n/)
 })
 
@@ -212,6 +212,7 @@ test('the browser gets exactly these settings', () => {
     sandbox: true,
     keychain: 'mock',
     headless: false,
+    browser: 'own',
   }
   const { userDataDir, settings } = launchSettings(options, '/tmp/data/tmp/downloads-1')
   assert.equal(userDataDir, options.userDataDir)
@@ -264,6 +265,33 @@ test('the browser gets exactly these settings', () => {
     userAgent: 'Mozilla/5.0 Chrome/1',
     args: [...windowless.args, '--user-agent=Mozilla/5.0 Chrome/1'],
   })
+
+  // Google Chrome is started by its file. All the rest is the same.
+  const executablePath = '/x/Google Chrome'
+  const chromeSettings = (headless: boolean, startsQuietly: boolean): object =>
+    launchSettings({ ...options, headless, browser: 'chrome' }, '/tmp/data/tmp/downloads-1', undefined, false, startsQuietly, executablePath).settings
+  assert.deepEqual(chromeSettings(false, false), { ...settings, executablePath })
+  assert.deepEqual(chromeSettings(false, true), { ...settings, executablePath, args: [...(settings.args ?? []), '--no-startup-window'] })
+  const { channel, ...others } = windowless
+  assert.equal(channel, 'chromium')
+  for (const startsQuietly of [false, true]) assert.deepEqual(chromeSettings(true, startsQuietly), { ...others, executablePath })
+})
+
+test('Google Chrome is looked for at its usual place', () => {
+  assert.equal(chromePath('darwin'), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+  assert.equal(chromePath('linux'), '/opt/google/chrome/chrome')
+  assert.equal(chromePath('win32'), null)
+})
+
+test('the browser process is found by the file of its kind', () => {
+  const folder = '/tmp/data folder/profiles/p_aaaaaaaaaaaa'
+  const own = '/tmp/browsers/chromium-1/chrome-linux64/chrome'
+  for (const platform of ['darwin', 'linux'] as const) {
+    const chrome = chromePath(platform)
+    const ps = `  13 1 ${chrome} --user-data-dir=${folder} --no-startup-window`
+    assert.equal(parseBrowserPid(ps, folder, chrome), 13)
+    assert.equal(parseBrowserPid(ps, folder, own), null)
+  }
 })
 
 test('a launch that fails without a screen has its own reason', () => {
@@ -284,7 +312,7 @@ test('a profile folder that is not writable has its own reason', async (t) => {
   mkdirSync(userDataDir, { mode: 0o500 })
   onCleanup(t, () => chmodSync(userDataDir, 0o700))
   const driver = new PatchrightDriver({ browsersDir, tmpDir: join(browsersDir, 'tmp') })
-  await assert.rejects(driver.launch({ userDataDir, downloadsDir: browsersDir, sandbox: true, keychain: 'mock', headless: false }), {
+  await assert.rejects(driver.launch({ userDataDir, downloadsDir: browsersDir, sandbox: true, keychain: 'mock', headless: false, browser: 'own' }), {
     reason: 'profile_not_writable',
   })
 })

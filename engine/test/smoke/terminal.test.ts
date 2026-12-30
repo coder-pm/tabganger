@@ -138,7 +138,7 @@ test('the log is hidden without --verbose', async (t) => {
 test('each command at the prompt has its answer', async (t) => {
   const terminal = await startTerminal(t)
   const help = await terminal.answers('help', 'Ctrl+C')
-  for (const command of ['help', 'status', 'profile list', 'profile create <name>', 'profile open <name>', 'profile close <name>', 'profile headless <name> on\\|off\\n', 'show <n>', 'allow <n>, deny <n>', 'stop']) {
+  for (const command of ['help', 'status', 'profile list', 'profile create <name>', 'profile create-chrome <name>\\n', 'profile open <name>', 'profile close <name>', 'profile headless <name> on\\|off\\n', 'show <n>', 'allow <n>, deny <n>', 'stop']) {
     assert.match(help, new RegExp(`^${command} {2,}`, 'm'))
   }
   await terminal.answers('profile list', 'There is no profile yet. Type `profile create` and a name.\n')
@@ -160,6 +160,20 @@ test('each command at the prompt has its answer', async (t) => {
     await terminal.answers(command, `Type the number of the question, for example \`${word} 3\`.\n`)
     await terminal.answers(`${word} 4`, 'No question 4 is open.\n')
   }
+})
+
+test('the user creates a profile that runs in Google Chrome', async (t) => {
+  const terminal = await startTerminal(t)
+  const rest = 'It runs in the Google Chrome that is installed on this computer, with a data folder of its own. Open its window with `profile open` and its name to log in by hand.\n'
+  await terminal.answers('profile create-chrome work', `The profile work is there. ${rest}`)
+  await terminal.answers('profile create-chrome WORK', 'Another profile already has this name. Choose another name.\n')
+  await terminal.answers('profile create-chrome my lab', `The profile\n  | my lab\nis there. ${rest}`)
+  await terminal.answers('profile create lab-a', 'The profile lab-a is there. Open its window')
+  await terminal.answers('profile headless my lab on', 'without a window from its next start.')
+  const asks = 'stopped, asks before a form or a post is sent'
+  const list = `Profiles:\n- work: ${asks}, in Google Chrome\n-\n  | my lab\n${asks}, in Google Chrome, runs without a window\n- lab-a: ${asks}\n`
+  await terminal.answers('profile list', list)
+  assert.ok((await terminal.answers('status', 'No question is open.\n')).includes(`\n${list}`))
 })
 
 test('the user sets a profile to run without a window and back', async (t) => {

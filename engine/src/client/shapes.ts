@@ -29,7 +29,7 @@ const RESULT = z.object({
 export type ActionResult = z.infer<typeof RESULT>
 
 export const PROFILES = z.object({
-  profiles: z.array(z.object({ id: z.string().regex(PROFILE_ID), name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean(), headless: z.boolean().optional(), hasWindow: z.boolean().optional() })),
+  profiles: z.array(z.object({ id: z.string().regex(PROFILE_ID), name: z.string(), status: z.string().regex(PROFILE_STATUS), askBeforeSubmit: z.boolean(), headless: z.boolean().optional(), hasWindow: z.boolean().optional(), browser: z.string().optional() })),
 })
 export const OPENED = z.object({ tab: TAB })
 export const CONTENT = z.object({ ...PLACE, snapshot: z.string() })

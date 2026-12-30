@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { BrowserDriver, BrowserSession, LaunchOptions } from '../../src/browser/driver.ts'
+import type { BrowserKind } from '../../src/profiles.ts'
 
 type Page = Awaited<ReturnType<BrowserSession['openTab']>>
 
@@ -101,8 +102,8 @@ export class FakeDriver implements BrowserDriver {
   installed = true
   launches: LaunchOptions[] = []
   sessions: FakeSession[] = []
-  /** The profile folders whose browser was killed during its launch. */
-  kills: string[] = []
+  /** The profile folders whose browser was killed during its launch, with its kind. */
+  kills: Array<{ userDataDir: string; browser: BrowserKind }> = []
   onKill: () => void = () => {}
   onLaunch: (session: FakeSession) => void = () => {}
   beforeLaunch: () => Promise<void> = () => Promise.resolve()
@@ -132,8 +133,8 @@ export class FakeDriver implements BrowserDriver {
     return session
   }
 
-  kill(userDataDir: string): void {
-    this.kills.push(userDataDir)
+  kill(userDataDir: string, browser: BrowserKind): void {
+    this.kills.push({ userDataDir, browser })
     this.onKill()
   }
 }

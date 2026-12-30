@@ -8,6 +8,7 @@ import { LaunchError } from '../../src/browser/driver.ts'
 import type { EngineConfig } from '../../src/engine.ts'
 import { DataLock } from '../../src/lock.ts'
 import { dataPaths } from '../../src/paths.ts'
+import type { BrowserKind } from '../../src/profiles.ts'
 import { ProfileStore } from '../../src/profiles.ts'
 import type { ProfileView } from '../../src/protocol.ts'
 import { replaceToken } from '../../src/token-file.ts'
@@ -29,6 +30,11 @@ interface Setup {
 async function setup(t: TestContext, driver = new FakeDriver(), config: Partial<EngineConfig> = {}): Promise<Setup> {
   const dataDir = tempDir(t)
   return { engine: await new TestEngine(t, driver, dataDir, config).start(), driver, dataDir }
+}
+
+async function createKind(engine: TestEngine, browser: BrowserKind): Promise<string> {
+  const { profile } = await engine.ok({ type: 'profiles.create', name: browser, browser })
+  return (profile as ProfileView).id
 }
 
 /** A gate that holds a fake launch until the test opens it. */
@@ -188,6 +194,22 @@ test('a computer without a screen is named in the answer and in the log', async 
   assert.match(log(), /the browser did not start.* reason=no_display/)
 })
 
+for (const [reason, text] of [
+  ['chrome_missing', 'This profile runs in Google Chrome, which is not installed on this computer. Install Google Chrome, or use a profile that runs in the browser of Tabganger.'],
+  ['chrome_no_answer', 'Google Chrome started and did not answer Tabganger. A policy of a company or of an administrator can forbid this. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger.'],
+] as const) {
+  test(`a start of Google Chrome that fails says what to do: ${reason}`, async (t) => {
+    const { engine, driver } = await setup(t)
+    const profileId = await createKind(engine, 'chrome')
+    const log = captureLog(t)
+    driver.beforeLaunch = () => Promise.reject(new LaunchError(reason))
+    assert.equal(await engine.fails({ type: 'profile.open', profileId }, 'browser_launch_failed'), text)
+    assert.match(log(), new RegExp(`the browser did not start.* reason=${reason}`))
+    // Nothing is started in its place.
+    assert.deepEqual(driver.launches.map(({ browser }) => browser), ['chrome'])
+  })
+}
+
 /** A profile without a window in which an agent has opened a tab. The browser closes only when the test ends it. */
 async function windowless(t: TestContext): Promise<Setup & { profileId: string; openTab: () => Promise<unknown> }> {
   const driver = new FakeDriver()
@@ -317,6 +339,37 @@ test('a profile can not be opened before the browser is downloaded', async (t) =
   assert.equal(driver.launches.length, 0)
 })
 
+test('a profile in Google Chrome starts while the own browser is missing, downloads or failed to download', async (t) => {
+  const driver = new FakeDriver()
+  driver.installed = false
+  const { passed, open } = gate()
+  driver.onInstall = async () => {
+    await passed()
+    throw new Error('no network')
+  }
+  const { engine } = await setup(t, driver)
+  const [own, chrome] = [await createKind(engine, 'own'), await createKind(engine, 'chrome')]
+  const openBoth = async (status: string): Promise<void> => {
+    assert.equal(engine.state.browser.status, status)
+    const before = driver.launches.length
+    await engine.ok({ type: 'profile.open', profileId: chrome })
+    await engine.ok({ type: 'profile.close', profileId: chrome })
+    await engine.fails({ type: 'profile.open', profileId: own }, 'browser_missing')
+    assert.deepEqual(driver.launches.slice(before).map(({ browser }) => browser), ['chrome'])
+  }
+  await openBoth('missing')
+  await engine.ok({ type: 'browser.install' })
+  await openBoth('installing')
+  // A start of Chrome that fails says nothing about the own browser, whose download goes on.
+  driver.beforeLaunch = () => Promise.reject(new LaunchError('unknown'))
+  await engine.fails({ type: 'profile.open', profileId: chrome }, 'browser_launch_failed')
+  assert.equal(engine.state.browser.status, 'installing')
+  driver.beforeLaunch = () => Promise.resolve()
+  open()
+  await waitFor('the download to fail', () => engine.state.browser.status !== 'installing')
+  await openBoth('failed')
+})
+
 test('a second install joins the first and the state follows the progress', async (t) => {
   const driver = new FakeDriver()
   driver.installed = false
@@ -409,19 +462,21 @@ test('stop kills a browser that does not close and is then clean', async (t) => 
   await assertLockFree(dataDir, true)
 })
 
-test('stop kills a browser whose launch does not return', async (t) => {
-  const { engine, driver, dataDir } = await setup(t, undefined, { closeLimitMs: 100 })
-  const profileId = await engine.create('work')
-  driver.beforeLaunch = () =>
-    new Promise((_resolve, reject) => {
-      driver.onKill = () => reject(new LaunchError('unknown'))
-    })
-  const opening = engine.fails({ type: 'profile.open', profileId }, 'shutting_down')
-  await sleep(0)
-  assert.equal(await engine.engine.stop(), true)
-  await opening
-  assert.deepEqual(driver.kills, [join(dataDir, 'profiles', profileId)])
-})
+for (const browser of ['own', 'chrome'] as const) {
+  test(`stop kills a browser whose launch does not return: ${browser}`, async (t) => {
+    const { engine, driver, dataDir } = await setup(t, undefined, { closeLimitMs: 100 })
+    const profileId = await createKind(engine, browser)
+    driver.beforeLaunch = () =>
+      new Promise((_resolve, reject) => {
+        driver.onKill = () => reject(new LaunchError('unknown'))
+      })
+    const opening = engine.fails({ type: 'profile.open', profileId }, 'shutting_down')
+    await sleep(0)
+    assert.equal(await engine.engine.stop(), true)
+    await opening
+    assert.deepEqual(driver.kills, [{ userDataDir: join(dataDir, 'profiles', profileId), browser }])
+  })
+}
 
 test('stop waits for a running delete before it frees the lock', async (t) => {
   const { engine, dataDir } = await setup(t)
