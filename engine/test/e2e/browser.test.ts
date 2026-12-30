@@ -352,10 +352,11 @@ async function openTwoTabs(t: TestContext): Promise<Watched> {
 }
 
 /**
- * The helper process that the tests stop. Where the browser runs with its sandbox, the system ends the page processes
- * together with the browser, whatever state they are in. The process for graphics is left everywhere.
+ * The helper process that the tests stop. On Linux the system ends the page processes together with a browser that
+ * runs with its sandbox, whatever state they are in, so there it is the process for graphics, which is left. On
+ * macOS a browser does not end while its process for graphics stands still, so there it is the page processes.
  */
-const STANDS_STILL = 'gpu-process'
+const STANDS_STILL = process.platform === 'darwin' ? 'renderer' : 'gpu-process'
 
 /** Stops the processes of the profile that have this type. Returns those of them that are still there. */
 function freeze(t: TestContext, { processes }: Watched, type: string): () => string[] {
