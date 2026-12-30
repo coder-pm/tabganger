@@ -67,6 +67,30 @@ test('a form is sent once after the user allowed it', async (t) => {
   assert.equal(acting.questions.length, 4)
 })
 
+for (const [what, prepare] of [
+  ['closes the tab', (_acting, page) => Promise.resolve(() => page.close())],
+  [
+    'quits the browser',
+    async ({ engine, profileId }) => {
+      const browser = await engine.context(profileId).browser()?.newBrowserCDPSession()
+      assert.ok(browser)
+      // The answer can be lost with the browser.
+      return () => browser.send('Browser.close').catch(() => {})
+    },
+  ],
+] as Array<[string, (acting: Acting, page: Page) => Promise<() => Promise<unknown>>]>) {
+  test(`a user who says no to a form and then ${what} is still heard`, async (t) => {
+    const acting = await startActing(t)
+    const page = await acting.open('/submit/kinds')
+    const end = await prepare(acting, page)
+    const denied = acting.formFails(403, 'approval_denied', { fields: FIELDS, submit: true })
+    // The engine has taken the no when this is over. The call still cleans up then.
+    await answerNext(acting, false)
+    await Promise.all([end(), denied])
+    assert.deepEqual(acting.site.posts, [])
+  })
+}
+
 test('Enter sends a form whose button is missing or can not be seen', async (t) => {
   const acting = await startActing(t)
   for (const [n, hide] of ['', `.insertAdjacentHTML('beforeend', '<button name="from" value="hidden" style="display:none"></button>')`].entries()) {

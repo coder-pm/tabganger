@@ -1,3 +1,4 @@
+import type { ApiErrorCode } from './api/errors.ts'
 import { ApiError, EndedError } from './api/errors.ts'
 
 /** The client of the MCP server knows these words. */
@@ -77,6 +78,12 @@ export type Step = <T>(work: () => Promise<T>) => Promise<T>
 
 export type Later = (rest: Promise<unknown>) => void
 
+/**
+ * The user said no. A call answers this also when its tab closes right after: it was true before that and tells the
+ * agent more. An agent that only hears of a closed tab opens the page again and asks the user the same again.
+ */
+const USER_SAID_NO: ApiErrorCode = 'approval_denied'
+
 interface Ending {
   /** Why the queue ends. Never rejects. */
   reason: Promise<ApiError>
@@ -96,7 +103,7 @@ function withFacts(reason: unknown, error: unknown): unknown {
 /** The jobs of one tab, one after another. Two at once would mix their mouse and key events. */
 export class JobQueue {
   readonly #closed = new AbortController()
-  /** Fires when the queue begins to end. */
+  /** Fires in `closing()` only. `close()` leaves it alone. */
   readonly #leaving = new AbortController()
   /** Set from the moment that the queue is ending. */
   #ending: Ending | null = null
@@ -109,6 +116,10 @@ export class JobQueue {
    */
   run<T>(job: Job, work: (step: Step, signal: AbortSignal, later: Later) => Promise<T>): Promise<T> {
     const over = AbortSignal.any([job.signal, this.#closed.signal])
+    // Without a listener Node works out the reason only when it is asked for and then takes the first signal in the
+    // list that has fired, even when another one fired before it.
+    const listener = (): void => {}
+    over.addEventListener('abort', listener, { once: true })
     const signal = AbortSignal.any([over, this.#leaving.signal])
     /** Also comes with the end of the job, which does not wait for the reason of the queue. */
     const whyOver = async ({ reason, late }: Ending): Promise<unknown> => {
@@ -142,10 +153,15 @@ export class JobQueue {
         })
       })
       .catch(async (error: unknown) => {
+        if (error instanceof ApiError && error.code === USER_SAID_NO) throw error
         // It can come from outside of a step.
         throw this.#ending ? withFacts(await whyOver(this.#ending), error) : error
       })
-    this.#last = Promise.allSettled([previous, running]).then(() => rest)
+    this.#last = Promise.allSettled([previous, running]).then(() => {
+      // Node keeps a signal with a listener for as long as the queue is there.
+      over.removeEventListener('abort', listener)
+      return rest
+    })
     return running
   }
 

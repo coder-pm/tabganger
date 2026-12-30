@@ -207,6 +207,8 @@ test('an error from outside of a step becomes the reason of a queue that is endi
   for (const [what, fail, details] of [
     ['a plain error', () => new Error('its own'), {}],
     ['the reason of the signal', (signal) => signal.reason as Error, {}],
+    // The tab that closes can itself be why the form could not go.
+    ['a yes of the user that could not be used', () => new ApiError('approval_stale', 'Nothing was sent.'), {}],
     ['after a form', () => failed.afterSubmit(), { index: 1, results: [{}], happened, submitted: true }],
     ['after a request', () => failed.afterMaybeSending(), { index: 1, results: [{}], happened, mayHaveSent: true }],
   ] as Array<[string, (signal: AbortSignal) => Error, object]>) {
@@ -230,6 +232,49 @@ test('an error from outside of a step becomes the reason of a queue that is endi
     assert.deepEqual(error.details, details, what)
     job.end()
   }
+})
+
+test('a reason that was known before the time of the job was up stays the answer', async () => {
+  const reason = new ApiError('browser_ended', 'ended')
+  for (const [what, end] of [
+    ['closing', (queue) => queue.closing(Promise.resolve(reason), LATE)],
+    ['close', (queue) => queue.close(reason)],
+  ] as Array<[string, (queue: JobQueue) => void]>) {
+    const queue = new JobQueue()
+    const job = new Job(caller(), 40)
+    const begun = Promise.withResolvers<void>()
+    const work = queue.run(job, async (step) => {
+      begun.resolve()
+      // Outside of a step until the time is up.
+      await unlessAborted(NEVER, job.signal).catch(() => {})
+      await step(() => Promise.resolve())
+    })
+    const ended = assert.rejects(work, (error) => error === reason, what)
+    // Without a timer, so that the time of the job can't be up here, however slow the computer is.
+    await begun.promise
+    assert.equal(job.signal.aborted, false)
+    end(queue)
+    await ended
+    assert.equal(job.outOfTime?.code, 'timeout', what)
+  }
+})
+
+test('a no of the user stays the answer of a queue that is ending', async () => {
+  const queue = new JobQueue()
+  const job = new Job(caller(), 5_000)
+  const denied = new ApiError('approval_denied', 'no')
+  const [begun, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const work = queue.run(job, async () => {
+    begun.resolve()
+    await go.promise
+    throw denied
+  })
+  const ended = assert.rejects(work, (error) => error === denied)
+  await begun.promise
+  queue.closing(Promise.resolve(new ApiError('browser_ended', 'ended')), LATE)
+  go.resolve()
+  await ended
+  job.end()
 })
 
 test('the first end of a queue counts', async () => {

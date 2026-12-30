@@ -668,6 +668,20 @@ test('an earlier moment without a tab does not hide that the browser ended', asy
   assert.equal(engine.driver.launches, 1)
 })
 
+test('a tab of the user that comes and goes starts the time without a tab anew', async (t) => {
+  const { engine, profileId } = await setup(t)
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  await Promise.all(context.pages().map((page) => page.close()))
+  // The engine closes a browser that was without a tab for 1.5 seconds.
+  await sleep(1_000)
+  await (await context.newPage()).close()
+  const closed = performance.now()
+  await sleep(1_000)
+  assert.equal(engine.profile(profileId)?.status, 'running')
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', closed + 2_500 - performance.now())
+})
+
 test('every kind of call says that the browser ended, also when that is known late', async (t) => {
   const all = await setup(t)
   const { engine, agent, site, profileId, page, shown } = all
