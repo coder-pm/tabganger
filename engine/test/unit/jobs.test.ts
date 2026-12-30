@@ -146,10 +146,17 @@ test('a queue that is ending starts no further step and no waiting job', async (
 test('a job whose time is up does not wait for the reason of a queue that is ending', async () => {
   const queue = new JobQueue()
   const job = new Job(caller(), 40)
-  const go = Promise.withResolvers<void>()
-  const work = queue.run(job, (step) => step(() => go.promise))
+  const [begun, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const work = queue.run(job, (step) =>
+    step(() => {
+      begun.resolve()
+      return go.promise
+    }),
+  )
   const ended = assert.rejects(work, (error) => error === LATE)
-  await sleep(5)
+  // Without a timer, so that the time of the job can't be up here, however slow the computer is.
+  await begun.promise
+  assert.equal(job.signal.aborted, false)
   queue.closing(NEVER, LATE)
   go.resolve()
   await ended

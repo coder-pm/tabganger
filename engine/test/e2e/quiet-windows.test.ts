@@ -60,16 +60,16 @@ async function onBrowserCall(t: TestContext, hook: BrowserHook): Promise<void> {
   })
 }
 
-/** Closes the next tab as soon as the browser reports it. */
-async function closeNextTab(context: BrowserContext): Promise<void> {
+/** Closes the next tab, or this many of them, as soon as the browser reports it. */
+async function closeNextTab(context: BrowserContext, count = 1): Promise<void> {
   const browser = await context.browser()?.newBrowserCDPSession()
   assert.ok(browser)
   // The tabs that are there are reported before the answer.
   await browser.send('Target.setDiscoverTargets', { discover: true })
-  let isDone = false
+  let left = count
   browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
-    if (isDone || type !== 'page') return
-    isDone = true
+    if (left === 0 || type !== 'page') return
+    left--
     browser.send('Target.closeTarget', { targetId }).catch(() => {})
   })
 }
@@ -287,6 +287,24 @@ for (const [how, isFirst, holdMs] of [
   })
 }
 
+test('new tabs that are closed at once do not hold the calls behind them', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  await closeNextTab(context, 4)
+  const started = Date.now()
+  const calls = Array.from({ length: 8 }, async (_, n) => {
+    const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/?n=${n}` } })
+    return { status, ms: Date.now() - started }
+  })
+  const answers = await Promise.all(calls)
+  assert.deepEqual(answers.map(({ status }) => status).sort(), [201, 201, 201, 201, 404, 404, 404, 404])
+  assert.ok(Math.max(...answers.map(({ ms }) => ms)) < 3_000, JSON.stringify(answers))
+  assert.equal(context.pages().length, 5)
+  assert.equal(engine.driver.launches, 1)
+})
+
 test('a browser that the user quits while a tab is made is started again', async (t) => {
   const all = await setupCaptures(t)
   const { engine, agent, site, profileId } = all
@@ -318,6 +336,30 @@ test('a browser that reports its end some time after it closed its tabs is start
     if (type === 'page') quit(targetId).catch(() => {})
   })
   const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(status, 201)
+  assert.equal(engine.driver.launches, 2)
+})
+
+test('a browser whose other tab closes a moment after the new one and that reports its end later is started again', async (t) => {
+  const all = await setupCaptures(t)
+  const { engine, agent, site, profileId } = all
+  await openWindow(all)
+  const context = engine.context(profileId)
+  const user = firstTab(context)
+  const browser = await context.browser()?.newBrowserCDPSession()
+  assert.ok(browser)
+  await closeNextTab(context)
+  const quit = async (): Promise<void> => {
+    const page = await context.waitForEvent('page')
+    await waitFor('the end of the new tab', () => page.isClosed())
+    // The engine knows of the closed tab by now while the other one is still open.
+    await sleep(20)
+    assert.equal(context.pages().length, 1)
+    await user.close()
+    await sleep(400)
+    await browser.send('Browser.close').catch(() => {})
+  }
+  const [{ status }] = await Promise.all([agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } }), quit()])
   assert.equal(status, 201)
   assert.equal(engine.driver.launches, 2)
 })
@@ -373,6 +415,33 @@ test('the tab that replaces the last one can be closed at once', async (t) => {
   assert.deepEqual(context.pages(), [])
   assert.deepEqual(await agent.tabs('work'), [])
 })
+
+for (const [when, moment] of [
+  ['300 ms after the call', () => sleep(300)],
+  [
+    'as soon as that tab is closed',
+    async (context) => {
+      const page = await context.waitForEvent('page')
+      await waitFor('the end of the new tab', () => page.isClosed())
+    },
+  ],
+] as Array<[string, (context: BrowserContext) => Promise<unknown>]>) {
+  test(`the last tab closes when the tab that replaces it is closed at once and the profile closes ${when}`, async (t) => {
+    const all = await setupCaptures(t)
+    const { engine, agent, site, profileId } = all
+    await openWindow(all)
+    const { id } = await agent.openTab('work', `${site.url}/`)
+    const context = engine.context(profileId)
+    await firstTab(context).close()
+    await closeNextTab(context)
+    const reached = moment(context)
+    const closing = agent.call('DELETE', `/tabs/${id}`)
+    await reached
+    await engine.ok({ type: 'profile.close', profileId })
+    const { status, body } = await closing
+    assert.equal(status, 204, JSON.stringify(body))
+  })
+}
 
 for (const isMovedLater of [false, true]) {
   const when = isMovedLater ? 'moved after the tabs were made' : 'moved before'

@@ -40,13 +40,13 @@ const CLOSE_ASK_MS = 3_000
 const HAS_END_SIGNAL = process.platform !== 'win32'
 /**
  * How long the making of a new tab waits for news that is on its way: that the tab is gone, or that a browser which
- * refused it has ended.
+ * refused it or closed it has ended.
  */
 const ENDED_MS = 100
 /**
  * How long a tab that closed without the engine waits for the news that its browser has ended, also a new one that
- * came back closed. A browser that the user quits closes its tabs first and reports its end later, up to 0.4 seconds
- * later on a Mac and 0.6 seconds later on a computer with a lot to do.
+ * came back closed when no other tab is open. A browser that the user quits closes its tabs first and reports its end
+ * later, up to 0.4 seconds later on a Mac and 0.6 seconds later on a computer with a lot to do.
  */
 const QUIT_MS = 1_000
 // How long the browser may take to end by itself after its last tab was closed, before it is asked for a new one.
@@ -435,7 +435,12 @@ export class PatchrightSession implements BrowserSession {
       if (!(await within(this.#replaceLastTab(page), CLOSE_TAB_LIMIT_MS))) throw new Error('the browser does not answer')
     })
     this.#replacing = replaced.catch(() => {})
-    await replaced
+    try {
+      await replaced
+    } catch (error) {
+      // The tab goes with the browser then.
+      if (!this.#closing) throw error
+    }
     if (this.#closing) return
     if (!(await this.#closePages([page], CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
   }
@@ -586,8 +591,13 @@ export class PatchrightSession implements BrowserSession {
       return page
     }
     const page = await coming.finally(() => browser.off('Target.targetDestroyed', note))
+    if (!page.isClosed()) return page
     // A browser that ends closes its tabs too. After an error the caller starts another one.
-    if (page.isClosed() && ((await within(this.#over, QUIT_MS)) || this.isClosing)) throw new Error('the browser has ended')
+    let hasEnded = await within(this.#over, ENDED_MS)
+    // A quit closes all tabs, so a browser that still has one lives. Every other call that opens a tab in the
+    // profile waits for this one.
+    if (!hasEnded && this.context.pages().length === 0) hasEnded = await within(this.#over, QUIT_MS - ENDED_MS)
+    if (hasEnded || this.isClosing) throw new Error('the browser has ended')
     return page
   }
 

@@ -129,16 +129,21 @@ test('a browser that goes on without a window is closed after its last tab', asy
   await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
   assert.equal(isAlive(pid), false)
 
-  // At any moment of the end the profile opens, in the old browser or in a new one.
-  for (const ms of [300, 450, 500, 550, 600, 700]) {
+  // At any moment of the end the profile opens, in the old browser or in a new one. The engine closes the old one
+  // 1.5 seconds after its last tab.
+  const started: number[] = []
+  for (const ms of [300, 1_300, 1_450, 1_480, 1_500, 1_520, 1_550, 1_600, 1_700]) {
     await engine.ok({ type: 'profile.open', profileId })
     await firstTab(engine.context(profileId)).close()
     await sleep(ms)
+    const before = engine.driver.launches
     await engine.ok({ type: 'profile.open', profileId })
+    started.push(engine.driver.launches - before)
     await sleep(700)
     assert.equal(engine.profile(profileId)?.status, 'running', `${ms} ms`)
     await firstTab(engine.context(profileId)).goto('about:blank')
   }
+  assert.deepEqual([started.at(0), started.at(-1)], [0, 1], started.join())
 })
 
 for (const keeps of [false, true]) {
@@ -221,10 +226,11 @@ test('a private window of the user keeps the browser while its page loads', asyn
   const browser = await context.browser()?.newBrowserCDPSession()
   assert.ok(browser)
   const { browserContextId } = await browser.send('Target.createBrowserContext')
-  const { targetId } = await browser.send('Target.createTarget', { url: `${site.url}/slow?ms=3000`, browserContextId })
+  const { targetId } = await browser.send('Target.createTarget', { url: `${site.url}/slow?ms=8000`, browserContextId })
   await firstTab(context).close()
   assert.equal(context.pages().length, 0)
-  await sleep(1_500)
+  // Clearly longer than the 1.5 seconds after which the engine closes a browser without a tab.
+  await sleep(2_500)
   assert.equal(engine.profile(profileId)?.status, 'running')
   // It never got its first answer. The browser is closed all the same.
   await browser.send('Target.closeTarget', { targetId })

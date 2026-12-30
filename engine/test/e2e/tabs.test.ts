@@ -399,9 +399,11 @@ test('the profile stops after the user closed the last tab and a new tab starts 
   const calling = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
   const last = await shown('/never')
   for (const page of engine.context(profileId).pages()) if (page !== last) await page.close()
+  const started = Date.now()
   await last.close()
   await calling
   await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped')
+  assert.ok(Date.now() - started < 3_000, `${Date.now() - started} ms`)
   await agent.openTab('work', `${site.url}/`)
   assert.equal(engine.driver.launches, 2)
 })
@@ -637,16 +639,18 @@ for (const [what, errorStatus, code, end] of [
   })
 }
 
-test('a browser that reports its end long after it closed its tabs ends their calls as one that ended', async (t) => {
-  const all = await setup(t)
-  const { agent, site, shown } = all
-  const { id } = await agent.openTab('work', `${site.url}/`)
-  const { id: other } = await agent.openTab('work', `${site.url}/`)
-  const call = (tabId: string, path: string) => agent.fails(502, 'browser_ended', 'POST', `/tabs/${tabId}/navigate`, { body: { url: site.url + path } })
-  const calls = [call(id, '/never'), call(other, '/never?n=2')]
-  await Promise.all([shown('/never'), shown('/never?n=2')])
-  await Promise.all([quitLate(all, 600), ...calls])
-})
+for (const lateMs of [600, 750]) {
+  test(`a browser that reports its end ${lateMs} ms after it closed its tabs ends their calls as one that ended`, async (t) => {
+    const all = await setup(t)
+    const { agent, site, shown } = all
+    const { id } = await agent.openTab('work', `${site.url}/`)
+    const { id: other } = await agent.openTab('work', `${site.url}/`)
+    const call = (tabId: string, path: string) => agent.fails(502, 'browser_ended', 'POST', `/tabs/${tabId}/navigate`, { body: { url: site.url + path } })
+    const calls = [call(id, '/never'), call(other, '/never?n=2')]
+    await Promise.all([shown('/never'), shown('/never?n=2')])
+    await Promise.all([quitLate(all, lateMs), ...calls])
+  })
+}
 
 test('an earlier moment without a tab does not hide that the browser ended', async (t) => {
   const all = await setup(t)
