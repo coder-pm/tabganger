@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, sep } from 'node:path'
 import { test } from 'node:test'
 import { InstallProgress } from '../../src/browser/install.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
-import { launchFailure, launchSettings, parseBrowserPid, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
+import { launchFailure, launchSettings, parseBrowserPid, parseHelperPids, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { loadLibrary } from '../helpers/library.ts'
 
@@ -138,6 +138,26 @@ test('the file of the browser is known when ps does not print its path as it is'
     const ps = [line(5, 'grep'), line(6, `${printed}/other/browsers/chrome`), line(13, `${printed}/browsers/chrome`)]
     assert.equal(parseBrowserPid(ps.join('\n'), '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa', file), 13)
   }
+})
+
+test('the helper processes of a browser are found by its folder', () => {
+  const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
+  const line = (pid: number, path: string, rest = '--type=renderer', file = '/x/chrome') =>
+    `  ${pid} 1 ${file} ${rest} --user-data-dir=${path} --lang=en`
+  for (const printed of ['/tmp/Zo\u00eb', '/tmp/Zo\\303\\253', '/tmp/Zo??']) {
+    const ps = [
+      line(11, `${printed}/profiles/p_aaaaaaaaaaaa`),
+      line(12, `${printed}/profiles/p_aaaaaaaaaaaa`, '--type=gpu-process', '/x/Helper (GPU)'),
+      line(13, `${printed}/profiles/p_aaaaaaaaaaaa`, ''),
+      line(14, `${printed}/profiles/p_bbbbbbbbbbbb`),
+      '  15 1 /x/other --type=renderer',
+    ]
+    assert.deepEqual(parseHelperPids(ps.join('\n'), folder), [11, 12])
+  }
+  // The same profile in a copied data folder. Only the exact folder tells which one is meant.
+  const both = [line(11, '/tmp/Zo??/profiles/p_aaaaaaaaaaaa'), line(12, '/tmp/copy/profiles/p_aaaaaaaaaaaa')]
+  assert.deepEqual(parseHelperPids(both.join('\n'), folder), [])
+  assert.deepEqual(parseHelperPids([...both, line(16, folder)].join('\n'), folder), [16])
 })
 
 test('a browser process that is not found is logged', (t) => {

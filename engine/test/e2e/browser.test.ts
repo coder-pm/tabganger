@@ -319,6 +319,188 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   assert.equal(await firstTab(next).evaluate(`localStorage.getItem('fresh')`), 'kept')
 })
 
+/** What the log says about helper processes that were left after their browser. */
+const LEFT = 'processes of a browser that were left after its end are ended'
+const NO_SIGNAL = process.platform === 'win32' && 'a signal on Windows ends a process at once, so the engine sends none there'
+
+interface Watched {
+  engine: Awaited<ReturnType<typeof startLiveEngine>>
+  dataDir: string
+  profileId: string
+  siteUrl: string
+  /** Lines of ps for the processes of the profile. */
+  processes: () => string[]
+}
+
+/** A profile with a window and two tabs on the test site. */
+async function openTwoTabs(t: TestContext): Promise<Watched> {
+  const site = await startSite()
+  onCleanup(t, () => site.close())
+  const root = tempDir(t)
+  const dataDir = join(root, 'data')
+  // A browser that ends by the signal leaves its own temporary files. Here they go with the test's folder.
+  const tmp = join(root, 't')
+  mkdirSync(tmp)
+  setEnvironment(t, { TMPDIR: tmp })
+  const engine = await startLiveEngine(t, dataDir)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  for (const page of [firstTab(context), await context.newPage()]) await page.goto(`${site.url}/`)
+  return { engine, dataDir, profileId, siteUrl: site.url, processes: () => processesWith(join(dataDir, 'profiles', profileId)) }
+}
+
+/** Stops the processes of the profile that have this type. Returns those of them that are still there. */
+function freeze(t: TestContext, { processes }: Watched, type: string): () => string[] {
+  const pidOf = (line: string): number => Number.parseInt(line, 10)
+  const frozen = new Set(processes().filter((line) => line.includes(` --type=${type} `)).map(pidOf))
+  const left = (): string[] => processes().filter((line) => frozen.has(pidOf(line)))
+  // A process that is stopped can't end by itself.
+  onCleanup(t, () => {
+    for (const line of left()) process.kill(pidOf(line), 'SIGKILL')
+  })
+  for (const pid of frozen) process.kill(pid, 'SIGSTOP')
+  assert.ok(frozen.size > 0, processes().join('\n'))
+  return left
+}
+
+/** Closes the profile and returns how long that took. */
+async function closeTimed({ engine, profileId }: Watched): Promise<number> {
+  const started = Date.now()
+  await engine.ok({ type: 'profile.close', profileId })
+  return Date.now() - started
+}
+
+const linesWith = (log: string, text: string): string[] => log.split('\n').filter((line) => line.includes(text))
+
+/** Gives the site a cookie that lasts and an item in its storage. */
+async function keepSomething({ engine, profileId, siteUrl }: Watched): Promise<void> {
+  const context = engine.context(profileId)
+  await context.addCookies([{ name: 'fresh', value: 'kept', url: siteUrl, expires: Math.floor(Date.now() / 1_000) + 3_600 }])
+  await firstTab(context).evaluate(`localStorage.setItem('fresh', 'kept')`)
+}
+
+async function assertKept(engine: Watched['engine'], { profileId, siteUrl }: Watched): Promise<void> {
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  const cookies = await context.cookies(siteUrl)
+  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']])
+  await firstTab(context).goto(`${siteUrl}/`)
+  assert.equal(await firstTab(context).evaluate(`localStorage.getItem('fresh')`), 'kept')
+}
+
+/** The first tab answers, so its page process is there. */
+async function assertAnswers(engine: Watched['engine'], profileId: string): Promise<void> {
+  const answer = firstTab(engine.context(profileId)).evaluate('1 + 1')
+  assert.equal(await Promise.race([answer, sleep(5_000, 'no answer', { ref: false })]), 2)
+}
+
+test('a browser that ends by the signal leaves no page process that stands still', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  await keepSomething(watched)
+  const left = freeze(t, watched, 'renderer')
+  const count = left().length
+  const log = captureLog(t)
+  watched.engine.context(watched.profileId).close = () => new Promise(() => {})
+  const took = await closeTimed(watched)
+  const atOnce = left().length
+  assert.ok(took > 2_500 && took < 7_000, `${took} ms`)
+  assert.equal(linesWith(log(), SIGNALLED).length, 1, log())
+  assert.ok(!log().includes('is killed'), log())
+  assert.equal(atOnce, count)
+  await waitFor('every process of the profile to end', () => watched.processes().length === 0, 5_000)
+  await waitFor('the line in the log', () => log().includes(LEFT), 1_000)
+  const lines = linesWith(log(), LEFT)
+  assert.equal(lines.length, 1, log())
+  assert.ok(lines[0]?.endsWith(` warn ${LEFT} count=${count}`), lines[0])
+  await assertKept(watched.engine, watched)
+})
+
+test('a browser that ends when it is asked gets no signal and leaves no page process that stands still', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  const left = freeze(t, watched, 'renderer')
+  const count = left().length
+  const log = captureLog(t)
+  const took = await closeTimed(watched)
+  const atOnce = left().length
+  assert.ok(took > 2_500 && took < 7_000, `${took} ms`)
+  assert.ok(!log().includes(SIGNALLED), log())
+  assert.ok(!log().includes('is killed'), log())
+  assert.equal(atOnce, count)
+  await waitFor('every process of the profile to end', () => watched.processes().length === 0, 5_000)
+})
+
+test('a profile that opens again at once keeps its new browser while the old one is cleaned up', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  const { engine, profileId } = watched
+  const left = freeze(t, watched, 'renderer')
+  engine.context(profileId).close = () => new Promise(() => {})
+  await closeTimed(watched)
+  assert.ok(left().length > 0)
+  await engine.ok({ type: 'profile.open', profileId })
+  await sleep(4_000)
+  assert.deepEqual(left(), [])
+  await assertAnswers(engine, profileId)
+  assert.ok(watched.processes().some((line) => line.includes(' --type=')))
+})
+
+test('a profile that opens again while its old browser is still closing keeps its new browser', { skip: NO_SIGNAL }, async (t) => {
+  await keepWithoutWindow(t)
+  const watched = await openTwoTabs(t)
+  const { engine, profileId } = watched
+  for (const page of engine.context(profileId).pages()) await page.close()
+  // The session closes a browser without a tab by itself, so the next open does not wait for the end of that close.
+  freeze(t, watched, 'gpu-process')
+  await waitFor('the profile to stop', () => engine.profile(profileId)?.status === 'stopped', 5_000)
+  await engine.ok({ type: 'profile.open', profileId })
+  await sleep(6_000)
+  await assertAnswers(engine, profileId)
+})
+
+test('a helper process that ends a moment after its browser is not killed', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  const left = freeze(t, watched, 'utility --utility-sub-type=network.mojom.NetworkService')
+  const log = captureLog(t)
+  watched.engine.context(watched.profileId).close = () => new Promise(() => {})
+  await closeTimed(watched)
+  await sleep(1_000)
+  assert.equal(left().length, 1, log())
+  for (const line of left()) process.kill(Number.parseInt(line, 10), 'SIGCONT')
+  await waitFor('every process of the profile to end', () => watched.processes().length === 0, 5_000)
+  // Longer than a helper process may take.
+  await sleep(2_500)
+  assert.ok(!log().includes(LEFT), log())
+})
+
+for (const [what, close] of [
+  ['fails', () => Promise.reject(new Error('no answer'))],
+  ['settles', () => Promise.resolve()],
+] as const) {
+  test(`a browser that goes on after its close ${what} at once ends by a signal and keeps what it had`, { skip: NO_SIGNAL }, async (t) => {
+    const watched = await openTwoTabs(t)
+    await keepSomething(watched)
+    const log = captureLog(t)
+    watched.engine.context(watched.profileId).close = close
+    // Without an end of the browser the close would wait for ever.
+    const took = await Promise.race([closeTimed(watched), sleep(15_000, Infinity, { ref: false })])
+    assert.ok(took < 7_000, `${took} ms`)
+    assert.equal(linesWith(log(), SIGNALLED).length, 1, log())
+    assert.deepEqual(watched.processes(), [])
+    await assertKept(watched.engine, watched)
+  })
+}
+
+test('a stop of the engine keeps the cookie of a browser that does not end when it is asked', { skip: NO_SIGNAL }, async (t) => {
+  const watched = await openTwoTabs(t)
+  await keepSomething(watched)
+  watched.engine.context(watched.profileId).close = () => new Promise(() => {})
+  const started = Date.now()
+  assert.equal(await watched.engine.engine.stop(), true)
+  const took = Date.now() - started
+  assert.ok(took < 5_000, `${took} ms`)
+  await assertKept(await startLiveEngine(t, watched.dataDir), watched)
+})
+
 test('a dialog in a tab of the user waits for the user', async (t) => {
   const site = await startSite()
   onCleanup(t, () => site.close())
