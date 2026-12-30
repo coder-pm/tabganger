@@ -271,6 +271,20 @@ test('a browser starts with its first window when the library can not make the f
   assert.deepEqual(session.context.pages().map((page) => page.url()), ['about:blank'])
 })
 
+test('a folder whose start was ended can be started again', async (t) => {
+  const log = captureLog(t)
+  const driver = new PatchrightDriver({ browsersDir: BROWSERS_DIR, tmpDir: tempDir(t) })
+  const options = launchOptions(t)
+  // There is no browser yet. A start that is on its way would end by this.
+  driver.kill(options.userDataDir, 'own')
+  assert.match(log(), / warn the browser process was not found /)
+  const session = await driver.launch(options)
+  onCleanup(t, () => session.close())
+  assert.equal(browsersIn(options.userDataDir).length, 1)
+  await session.close()
+  assert.deepEqual(browsersIn(options.userDataDir), [])
+})
+
 test('a start fails at once when the browser refuses its first tab', async (t) => {
   const options = launchOptions(t)
   const driver = new PatchrightDriver({ browsersDir: BROWSERS_DIR, tmpDir: tempDir(t) })

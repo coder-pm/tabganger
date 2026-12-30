@@ -14,7 +14,7 @@ import { loadLibrary } from '../helpers/library.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { firstTab } from '../helpers/user.ts'
-import { browsersIn, isAlive, processesWith, waitFor } from '../helpers/wait.ts'
+import { assertNoneLeft, browsersIn, isAlive, processesWith, waitFor } from '../helpers/wait.ts'
 
 /** Every file below the folder that contains the text. */
 function filesWith(folder: string, text: string): string[] {
@@ -72,7 +72,7 @@ test('a delete during a launch leaves no folder and no process', async (t) => {
   const opening = engine.fails({ type: 'profile.open', profileId }, 'profile_not_found')
   await waitFor('the browser process', () => browsersIn(folder).length > 0)
   await Promise.all([opening, engine.ok({ type: 'profiles.delete', profileId })])
-  assert.deepEqual(processesWith(folder), [])
+  await assertNoneLeft(folder)
   assert.equal(existsSync(folder), false)
   // A browser that was still starting would create its folder again.
   await sleep(500)
@@ -307,7 +307,7 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   assert.equal(lines.length, 1, log())
   assert.ok(lines[0]?.endsWith(` warn ${SIGNALLED} pid=${pid}`), lines[0])
   assert.ok(!log().includes('is killed'), log())
-  assert.deepEqual(processesWith(join(dataDir, 'profiles', profileId)), [])
+  await assertNoneLeft(join(dataDir, 'profiles', profileId))
 
   await engine.ok({ type: 'profile.open', profileId })
   const next = engine.context(profileId)
@@ -611,7 +611,7 @@ for (const [what, close] of [
     const took = await Promise.race([closeTimed(watched), sleep(15_000, Infinity, { ref: false })])
     assert.ok(took < 7_000, `${took} ms`)
     assert.equal(linesWith(log(), SIGNALLED).length, 1, log())
-    assert.deepEqual(watched.processes(), [])
+    await assertNoneLeft(join(watched.dataDir, 'profiles', watched.profileId))
     await assertKept(watched.engine, watched)
   })
 }

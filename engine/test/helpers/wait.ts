@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -32,6 +33,18 @@ export function processesWith(text: string): string[] {
 
 function processLines(columns: string): string[] {
   return execFileSync('ps', ['-axww', '-o', columns], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n')
+}
+
+/**
+ * Fails when a process that mentions the folder is left. The helper for crash reports of a browser has the folder in its
+ * command and ends by itself a moment after its browser, so it gets that moment. Every other process has to be gone.
+ */
+export async function assertNoneLeft(folder: string): Promise<void> {
+  assert.deepEqual(
+    processesWith(folder).filter((line) => !line.includes('crashpad_handler')),
+    [],
+  )
+  await waitFor('the end of the helper for crash reports', () => processesWith(folder).length === 0, 5_000)
 }
 
 /**

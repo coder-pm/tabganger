@@ -196,6 +196,16 @@ test('a process in the group of a browser with a type and another folder is not 
   }
 })
 
+test('the folder of the crash reports does not hide a browser or its helper process', () => {
+  const folder = '/tmp/Zo\u00eb/profiles/p_aaaaaaaaaaaa'
+  for (const printed of [folder, '/tmp/Zo??/profiles/p_aaaaaaaaaaaa']) {
+    const line = (pid: number, parent: number, type = '') =>
+      `  ${pid} ${parent} /x/chrome${type} --breakpad-dump-location=${printed}/Crashpad --user-data-dir=${printed} --lang=en`
+    assert.equal(parseBrowserPid([line(14, 13, ' --type=renderer'), line(13, 1)].join('\n'), folder), 13)
+    assert.deepEqual(parseHelperPids([line(13, 13), line(14, 13, ' --type=renderer')].join('\n'), 13, folder), [14])
+  }
+})
+
 test('a browser process that is not found is logged', (t) => {
   let log = ''
   t.mock.method(process.stderr, 'write', (text: string) => {
@@ -229,7 +239,7 @@ test('the browser gets exactly these settings', () => {
     forcedColors: null,
     contrast: null,
     downloadsPath: '/tmp/data/tmp/downloads-1',
-    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache'],
+    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--breakpad-dump-location=/tmp/data/profiles/p_aaaaaaaaaaaa/Crashpad'],
   })
   assert.deepEqual(launchSettings({ ...options, sandbox: false }, '/tmp/data/tmp/downloads-1').settings, {
     ...settings,
@@ -242,13 +252,13 @@ test('the browser gets exactly these settings', () => {
   // Only when the library makes the first tab.
   assert.deepEqual(launchSettings(options, '/tmp/data/tmp/downloads-1', undefined, false, true).settings, {
     ...settings,
-    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--no-startup-window'],
+    args: [...(settings.args ?? []), '--no-startup-window'],
   })
   const windowless = {
     ...settings,
     headless: true,
     channel: 'chromium',
-    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--screen-info={1440x900}'],
+    args: [...(settings.args ?? []), '--screen-info={1440x900}'],
     ignoreDefaultArgs: ['--hide-scrollbars'],
   }
   assert.deepEqual(launchSettings({ ...options, headless: true }, '/tmp/data/tmp/downloads-1').settings, windowless)

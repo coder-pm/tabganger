@@ -130,7 +130,7 @@ A check inside a page, such as a box to tick in a form, can't be done without a 
 
 A site that looks closely can still tell a browser without a window from one with a window. The engine does not hide that the browser is automated and a site can still ask for a check.
 
-The browser reports the same user agent as with a window. The engine reads it from the browser itself: at the first start without a window it starts the browser once more for a moment. It does this once for each kind of browser, its own and Google Chrome. When that fails, the log has a warning, the profile starts all the same and sites see `HeadlessChrome` in the user agent. The next start tries again. One failure is different. A Google Chrome that gives no answer in that moment is not started a second time and the call says that Chrome did not answer.
+The browser reports the same user agent as with a window. The engine reads it from the browser itself: at the first start without a window it starts the browser once more for a moment. It does this once for each kind of browser, its own and Google Chrome, and once more after Chrome has updated itself. When that fails, the log has a warning, the profile starts all the same and sites see `HeadlessChrome` in the user agent. The next start tries again. One failure is different. A Google Chrome that gives no answer in that moment is not started a second time and the call says that Chrome did not answer.
 
 This still differs from a browser with a window:
 
@@ -152,7 +152,7 @@ The browser of Tabganger is a copy of Chrome for Testing. A site can see that in
 profile create-chrome work
 ```
 
-The profile keeps its data in the data folder of Tabganger, like every other profile. It never reads or changes a profile of your own Chrome. You log in to it by hand in its own window. Tabganger never installs, updates or removes Chrome.
+The profile keeps its data in the data folder of Tabganger, like every other profile. It never reads or changes a profile of your own Chrome. Its crash reports stay in the folder of the profile too. You log in to it by hand in its own window. Tabganger never installs, updates or removes Chrome.
 
 The kind of browser is chosen when the profile is made and can't be changed afterwards. An agent can see it in the list of profiles and can't make such a profile.
 
@@ -161,9 +161,9 @@ Know this before you use it:
 - Chrome has to be at its usual place: `/Applications/Google Chrome.app` on macOS, `/opt/google/chrome` on Linux. Without it the profile does not start and the call says so.
 - Chrome can show a bar in the window that warns of a command-line switch. Tabganger does not hide it.
 - On a Mac the Dock shows a second Chrome while the profile runs. A click on Chrome in the Dock or a link from another program can open in the window of the profile.
-- Policies and extensions that a company sets for Chrome apply to the profile too. When a policy keeps Chrome from answering Tabganger, the start ends after 20 seconds at the latest and the call says so, if it has that much time. Tabganger does not get around a policy.
+- Policies and extensions that a company sets for Chrome apply to the profile too. When a policy keeps Chrome from answering Tabganger, the start ends after 20 seconds at the latest and the call says so, if it has that much time. The first start without a window can take 15 seconds more. Tabganger does not get around a policy.
 - Chrome updates itself. The profile runs in the new version from its next start.
-- The cookies of the profile are not protected by the Keychain.
+- The cookies of the profile are not protected by the Keychain. That is the same for every profile of Tabganger.
 - A site can still find out that the browser is automated. Only the brand is that of Google Chrome.
 
 Tested on Linux only.
@@ -229,7 +229,7 @@ When all is well it prints the version of the engine and its own, the state of t
 `.tabganger/` is in `.gitignore`. It holds:
 
 - `profiles.json`, the list of profiles
-- `profiles/`, one browser folder per profile, with its cookies and logins
+- `profiles/`, one browser folder per profile, with its cookies, its logins and the crash reports of its browser
 - `browsers/`, the downloaded Chromium
 - `api-token`, the token of the API, created at the first start and readable only by you
 - `activity.log`, one line for each thing that was done in a profile, readable only by you. [API](api.md#activity-log) says what is in it. `activity.log.1` is the part before it.

@@ -31,7 +31,10 @@ export interface Profile {
   askBeforeSubmit: boolean
   /** Whether the engine starts the browser without a window when an agent needs it. */
   headless: boolean
-  /** Which browser it runs in. Fixed for life: a data folder that one build has used is not opened by the other. */
+  /**
+   * Which browser it runs in. Fixed for life: the engine never gives the folder of a profile to the other browser,
+   * because an older version may not read what a newer one wrote.
+   */
   browser: BrowserKind
   /** How the cookies are encrypted. Fixed for life: one mode can't read the cookies of the other. */
   keychain: KeychainMode

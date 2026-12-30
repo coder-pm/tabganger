@@ -1,6 +1,6 @@
 // Profiles that run in the installed Google Chrome. Most tests have a stand-in for it, so they run without one.
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -11,7 +11,7 @@ import type { EngineConfig } from '../../src/engine.ts'
 import type { BrowserKind } from '../../src/profiles.ts'
 import type { ProfileView } from '../../src/protocol.ts'
 import { Acting } from '../helpers/acting.ts'
-import { onCleanup, tempDir } from '../helpers/cleanup.ts'
+import { onCleanup, setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR } from '../helpers/environment.ts'
 import { TestEngine, WatchedDriver } from '../helpers/in-process.ts'
 import { loadLibrary } from '../helpers/library.ts'
@@ -26,6 +26,8 @@ const { TABGANGER_TEST_CHROME } = process.env
 const NO_CHROME = !TABGANGER_TEST_CHROME && 'set TABGANGER_TEST_CHROME=1 to run it in the installed Google Chrome'
 /** On macOS Chrome does not start through a link to its file. */
 const NO_STAND_IN = process.platform === 'darwin' && !TABGANGER_TEST_CHROME && 'on macOS it needs the installed Google Chrome, set TABGANGER_TEST_CHROME=1 to run it'
+
+const NO_CHANGE = process.platform === 'darwin' && 'on macOS the stand-in is the installed Google Chrome, which a test does not change'
 
 const NOT_FOUND = 'the browser process was not found'
 const MISSING =
@@ -66,12 +68,17 @@ type DriverOptions = Partial<ConstructorParameters<typeof WatchedDriver>[0]>
 
 interface StartOptions {
   Driver?: typeof WatchedDriver
+  browser?: BrowserKind
   dataDir?: string
   config?: Partial<EngineConfig>
 }
 
-/** An agent with a profile that runs in Google Chrome. */
-async function start(t: TestContext, options: DriverOptions, { Driver = WatchedDriver, dataDir = tempDir(t), config = {} }: StartOptions = {}): Promise<Acting> {
+/** An agent with a profile that runs in Google Chrome, or in the browser that is named. */
+async function start(
+  t: TestContext,
+  options: DriverOptions,
+  { Driver = WatchedDriver, browser = 'chrome', dataDir = tempDir(t), config = {} }: StartOptions = {},
+): Promise<Acting> {
   const site = await startSite()
   onCleanup(t, () => site.close())
   const driver = new Driver({ browsersDir: BROWSERS_DIR, tmpDir: join(dataDir, 'tmp'), ...options })
@@ -81,7 +88,7 @@ async function start(t: TestContext, options: DriverOptions, { Driver = WatchedD
     assert.ok(session)
     return session.context
   }
-  const [{ id } = await create(engine, 'work', 'chrome')] = engine.state.profiles
+  const [{ id } = await create(engine, 'work', browser)] = engine.state.profiles
   return new Acting(Object.assign(engine, { driver, context }), site, dataDir, id)
 }
 
@@ -102,6 +109,39 @@ async function readAndClick(acting: Acting): Promise<void> {
   await acting.open(BUTTON)
   await acting.act([{ type: 'click', ref: await acting.ref('button', 'Go') }])
   await acting.ref('button', 'Clicked')
+}
+
+/** Where a browser keeps its crash reports when nothing else is said, below the home folder. */
+const USUAL_CRASH_FOLDERS = [
+  'Library/Application Support/Google/Chrome/Crashpad',
+  'Library/Application Support/Google/Chrome for Testing/Crashpad',
+  '.config/google-chrome/Crash Reports',
+  '.config/google-chrome-for-testing/Crash Reports',
+]
+
+/** Gives the browsers of the test another home folder, so that the test can look at what they make there. */
+function otherHome(t: TestContext): string {
+  const home = tempDir(t)
+  setEnvironment(t, { HOME: home, CFFIXED_USER_HOME: home, XDG_CONFIG_HOME: join(home, '.config') })
+  return home
+}
+
+/** Crashes the page of the agent and deletes the profile. */
+async function checkCrashReports({ engine, dataDir, profileId, page }: Acting, home: string): Promise<void> {
+  const folder = join(dataDir, 'profiles', profileId)
+  const reports = join(folder, 'Crashpad')
+  const dumps = (): string[] =>
+    existsSync(reports) ? readdirSync(reports, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.dmp')) : []
+  assert.deepEqual(dumps(), [])
+  const protocol = await engine.context(profileId).newCDPSession(page)
+  // It never answers.
+  protocol.send('Page.crash').catch(() => {})
+  await waitFor('the crash report', () => dumps().length > 0, 15_000)
+  assert.ok(processesWith(`--database=${reports}`).length > 0)
+  assert.deepEqual(USUAL_CRASH_FOLDERS.filter((name) => existsSync(join(home, name))), [])
+
+  await engine.ok({ type: 'profiles.delete', profileId })
+  assert.equal(existsSync(folder), false)
 }
 
 const failsToOpen = async (acting: Acting): Promise<string> =>
@@ -132,14 +172,21 @@ test('a profile in Google Chrome does not need the own browser', { skip: NO_STAN
   await acting.agent.fails(503, 'browser_missing', 'POST', '/profiles/lab-a/tabs', { body: { url: acting.site.url } })
 })
 
-test('without Google Chrome the call says so and nothing is started', async (t) => {
-  const log = captureLog(t)
-  const acting = await start(t, { chromePath: join(tempDir(t), 'chrome') })
-  assert.equal(await failsToOpen(acting), MISSING)
-  assert.match(log(), / error the browser did not start .*reason=chrome_missing/)
-  assert.deepEqual(processesWith(acting.dataDir), [])
-  assert.deepEqual(readdirSync(join(acting.dataDir, 'tmp')), [])
-})
+for (const [what, make] of [
+  ['nothing', () => {}],
+  ['a folder', mkdirSync],
+] as const) {
+  test(`without Google Chrome the call says so and nothing is started: ${what} at its place`, async (t) => {
+    const log = captureLog(t)
+    const file = join(tempDir(t), 'chrome')
+    make(file)
+    const acting = await start(t, { chromePath: file })
+    assert.equal(await failsToOpen(acting), MISSING)
+    assert.match(log(), / error the browser did not start .*reason=chrome_missing/)
+    assert.deepEqual(processesWith(acting.dataDir), [])
+    assert.deepEqual(readdirSync(join(acting.dataDir, 'tmp')), [])
+  })
+}
 
 test('a Google Chrome that does not answer is ended and the call says so', async (t) => {
   const log = captureLog(t)
@@ -153,6 +200,14 @@ test('a Google Chrome that does not answer is ended and the call says so', async
   // A process that was killed can still be in the list for a moment.
   await waitFor('the process to end', () => processesWith(acting.dataDir).length === 0, 2_000)
   assert.deepEqual(readdirSync(join(acting.dataDir, 'tmp')), [])
+})
+
+test('a Google Chrome that is gone since the last start is missing at the next one', async (t) => {
+  const file = silentChrome(t)
+  const acting = await start(t, { chromePath: file, chromeStartLimitMs: 1_500 })
+  assert.equal(await failsToOpen(acting), NO_ANSWER)
+  rmSync(file)
+  assert.equal(await failsToOpen(acting), MISSING)
 })
 
 test('a profile whose Google Chrome did not answer starts when it answers again', { skip: NO_STAND_IN }, async (t) => {
@@ -187,6 +242,20 @@ test('a profile in the own browser is started as before beside one in Google Chr
   assert.deepEqual([...files], [[folderOf(acting.profileId), file], [folderOf(id), 'none given']])
   commandLine(acting, log())
   assert.ok(browsersIn(folderOf(id))[0]?.includes(` ${chromium.executablePath()} `))
+})
+
+test('the crash reports of the own browser stay in the folder of the profile and go with it', async (t) => {
+  const home = otherHome(t)
+  const acting = await start(t, {}, { browser: 'own' })
+  await acting.open('/')
+  await checkCrashReports(acting, home)
+})
+
+test('the crash reports of Google Chrome stay in the folder of the profile and go with it', { skip: NO_STAND_IN }, async (t) => {
+  const home = otherHome(t)
+  const acting = await start(t, { chromePath: await standIn(t) })
+  await acting.open('/')
+  await checkCrashReports(acting, home)
 })
 
 const setHeadless = ({ engine }: Acting, profileId: string): Promise<unknown> => engine.ok({ type: 'profiles.update', profileId, headless: true })
@@ -227,6 +296,26 @@ test('without a window each kind of browser is asked once what it is', { skip: N
   assert.doesNotMatch(log(), / warn /)
 })
 
+test('without a window Google Chrome is asked again after its file has changed', { skip: NO_CHANGE }, async (t) => {
+  const starts = await watchStarts(t)
+  const file = await standIn(t)
+  const acting = await start(t, { chromePath: file })
+  await setHeadless(acting, acting.profileId)
+  const open = async (): Promise<string[]> => {
+    await acting.agent.openTab(acting.profileId, `${acting.site.url}/`)
+    await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+    return starts.splice(0)
+  }
+  assert.deepEqual(await open(), ['identity chrome', 'profile chrome'])
+  assert.deepEqual(await open(), ['profile chrome'])
+  // The new link leads to the same file, so only the link itself is another one.
+  const target = readlinkSync(file)
+  rmSync(file)
+  symlinkSync(target, file)
+  assert.deepEqual(await open(), ['identity chrome', 'profile chrome'])
+  assert.deepEqual(await open(), ['profile chrome'])
+})
+
 test('a Google Chrome that does not answer without a window is started once and ended', async (t) => {
   const log = captureLog(t)
   const starts = await watchStarts(t)
@@ -253,8 +342,29 @@ test('a stop of the engine ends a Google Chrome that is asked what it is and sta
   assert.equal(processesWith(acting.dataDir).length, 0)
 })
 
+test('a stop of the engine ends each Google Chrome that is asked what it is when its file has changed in between', async (t) => {
+  // The link stays as it is and the file that it leads to changes.
+  const target = silentChrome(t)
+  const file = join(tempDir(t), 'chrome')
+  symlinkSync(target, file)
+  const acting = await start(t, { chromePath: file, identityLimitMs: 60_000, chromeStartLimitMs: 1_500 }, { config: { closeLimitMs: 300 } })
+  const { id } = await create(acting.engine, 'lab-a', 'chrome')
+  const asked = (): number => browsersIn(join(acting.dataDir, 'tmp', 'identity-')).length
+  const openings: Array<Promise<unknown>> = []
+  for (const [n, profileId] of [acting.profileId, id].entries()) {
+    await setHeadless(acting, profileId)
+    openings.push(acting.agent.openTab(profileId, acting.site.url).catch(() => null))
+    await waitFor('the start', () => asked() === n + 1)
+    utimesSync(target, 0, 0)
+  }
+  assert.equal(await acting.engine.engine.stop(), true)
+  await Promise.all(openings)
+  assert.equal(processesWith(acting.dataDir).length, 0)
+})
+
 test('the installed Google Chrome', { skip: NO_CHROME }, async (t) => {
   const file = realChrome()
+  const home = otherHome(t)
   const log = captureLog(t)
   const acting = await start(t, TABGANGER_TEST_CHROME === '1' ? {} : { chromePath: file })
   await readAndClick(acting)
@@ -283,4 +393,6 @@ test('the installed Google Chrome', { skip: NO_CHROME }, async (t) => {
   assert.doesNotMatch(said.userAgent, /HeadlessChrome/)
   assert.ok(said.brands.some(({ brand }) => brand === 'Google Chrome'), JSON.stringify(said))
   assert.match(said.fullVersionList.find(({ brand }) => brand === 'Google Chrome')?.version ?? '', /^\d+\.\d+\.\d+\.\d+$/)
+
+  await checkCrashReports(acting, home)
 })

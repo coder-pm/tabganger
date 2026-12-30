@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { constants, existsSync } from 'node:fs'
-import { access, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
+import { access, lstat, mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises'
 import { basename, join, parse, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -77,6 +77,12 @@ const CHROME_START_LIMIT_MS = 20_000
 // The longest file name that macOS and Linux take, in bytes.
 const MAX_FILE_NAME = 255
 const MAX_EXTENSION = 32
+/**
+ * The folder in the folder of a profile that gets the crash reports of its browser. Without the argument that names it
+ * they go beside the data of a browser in the home folder of the user, for Google Chrome into the folder of the user's
+ * own Chrome. The dump of a page that crashed would stay there when its profile is deleted.
+ */
+const CRASH_FOLDER = 'Crashpad'
 
 /**
  * What a window asks the user about. The other kinds, such as writing the clipboard, are granted without a
@@ -180,6 +186,7 @@ export function launchSettings(
       // place. There they would outlive the profile.
       args: [
         `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
+        `--breakpad-dump-location=${join(options.userDataDir, CRASH_FOLDER)}`,
         // Without a window the screen would be 800 by 600.
         ...(headless ? ['--screen-info={1440x900}'] : []),
         // On macOS the first window would take the keyboard from what the user is doing.
@@ -222,6 +229,19 @@ interface WindowIdentity {
   hasHints: boolean
 }
 
+/** The file of Google Chrome as it was found at a start. */
+interface ChromeFile {
+  path: string
+  /** Another one means another file. An update that leaves all six numbers in it as they were is not seen. */
+  mark: string
+}
+
+interface KnownIdentity {
+  /** The mark of the file that was asked. The own browser has none, because it is one fixed build. */
+  mark: string | undefined
+  reading: Promise<WindowIdentity | null>
+}
+
 export class PatchrightDriver implements BrowserDriver {
   readonly #browsersDir: string
   readonly #tmpDir: string
@@ -232,9 +252,9 @@ export class PatchrightDriver implements BrowserDriver {
   readonly #sendReadHints: (page: Page) => boolean
   readonly #startQuietly: (chromium: BrowserType) => boolean
   /** By the kind of browser. There is none until a start without a window needs it. */
-  readonly #identities = new Map<BrowserKind, Promise<WindowIdentity | null>>()
-  /** The folders of the browsers that only read the identity, while they run. */
-  readonly #readingFolders = new Map<BrowserKind, string>()
+  readonly #identities = new Map<BrowserKind, KnownIdentity>()
+  /** The folders of the browsers that only read the identity, while they run, with the kind of each. */
+  readonly #readingFolders = new Map<string, BrowserKind>()
   /** The folders of the starts that were ended. One that has not started its browser yet starts none. */
   readonly #endedStarts = new Set<string>()
 
@@ -284,12 +304,12 @@ export class PatchrightDriver implements BrowserDriver {
     if (this.#endedStarts.has(options.userDataDir)) throw new LaunchError('stopped')
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
     const startsQuietly = !options.headless && this.#startQuietly(chromium)
-    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, hasHints, startsQuietly, chrome)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, hasHints, startsQuietly, chrome?.path)
     let context: BrowserContext
     try {
       context = await (chrome === undefined
         ? chromium.launchPersistentContext(userDataDir, settings)
-        : this.#startChrome(chromium, userDataDir, settings, chrome))
+        : this.#startChrome(chromium, userDataDir, settings, chrome.path))
     } catch (error) {
       await removeFolder(downloadsPath)
       throw error instanceof LaunchError ? error : new LaunchError(launchFailure(error))
@@ -307,8 +327,9 @@ export class PatchrightDriver implements BrowserDriver {
     killBrowserOf(userDataDir, this.#fileOf(browser))
     // This start can still wait for the reading, whose browser has another folder. All profiles of the kind share it,
     // so another one that starts in the same moment then goes on without the identity and with the warning.
-    const folder = this.#readingFolders.get(browser)
-    if (folder !== undefined) killBrowserOf(folder, this.#fileOf(browser))
+    for (const [folder, kind] of this.#readingFolders) {
+      if (kind === browser) killBrowserOf(folder, this.#fileOf(browser))
+    }
   }
 
   /** The file that runs in the folder of such a profile, if it is known. */
@@ -316,11 +337,16 @@ export class PatchrightDriver implements BrowserDriver {
     return browser === 'chrome' ? this.#chromePath : (loaded?.executable ?? null)
   }
 
-  async #findChrome(): Promise<string> {
+  async #findChrome(): Promise<ChromeFile> {
     try {
-      if (this.#chromePath === null) throw new Error('no usual place')
-      await access(this.#chromePath, constants.X_OK)
-      return this.#chromePath
+      const path = this.#chromePath
+      if (path === null) throw new Error('no usual place')
+      await access(path, constants.X_OK)
+      // The path can be a link, which an update can point to another file.
+      const [own, target] = await Promise.all([lstat(path), stat(path)])
+      // A folder passes the check above.
+      if (!target.isFile()) throw new Error('not a file')
+      return { path, mark: [own, target].map(({ ino, size, mtimeMs }) => `${ino} ${size} ${mtimeMs}`).join(' ') }
     } catch {
       throw new LaunchError('chrome_missing')
     }
@@ -343,21 +369,26 @@ export class PatchrightDriver implements BrowserDriver {
   }
 
   /**
-   * Read once for all profiles of the kind. After a failure the next start tries again. Rejects only when Google Chrome
-   * did not answer in time. Another start of it would take too long for the call that waits.
+   * Read once for all profiles of the kind and again when the file of Google Chrome has changed, because Chrome updates
+   * itself. After a failure the next start tries again. Rejects only when Google Chrome did not answer in time. Another
+   * start of it would take too long for the call that waits.
    */
-  #windowIdentity(chromium: BrowserType, options: LaunchOptions, chrome?: string): Promise<WindowIdentity | null> {
+  #windowIdentity(chromium: BrowserType, options: LaunchOptions, chrome?: ChromeFile): Promise<WindowIdentity | null> {
     const { browser } = options
     const known = this.#identities.get(browser)
-    if (known) return known
-    const reading = this.#readIdentity(chromium, options, chrome).catch((error: unknown) => {
-      this.#identities.delete(browser)
-      if (error instanceof LaunchError) throw error
-      log.warn('the user agent of a browser with a window was not read, pages see HeadlessChrome', errorFields(error))
-      return null
-    })
-    this.#identities.set(browser, reading)
-    return reading
+    if (known && known.mark === chrome?.mark) return known.reading
+    const next: KnownIdentity = {
+      mark: chrome?.mark,
+      reading: this.#readIdentity(chromium, options, chrome?.path).catch((error: unknown) => {
+        // A start that found another file can have put its own reading there meanwhile.
+        if (this.#identities.get(browser) === next) this.#identities.delete(browser)
+        if (error instanceof LaunchError) throw error
+        log.warn('the user agent of a browser with a window was not read, pages see HeadlessChrome', errorFields(error))
+        return null
+      }),
+    }
+    this.#identities.set(browser, next)
+    return next.reading
   }
 
   /** Starts the browser for a moment with a folder of its own. */
@@ -379,7 +410,7 @@ export class PatchrightDriver implements BrowserDriver {
         await context.close()
       }
     })()
-    this.#readingFolders.set(browser, folder)
+    this.#readingFolders.set(folder, browser)
     try {
       const isInTime = await within(reading, this.#identityLimitMs).catch((error: unknown) => {
         if (chrome === undefined || launchFailure(error) !== 'timeout') throw error
@@ -393,7 +424,7 @@ export class PatchrightDriver implements BrowserDriver {
       }
       return await reading
     } finally {
-      this.#readingFolders.delete(browser)
+      this.#readingFolders.delete(folder)
       await removeFolder(folder)
     }
   }
