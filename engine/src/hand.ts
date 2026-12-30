@@ -36,10 +36,13 @@ const UNDRAWN_MS = 50
 /** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
 const MOVE_LIMIT_MS = 500
 /**
- * How long the look at an element that did not stand still may take. A page that is busy at that moment does not say
- * whether the element is visible. The answer is then that it is hidden or moves, and the look does not use up the call.
+ * How long the look at an element that did not stand still may take at most. A call with less time left has a shorter
+ * look or none. A page that is busy at that moment does not say whether the element is visible. The answer is then that
+ * it is hidden or moves.
  */
 const LOOK_MS = 500
+/** Kept from the time of a call for the answer after that look. A call that runs out of time loses its tab. */
+const LOOK_SPARE_MS = 100
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -421,8 +424,16 @@ export class Hand {
         if (!isTimeoutError(error)) throw error
         // An element can hide itself when it comes into view. Waiting for it to stand still would not help then.
         let isVisible = true
-        const hasAnswer = await within(this.with(element, () => element.isVisible()).then((is) => (isVisible = is), () => {}), LOOK_MS)
-        if (!hasAnswer) throw new ApiError('bad_request', HIDDEN_OR_MOVING)
+        const look = async (): Promise<void> => {
+          try {
+            isVisible = await this.with(element, () => element.isVisible())
+          } catch (error) {
+            // It has the reason, such as a tab that is gone. Any other error says nothing about the element.
+            if (error instanceof ApiError) throw error
+          }
+        }
+        const lookMs = Math.min(LOOK_MS, this.#job.remainingMs - LOOK_SPARE_MS)
+        if (lookMs <= 0 || !(await within(look(), lookMs))) throw new ApiError('bad_request', HIDDEN_OR_MOVING)
         throw notReady(isVisible ? 'stable' : 'visible')
       },
     )

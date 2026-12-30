@@ -9,6 +9,8 @@ import type { Page } from '../helpers/user.ts'
 import { processesWith, waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
+type CDPSession = Awaited<ReturnType<ReturnType<Page['context']>['newCDPSession']>>
+
 const CLICK = [{ type: 'click', selector: '#go' }]
 /** Counts its clicks and keeps the time of the last one, where a test can read them. */
 const button = (style = ''): string =>
@@ -207,21 +209,48 @@ for (const [what, script, reason] of [
   })
 }
 
-/** Keeps the page busy for a time, right before each look of the engine at whether an element is visible. Returns the number of looks. */
-async function busyAtLook(t: TestContext, page: Page, ms: number): Promise<() => number> {
+/** Does something right before each look of the engine at whether an element is visible. Returns the number of looks. */
+async function beforeLook(t: TestContext, page: Page, work: () => Promise<unknown> | void): Promise<() => number> {
   const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { isVisible: (this: unknown) => Promise<boolean> }
   const { isVisible } = handles
   onCleanup(t, () => {
     handles.isVisible = isVisible
   })
   let looks = 0
-  handles.isVisible = function () {
+  handles.isVisible = async function () {
     looks += 1
-    page.evaluate(`for (const end = Date.now() + ${ms}; Date.now() < end;);`).catch(() => {})
+    await work()
     return isVisible.call(this)
   }
   return () => looks
 }
+
+/** Keeps the page busy for a time, right before each look. Returns the number of looks. */
+function busyAtLook(t: TestContext, page: Page, ms: number): Promise<() => number> {
+  return beforeLook(t, page, () => {
+    page.evaluate(`for (const end = Date.now() + ${ms}; Date.now() < end;);`).catch(() => {})
+  })
+}
+
+/** Resolves when the browser has said that the page crashed. */
+async function crash(page: Page, protocol: CDPSession): Promise<void> {
+  const crashed = new Promise((resolve) => page.once('crash', resolve))
+  // It never answers.
+  protocol.send('Page.crash').catch(() => {})
+  await crashed
+}
+
+const isOpen = async (acting: Acting): Promise<boolean> => (await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId)
+
+test('an element that hides itself is refused as one that may be hidden when the call ends while the page is busy', async (t) => {
+  // The call is shorter than the wait for the element, so it has little time left for the look.
+  const acting = await startActing(t, { readyMs: 5_000 })
+  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
+  await busyAtLook(t, page, 400)
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 3_000 })
+  assert.match(message, /is not visible|is hidden or does not stop moving/)
+  assert.ok(await isOpen(acting), 'the tab is open')
+})
 
 test('an element that hides itself on a page that is busy right after is refused and the tab stays open', async (t) => {
   const acting = await startActing(t, { readyMs: 1_000 })
@@ -229,9 +258,9 @@ test('an element that hides itself on a page that is busy right after is refused
   // Longer than the call has.
   const looks = await busyAtLook(t, page, 7_000)
   const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 6_000 })
-  assert.match(message, /is hidden or does not stop moving/)
+  assert.equal(message, 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.')
   assert.equal(looks(), 1)
-  assert.ok((await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId), 'the tab is open')
+  assert.ok(await isOpen(acting), 'the tab is open')
 })
 
 test('an element that hides itself on a page that is busy for a moment is refused as one that is not visible', async (t) => {
@@ -242,6 +271,32 @@ test('an element that hides itself on a page that is busy for a moment is refuse
   assert.match(message, /is not visible/)
   assert.equal(looks(), 1)
 })
+
+/** No two frames in a row show the button at the same place, so it never seems to stand still. */
+const MOVES_EACH_FRAME = `
+      let step = 0
+      const move = () => { step = (step + 1) % 40; go.style.left = step + 'px'; requestAnimationFrame(move) }
+      requestAnimationFrame(move)`
+
+for (const [what, atLook, status, code, reason, stays] of [
+  ['is refused as one that does not stop moving when the look at it fails', () => Promise.reject(new Error('No answer')), 400, 'bad_request', /^The element does not stop moving/, true],
+  // The browser says of an element that is not in the page that it is not visible.
+  ['is refused as one that is not visible when the page removes it at the look', (page) => page.evaluate(`document.getElementById('go').remove()`), 400, 'bad_request', /is not visible/, true],
+  ['is answered with the closed tab when the user closes it at the look', (page) => page.close(), 404, 'tab_not_found', /was closed/, false],
+  ['is answered with the closed tab when the page crashes at the look', crash, 404, 'tab_not_found', /was closed/, false],
+] satisfies Array<[string, (page: Page, protocol: CDPSession) => Promise<unknown>, number, string, RegExp, boolean]>) {
+  test(`an element that keeps moving ${what}`, async (t) => {
+    const acting = await startActing(t, { readyMs: 1_000 })
+    const page = await acting.open(whenSeen(MOVES_EACH_FRAME))
+    // The look is short, so what the test needs for it is there before.
+    const protocol = await page.context().newCDPSession(page)
+    const looks = await beforeLook(t, page, () => atLook(page, protocol))
+    const { message } = await acting.fails(status, code, CLICK)
+    assert.match(message, reason)
+    assert.equal(looks(), 1)
+    assert.equal(await isOpen(acting), stays, 'whether the tab is open')
+  })
+}
 
 test('a button far down in a frame of another site is scrolled to and clicked', async (t) => {
   const acting = await startActing(t)
