@@ -796,6 +796,8 @@ test('the call says so when a changed form could not be held back', async (t) =>
     ['because a script had sent another form', scripted(goingTo('_blank') + other, onSave(`by('g').submit()`) + cut), ['/posted u=two']],
     ['because a script had sent another form in a frame', scripted(goingTo('_blank') + OTHER_IN_FRAME, onSave(SENDS_OTHER) + cut), ['/posted u=two']],
     ['because a script had sent another form in a frame of a frame', scripted(`${goingTo('_blank')}<iframe src="${given(OTHER_IN_FRAME)}"></iframe>`, onSave(`frames[0].${SENDS_OTHER}`) + cut), ['/posted u=two']],
+    ['because its frame had sent a form of the page around it', around(scripted(goingTo('_blank'), onSave('parent.document.forms[0].submit()') + cut), other), ['/posted u=two']],
+    ['because its frame had sent a form of the frame beside it', around(scripted(goingTo('_blank'), onSave('parent.frames[1].document.forms[0].submit()') + cut), OTHER_IN_FRAME), ['/posted u=two']],
     // Nothing goes out here. A reading by a script can't be told from a form that it sends.
     ['because a script had read another form in a frame', scripted(goingTo('_blank') + OTHER_IN_FRAME, onSave('new FormData(frames[0].document.forms[0])') + cut), []],
     ['because a script had sent a form in a shadow root', scripted(`${goingTo('_blank')}<div id="h"></div><iframe name="in"></iframe>`, inShadow + onSave(`by('h').shadowRoot.querySelector('form').submit()`) + cut), ['/posted u=two']],
@@ -1097,6 +1099,95 @@ test('a form that a script sent before the user was asked does not count for a l
     const page = await acting.openNext(scripted(goingTo('_blank') + OTHER_IN_FRAME, cut))
     await saysYes(acting, { ...NOT_SENT, posts: ['/posted u=two'] }, undefined, () => page.evaluate(SENDS_OTHER))
   })
+})
+
+test('a form that a script sent in a frame after the first yes does not count after the second one', async (t) => {
+  const acting = await start(t)
+  const sendsOnce = `let n = 0; by('s').addEventListener('click', () => { if (!n++) ${SENDS_OTHER} });`
+  await acting.openNext(scripted(goingTo('_blank') + OTHER_IN_FRAME, sendsOnce + onSend(`${KEEPS} by('t').value += '0'`)))
+  await saysYes(acting, { ...NOT_HELD, posts: ['/posted u=two'] })
+  await saysYes(acting, NOT_SENT)
+})
+
+test('an event of a reading that a script makes in a frame does not count', async (t) => {
+  const acting = await start(t)
+  // Without a form FormData reads nothing.
+  const makes = `const [form] = frames[0].document.forms; form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: new FormData() })); document.body.dataset.made = 'yes'`
+  const page = await acting.openNext(scripted(goingTo('_blank') + OTHER_IN_FRAME, `by('s').addEventListener('click', () => { ${makes} }); ${onSend(KEEPS + CHANGES)}`))
+  await saysYes(acting, NOT_SENT)
+  assert.equal(await page.evaluate('document.body.dataset.made'), 'yes')
+})
+
+/** How many looks at the forms of other windows the page has. */
+const looksIn = (page: Page): Promise<number> => page.evaluate<number>(`globalThis[Symbol.for('${FIRST_KEY}')].more.size`)
+/** A form in a frame that keeps from the engine that it goes. Its button does this and sends nothing. `atEnd` runs as the frame goes. */
+const leaving = (script: string, atEnd = ''): string => scripted(`<script>addEventListener('pagehide', () => { ${atEnd} }, true); ${SILENT}</script>${goingTo('_blank')}`, `by('s').onclick = (event) => { event.preventDefault(); ${script} };`)
+
+test('no look of a frame that went away and kept that to itself stays in the page', async (t) => {
+  const acting = await start(t)
+  const away = `location.href = 'http://localhost:' + location.port + '/text?n=1'`
+  const rows: Array<[string, string, number, number?]> = [
+    ['when the frame is removed', leaving('frameElement.remove()'), 3],
+    ['when the frame is written anew and then removed', leaving(`const frame = frameElement; document.open(); document.write('<body>'); document.close(); frame.remove()`), 3],
+    ['when the frame goes to another page', leaving(`location.href = '/text?n=1'`), 6],
+    ['when the frame goes to a page of another site', leaving(away), 3],
+    // The submit that is under way then has a look of its own.
+    ['when the frame sends its form as it goes to a page of another site', leaving(away, SEND), 3, 2],
+  ]
+  for (const [what, inner, calls, most = 1] of rows) {
+    await t.test(what, async () => {
+      const page = await acting.openNext(given(OTHER_IN_FRAME))
+      const left: number[] = []
+      for (let n = 0; n < calls; n++) {
+        await page.evaluate(`new Promise((resolve) => {
+          document.getElementById('goes')?.remove()
+          const frame = document.createElement('iframe')
+          Object.assign(frame, { id: 'goes', src: ${JSON.stringify(inner)}, onload: resolve })
+          document.body.append(frame)
+        }).then(() => {})`)
+        await saysYes(acting, { status: 200, posts: [] })
+        left.push(await looksIn(page))
+      }
+      // What the last call left can be there until the next look or the next reading.
+      assert.ok(left.every((count) => count <= most), left.join(', '))
+      await page.evaluate('void new FormData(frames[0].document.forms[0])')
+      assert.equal(await looksIn(page), 0)
+    })
+  }
+})
+
+test('a form that a script sent in a frame counts also after another frame went to another site and kept that to itself', async (t) => {
+  const acting = await start(t)
+  const goes = leaving(`location.href = 'http://localhost:' + location.port + '/text?n=1'`)
+  const sends = scripted(goingTo('_blank').replace('>Save<', '>Send<'), `by('s').addEventListener('click', () => parent.${SENDS_OTHER}); ${onSend(KEEPS + CHANGES)}`)
+  await acting.openNext(given(`${OTHER_IN_FRAME}<iframe src="${goes}"></iframe><iframe src="${sends}"></iframe>`))
+  await saysYes(acting, { status: 200, posts: [] })
+  await saysYes(acting, { ...NOT_HELD, posts: ['/posted u=two'] }, [{ type: 'click', ref: await acting.ref('button', 'Send') }])
+})
+
+test('the look of an open question stays when the user allows a form in another frame', async (t) => {
+  const acting = await start(t)
+  // The first frame has the form of the click. A picture task holds the click up after the yes, so the user is asked
+  // about the form of the second frame meanwhile. The handler of that one sends a form of the third frame and then the
+  // first one, which changes. The second form is not sent, so that the browser reads no form after that.
+  const first = scripted(goingTo('_blank'), onSend(KEEPS + CHANGES))
+  const sendsFirst = `event.preventDefault(); parent.document.getElementById('task').remove(); parent.frames[2].document.forms[0].submit(); const { f, s } = parent.frames[0]; f.requestSubmit(s);`
+  const second = scripted('<form id="f" method="post" action="/posted" target="_blank"><input name="g" value="three"></form>', onSend(sendsFirst))
+  const page = await acting.openNext(given(`<iframe src="${first}"></iframe><iframe src="${second}"></iframe>${OTHER_IN_FRAME}`))
+  const save = { type: 'click', ref: await acting.ref('button', 'Save') }
+  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [save], approvalTimeoutMs: 10_000 } })
+  const question = await acting.question()
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe id="task" src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>')`)
+  await waitFor('the frame of the picture task', () => page.frames().some((frame) => frame.url().endsWith('/recaptcha/api2/bframe')))
+  await page.evaluate('frames[1].document.forms[0].requestSubmit()')
+  await acting.answer(question, true)
+  await acting.answer(await acting.question(1), true)
+  // The first form is not what the user has allowed any more, so the click asks again.
+  await acting.answer(await acting.question(2), true)
+  const { status, body } = await call
+  const { error } = body as { error?: { code: string; message: string } }
+  assert.deepEqual([status, error?.code, /Nothing was sent|can have been sent/.exec(error?.message ?? '')?.[0]], [409, 'approval_stale', 'can have been sent'])
+  assert.ok(acting.site.posts.some((post) => post.body === 'u=two'))
 })
 
 test('no look at the forms of other windows is left in the page when the call is over', async (t) => {

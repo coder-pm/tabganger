@@ -978,12 +978,17 @@ ${PAGE_PRESSES}
     endElsewhere()
     // The highest window can be another one later, so the look is taken out of the set that it was added to.
     const { more } = globalThis[Symbol.for('${FIRST_KEY}')].highest()
+    // A page can keep the event pagehide from the guard of a frame, which then leaves its look here when it goes.
+    // Without an event a look does nothing else than take itself out in that case.
+    for (const other of more) other()
+    // Later the window can show another document, also one of another site that this look can't read.
+    const page = document
     const watch = { count: 0, counted: new WeakSet(), end: () => more.delete(look) }
     const look = (event) => {
-      // The window has gone and can't end the question any more.
-      if (!document.defaultView) return void more.delete(look)
+      // The document has no window any more, so nobody ends the question.
+      if (!page.defaultView) return void more.delete(look)
       // A reading in this window is in the count above, which comes first.
-      if (!event.isTrusted || event === lastRead || watch.counted.has(event)) return
+      if (!event?.isTrusted || event === lastRead || watch.counted.has(event)) return
       watch.counted.add(event)
       watch.count++
     }
@@ -1153,11 +1158,13 @@ ${PAGE_PRESSES}
       /** Whether a script has asked for the data of a form in another window meanwhile. The count above has only this one. */
       let wasReadElsewhere = false
       const { more } = globalThis[Symbol.for('${FIRST_KEY}')].highest()
+      // As for the look since the yes.
+      const page = document
       const onData = (now) => {
         // The window has gone with the task below, which would put the form back.
-        if (!document.defaultView) return void more.delete(onData)
+        if (!page.defaultView) return void more.delete(onData)
         // More than one of the three below can call this for the same reading.
-        if (!now.isTrusted || now === own) return
+        if (!now?.isTrusted || now === own) return
         const [read] = now.composedPath()
         if (own || event.eventPhase !== Event.NONE || event.defaultPrevented || read !== form) {
           // A form that is in no document does not go.
