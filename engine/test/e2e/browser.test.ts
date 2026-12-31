@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, relative } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -23,6 +23,15 @@ function filesWith(folder: string, text: string): string[] {
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name))
     .filter((file) => readFileSync(file).includes(text))
+}
+
+/**
+ * For a check of what a browser kept that fails: the files of the profile that held the name `fresh` before the next
+ * start. With the file of the cookies among them the new browser did not read it. Without it the old one did not write it.
+ */
+function writtenIn(folder: string): string {
+  const files = filesWith(folder, 'fresh').map((file) => relative(folder, file))
+  return `files of the profile with the name before this start: ${files.join(', ') || 'none'}`
 }
 
 /** What the log says about a browser that the engine did not close. */
@@ -308,6 +317,7 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   assert.ok(lines[0]?.endsWith(` warn ${SIGNALLED} pid=${pid}`), lines[0])
   assert.ok(!log().includes('is killed'), log())
   await assertNoneLeft(join(dataDir, 'profiles', profileId))
+  const written = writtenIn(join(dataDir, 'profiles', profileId))
 
   await engine.ok({ type: 'profile.open', profileId })
   const next = engine.context(profileId)
@@ -315,7 +325,7 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   await sleep(1_000)
   assert.deepEqual(next.pages().map((tab) => tab.url()), ['about:blank'])
   const cookies = await next.cookies(site.url)
-  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']])
+  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']], written)
   await firstTab(next).goto(`${site.url}/`)
   assert.equal(await firstTab(next).evaluate(`localStorage.getItem('fresh')`), 'kept')
 })
@@ -396,11 +406,12 @@ async function keepSomething({ engine, profileId, siteUrl }: Watched): Promise<v
   await firstTab(context).evaluate(`localStorage.setItem('fresh', 'kept')`)
 }
 
-async function assertKept(engine: Watched['engine'], { profileId, siteUrl }: Watched): Promise<void> {
+async function assertKept(engine: Watched['engine'], { dataDir, profileId, siteUrl }: Watched): Promise<void> {
+  const written = writtenIn(join(dataDir, 'profiles', profileId))
   await engine.ok({ type: 'profile.open', profileId })
   const context = engine.context(profileId)
   const cookies = await context.cookies(siteUrl)
-  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']])
+  assert.deepEqual(cookies.map(({ name, value }) => [name, value]), [['fresh', 'kept']], written)
   await firstTab(context).goto(`${siteUrl}/`)
   assert.equal(await firstTab(context).evaluate(`localStorage.getItem('fresh')`), 'kept')
 }
