@@ -19,9 +19,12 @@ const button = (style = ''): string =>
 /** A button that a script of the page moves. */
 const moving = (script: string): string =>
   given(`${button('position: absolute; left: 100px; top: 100px')}<script>const go = document.getElementById('go');${script}</script>`)
-const WITHOUT_END = moving(`
-  const move = (now) => { go.style.left = 300 + 200 * Math.sin(now / 300) + 'px'; requestAnimationFrame(move) }
-  requestAnimationFrame(move)`)
+/** No two frames in a row show the button at the same place, so it never seems to stand still. */
+const MOVES_EACH_FRAME = `
+      let step = 0
+      const move = () => { step = (step + 1) % 40; go.style.left = step + 'px'; requestAnimationFrame(move) }
+      requestAnimationFrame(move)`
+const WITHOUT_END = moving(MOVES_EACH_FRAME)
 /** Longer than three tries to click an element that moves. */
 const SLIDE_MS = 2_000
 /** Moves from the event `slide` on and keeps the time of its stop. */
@@ -195,9 +198,7 @@ const whenSeen = (script: string): string => given(`
   </script>`)
 
 for (const [what, script, reason] of [
-  ['starts to move when it comes into view is refused as one that does not stop moving', `
-      const move = (now) => { go.style.left = 40 + 30 * Math.sin(now / 300) + 'px'; requestAnimationFrame(move) }
-      requestAnimationFrame(move)`, /does not stop moving/],
+  ['starts to move when it comes into view is refused as one that does not stop moving', MOVES_EACH_FRAME, /does not stop moving/],
   ['hides itself when it comes into view is refused as one that is not visible', `go.style.display = 'none'`, /is not visible/],
 ] as const) {
   test(`an element that ${what}`, async (t) => {
@@ -326,12 +327,6 @@ test('an element that hides itself on a page that is busy for a moment is refuse
   assert.match(message, /is not visible/)
   assert.equal(looks(), 1)
 })
-
-/** No two frames in a row show the button at the same place, so it never seems to stand still. */
-const MOVES_EACH_FRAME = `
-      let step = 0
-      const move = () => { step = (step + 1) % 40; go.style.left = step + 'px'; requestAnimationFrame(move) }
-      requestAnimationFrame(move)`
 
 for (const [what, atLook, status, code, reason, stays] of [
   ['is refused as one that does not stop moving when the look at it fails', () => Promise.reject(new Error('No answer')), 400, 'bad_request', /^The element does not stop moving/, true],

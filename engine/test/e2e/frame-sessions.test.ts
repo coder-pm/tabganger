@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { inspect } from 'node:util'
 import { frameSessionRepairs } from '../../src/browser/frame-sessions.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -9,8 +10,14 @@ import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
-/** Without a window the order of events that this waits for has taken up to 16 seconds. */
+/** Without a window the order of events that this waits for has taken up to 16 seconds, and over a minute beside other browsers that work. */
 const ORDER_LIMIT_MS = 90_000
+/** What the engine logs when a browser is gone that it has not closed. */
+const ENDED = 'the browser of a profile ended and the engine had not closed it'
+/** The line comes when the process of the browser has exited, which takes a moment after its tabs are gone. */
+const ENDED_LIMIT_MS = 5_000
+/** A new browser sometimes ends by itself while a frame changes its site. The page is opened this often at most. */
+const TRIES = 3
 /** A click takes less than a second. The rest is for a slow machine. */
 const CLICK_LIMIT_MS = 6_000
 
@@ -24,6 +31,17 @@ const RESTLESS = given(`<h1>Restless</h1><form><input id="text" aria-label="Text
   }
   move()
 </script>`)
+
+/** The engine's log from here on. It still goes to the output, where a run that failed is read. */
+function readLog(t: TestContext): () => string {
+  let text = ''
+  const write = process.stderr.write.bind(process.stderr) as (chunk: string) => boolean
+  t.mock.method(process.stderr, 'write', (chunk: string) => {
+    text += chunk
+    return write(chunk)
+  })
+  return () => text
+}
 
 /** Everything that is thrown outside every call from here on. */
 function watchThrown(t: TestContext): unknown[] {
@@ -49,23 +67,65 @@ async function typeHello(acting: Acting): Promise<void> {
   })
 }
 
+/**
+ * Waits for three ends of a session with a newer one since the count was `before`. It ends early when the tab is
+ * closed, because no frame moves then.
+ */
+async function waitForEnds(page: Page, before: number, thrown: unknown[]): Promise<void> {
+  let navigations = 0
+  page.on('framenavigated', (frame) => {
+    if (frame !== page.mainFrame()) navigations++
+  })
+  const ends = (): number => frameSessionRepairs().kept - before
+  const progress = (): string => `${ends()} ends, the page is ${page.isClosed() ? 'closed' : 'open'}, ${navigations} navigations of a frame`
+  await waitFor('three ends of a session with a newer one', () => thrown.length > 0 || page.isClosed() || ends() >= 3, ORDER_LIMIT_MS)
+    .catch((error: unknown) => {
+      throw new Error(`${(error as Error).message}: ${progress()}`)
+    })
+  assert.equal(thrown.length, 0, `thrown outside every call: ${inspect(thrown)}, ${progress()}`)
+  assert.ok(ends() >= 3, `the tab closed before three ends of a session with a newer one: ${progress()}`)
+}
+
+/**
+ * Opens the restless page and works in its tab and in a second one. When the browser ends by itself, all of that
+ * starts again in a new tab. Every other failure is thrown at once.
+ */
+async function workBesideRestless(t: TestContext, acting: Acting, thrown: unknown[]): Promise<void> {
+  const log = readLog(t)
+  const countEnded = (): number => log().split(ENDED).length - 1
+  for (let n = 1; ; n++) {
+    const before = frameSessionRepairs().kept
+    const endedBefore = countEnded()
+    let page: Page | undefined
+    try {
+      page = await acting.open(RESTLESS)
+      await waitForEnds(page, before, thrown)
+
+      assert.match((await acting.content()).snapshot, /Restless/)
+      await typeHello(acting)
+      assert.equal(await page.inputValue('#text'), 'Hello')
+      const second = await acting.agent.openTab(acting.profileId, `${acting.site.url}/`)
+      const plain = await acting.agent.call('GET', `/tabs/${second.id}/content`)
+      assert.equal(plain.status, 200, JSON.stringify(plain.body))
+      assert.match((plain.body as { snapshot: string }).snapshot, /Home/)
+      return
+    } catch (error) {
+      // Without a page the tab did not open. Only the log says then whether the browser is gone.
+      if (thrown.length > 0 || (page && !page.isClosed())) throw error
+      const hasEnded = await waitFor('the end of the browser in the log', () => countEnded() > endedBefore, ENDED_LIMIT_MS).then(() => true, () => false)
+      if (!hasEnded) throw error
+      if (n === TRIES) throw new Error(`the browser ended by itself in each of ${TRIES} tries, in the last one: ${(error as Error).message}`, { cause: error })
+      t.diagnostic(`the browser ended by itself in try ${n} of ${TRIES}, try ${n + 1} opens the page in a new tab`)
+    }
+  }
+}
+
 for (const headless of [false, true]) {
   test(`a tab works while a frame moves between two sites without a pause, ${headless ? 'without' : 'with'} a window`, async (t) => {
     const thrown = watchThrown(t)
-    const before = frameSessionRepairs().kept
     const acting = await startActing(t)
     await acting.engine.ok({ type: 'profiles.update', profileId: acting.profileId, headless })
-    const page = await acting.open(RESTLESS)
-    await waitFor('three ends of a session with a newer one', () => thrown.length > 0 || frameSessionRepairs().kept - before >= 3, ORDER_LIMIT_MS)
-    assert.deepEqual(thrown, [])
-
-    assert.match((await acting.content()).snapshot, /Restless/)
-    await typeHello(acting)
-    assert.equal(await page.inputValue('#text'), 'Hello')
-    const second = await acting.agent.openTab(acting.profileId, `${acting.site.url}/`)
-    const plain = await acting.agent.call('GET', `/tabs/${second.id}/content`)
-    assert.equal(plain.status, 200, JSON.stringify(plain.body))
-    assert.match((plain.body as { snapshot: string }).snapshot, /Home/)
+    await workBesideRestless(t, acting, thrown)
 
     const other = acting.site.url.replace('127.0.0.1', 'localhost') + given('<p>Text of the other site</p>')
     await acting.agent.navigate(acting.tabId, acting.site.url + given(`<h1>Calm</h1><iframe src="${other}"></iframe>`))

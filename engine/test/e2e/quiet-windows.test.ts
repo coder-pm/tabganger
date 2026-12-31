@@ -61,18 +61,24 @@ async function onBrowserCall(t: TestContext, hook: BrowserHook): Promise<void> {
   })
 }
 
-/** Closes the next tab, or this many of them, as soon as the browser reports it. */
-async function closeNextTab(context: BrowserContext, count = 1): Promise<void> {
+/**
+ * Closes the next tab, or this many of them, as soon as the browser reports it. Returns the time at which it has asked
+ * for the last close so far.
+ */
+async function closeNextTab(context: BrowserContext, count = 1): Promise<() => number> {
   const browser = await context.browser()?.newBrowserCDPSession()
   assert.ok(browser)
   // The tabs that are there are reported before the answer.
   await browser.send('Target.setDiscoverTargets', { discover: true })
   let left = count
+  let closedAt = NaN
   browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
     if (left === 0 || type !== 'page') return
     left--
+    closedAt = Date.now()
     browser.send('Target.closeTarget', { targetId }).catch(() => {})
   })
+  return () => closedAt
 }
 
 /** Lets a page of the user stand still: its script waits for an answer that never comes. */
@@ -337,7 +343,12 @@ for (const [how, isFirst, holdMs] of [
   ['before the browser has said its id', false, 300],
 ] as const) {
   test(`a tab that is closed while it is made is answered as a closed tab: ${how}`, async (t) => {
-    if (isFirst) await onLaunch(t, closeNextTab)
+    let closedAt = (): number => NaN
+    if (isFirst) {
+      await onLaunch(t, async (context) => {
+        closedAt = await closeNextTab(context)
+      })
+    }
     if (holdMs > 0) {
       await onBrowserCall(t, async (method, send) => {
         const answer = await send()
@@ -349,11 +360,13 @@ for (const [how, isFirst, holdMs] of [
     const { engine, agent, site, profileId } = all
     if (!isFirst) {
       await openWindow(all)
-      await closeNextTab(engine.context(profileId))
+      closedAt = await closeNextTab(engine.context(profileId))
     }
-    const started = Date.now()
     await agent.fails(404, 'tab_not_found', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
-    assert.ok(Date.now() - started < 3_000, `${Date.now() - started} ms`)
+    // The engine waits a second for the news that the browser has ended. It waits once. The start of a browser is not
+    // in this time, because it takes seconds on a slow computer. The rest is for the answer and for a late timer.
+    const ms = Date.now() - closedAt()
+    assert.ok(ms < 1_900, `${ms} ms`)
     const { id } = await agent.openTab('work', `${site.url}/`)
     assert.deepEqual((await agent.tabs('work')).map((tab) => tab.id), [id])
     assert.equal(engine.context(profileId).pages().length, 2)
@@ -526,7 +539,7 @@ test('a browser that the user quits with twenty tabs is started again', async (t
   const context = engine.context(profileId)
   while (context.pages().length < 19) await context.newPage()
   await Promise.all(context.pages().map((page) => page.goto(`${site.url}/`)))
-  await quitAtNextTab(context, 300)
+  await quitAtNextTab(context, 100)
   const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
   assert.equal(status, 201)
   assert.equal(engine.driver.launches, 2)
