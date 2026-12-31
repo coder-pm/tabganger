@@ -334,7 +334,9 @@ test('without a window Google Chrome is asked once more when its file changes wh
     symlinkSync(target, `${file}.new`)
     renameSync(`${file}.new`, file)
   })
-  const acting = await start(t, { chromePath: file })
+  // The first start of the installed Google Chrome on a computer can take most of the time that the engine gives it.
+  // This test is about the second question and not about that time.
+  const acting = await start(t, { chromePath: file, identityLimitMs: 60_000, chromeStartLimitMs: 60_000 })
   await setHeadless(acting, acting.profileId)
   await acting.open('/')
   assert.deepEqual(starts.splice(0), ['identity chrome', 'identity chrome', 'profile chrome'])
