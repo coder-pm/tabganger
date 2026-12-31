@@ -444,8 +444,10 @@ async function keepWritten(watched: Watched): Promise<void> {
   const tabs = engine.context(profileId).pages().length
   await keepSomething(watched)
   await engine.ok({ type: 'profile.close', profileId })
+  // On macOS the browser keeps this file one folder deeper.
+  const cookies = [join(folder, 'Default', 'Cookies'), join(folder, 'Default', 'Network', 'Cookies')]
   assert.ok(
-    filesWith(folder, 'fresh').includes(join(folder, 'Default', 'Cookies')),
+    filesWith(folder, 'fresh').some((file) => cookies.includes(file)),
     `the ordinary close did not write the cookie, ${writtenIn(folder)}`,
   )
   await engine.ok({ type: 'profile.open', profileId })
