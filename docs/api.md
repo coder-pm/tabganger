@@ -789,7 +789,7 @@ A PNG follows the zoom that the user has set for the site in the browser. At 125
 
 ### Colours
 
-A PNG has the colours as the display shows them. They follow the colour profile of the display and can differ slightly from the CSS values of the page.
+A PNG has the colours as the display shows them. They follow the colour profile of the display and can differ slightly from the CSS values of the page. A picture of a whole page is taken in parts. A part of it can have the exact colours that the page names where the rest has the colours of the display.
 
 ### Saved files
 

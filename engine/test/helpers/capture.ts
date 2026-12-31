@@ -122,25 +122,50 @@ export function coloursOf(image: Pixels, scale: number): OnScreen {
   }
 }
 
+/**
+ * What a CSS colour can be in a picture of a whole page: the colour on the screen or the one that the page names.
+ * The picture is taken in parts. The browser does not always apply the display's profile to every part.
+ */
+export const bothColours = (css: string, onScreen: OnScreen): string[] => [...new Set([onScreen(css), css.slice(4, -1)])]
+
+export const isColour = (actual: string, css: string, onScreen: OnScreen): boolean => bothColours(css, onScreen).includes(actual)
+
+/** Fails unless a point of a picture of a whole page has one of the two colours of `css`. */
+export function assertColour(actual: string, css: string, onScreen: OnScreen, what?: string): void {
+  assert.ok(isColour(actual, css, onScreen), `${what === undefined ? '' : `${what}: `}${actual}, expected ${bothColours(css, onScreen).join(' or ')}`)
+}
+
+/** The runs of rows that have either colour of `css` in one column. A run can begin in one part and end in the next. */
+function runsOfBoth(image: Pixels, x: number, css: string, onScreen: OnScreen): Array<[number, number]> {
+  const found = bothColours(css, onScreen).flatMap((colour) => runs(image, x, colour))
+  const joined: Array<[number, number]> = []
+  for (const [top, rows] of found.sort(([a], [b]) => a - b)) {
+    const last = joined.at(-1)
+    if (last && last[0] + last[1] === top) last[1] += rows
+    else joined.push([top, rows])
+  }
+  return joined
+}
+
 /** Checks everything on the picture of /long that ends inside of it. */
 export function checkLongPage(image: Pixels, onScreen: OnScreen, options: { count: number; windowHeight: number; scale?: number }): void {
   const { count, windowHeight, scale = 1 } = options
-  const at = (x: number, y: number): string => pixel(image, x * scale, y * scale)
+  const check = (x: number, y: number, css: string, what: string): void => assertColour(pixel(image, x * scale, y * scale), css, onScreen, what)
   const wide = Math.floor(image.width / scale)
   const shown = Math.min(count, Math.floor(image.height / scale / SECTION))
   for (let n = 0; n < shown; n++) {
     const top = n * SECTION
-    assert.equal(at(Math.floor(wide * 0.75), top + SECTION / 2), onScreen(sectionColour(n)), `section ${n}`)
-    if (n % 2 === 0) assert.equal(at(70, top + 118), onScreen(MARKS.image), `the image of section ${n}`)
+    check(Math.floor(wide * 0.75), top + SECTION / 2, sectionColour(n), `section ${n}`)
+    if (n % 2 === 0) check(70, top + 118, MARKS.image, `the image of section ${n}`)
   }
   if (shown === count) {
     const late = (count - 2) * SECTION + (count % 2 === 0 ? 238 : 118)
-    assert.equal(at(70, late), onScreen(MARKS.seen), 'the text that changes when it is seen')
+    check(70, late, MARKS.seen, 'the text that changes when it is seen')
   }
   // Once each, where a user sees them at the top of the page, over the full width.
   for (const x of [0, image.width - 1]) {
-    assert.deepEqual(runs(image, x, onScreen(MARKS.fixed)), [[(windowHeight - 30) * scale, 30 * scale]])
-    assert.deepEqual(runs(image, x, onScreen(MARKS.sticky)), [[SECTION * scale, 20 * scale]])
+    assert.deepEqual(runsOfBoth(image, x, MARKS.fixed, onScreen), [[(windowHeight - 30) * scale, 30 * scale]])
+    assert.deepEqual(runsOfBoth(image, x, MARKS.sticky, onScreen), [[SECTION * scale, 20 * scale]])
   }
 }
 
@@ -148,10 +173,12 @@ export function checkLongPage(image: Pixels, onScreen: OnScreen, options: { coun
 function kindOf(actual: string, n: number, onScreen: OnScreen): string {
   if (actual === '255,255,255') return 'white'
   if (actual === '0,0,0') return 'black'
-  if (`rgb(${actual})` === sectionColour(n)) return 'page colour'
-  const expected = onScreen(sectionColour(n)).split(',').map(Number)
-  if (actual.split(',').every((value, channel) => Math.abs(Number(value) - (expected[channel] ?? 0)) <= 4)) return 'near'
-  for (let m = 0; m < 28; m++) if (m !== n && actual === onScreen(sectionColour(m))) return `other block (${m})`
+  const isNear = (colour: string): boolean => {
+    const expected = colour.split(',').map(Number)
+    return actual.split(',').every((value, channel) => Math.abs(Number(value) - (expected[channel] ?? 0)) <= 4)
+  }
+  if (bothColours(sectionColour(n), onScreen).some(isNear)) return 'near'
+  for (let m = 0; m < 28; m++) if (m !== n && isColour(actual, sectionColour(m), onScreen)) return `other block (${m})`
   return 'other'
 }
 
@@ -201,9 +228,9 @@ export function checkBlocks(image: Pixels, onScreen: OnScreen, scale: number, pn
       // Where two blocks meet inside of a pixel, it has a colour in between.
       if (Math.abs(at - Math.round(at)) * BLOCK * scale < 1) continue
       const n = Math.floor(at)
-      const [actual, expected] = [pixel(image, x, y), onScreen(sectionColour(n))]
-      if (actual === expected) continue
-      if (wrong.count === 0) [first, colours] = [y, `${actual}, expected ${expected}`]
+      const [actual, css] = [pixel(image, x, y), sectionColour(n)]
+      if (isColour(actual, css, onScreen)) continue
+      if (wrong.count === 0) [first, colours] = [y, `${actual}, expected ${bothColours(css, onScreen).join(' or ')}`]
       wrong.add(x, y, actual, n)
       last = y
     }

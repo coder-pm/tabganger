@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { BLOCK, given, MARKS, SECTION, sectionColour } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
 import { setEnvironment, tempDir } from '../helpers/cleanup.ts'
-import { assertNothingLeft, checkBlocks, checkLongPage, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
+import { assertColour, assertNothingLeft, checkBlocks, checkLongPage, isSlice, measureColours, onPicture, setupCaptures, windowOf } from '../helpers/capture.ts'
 import type { Pixels } from '../helpers/png.ts'
 import { decodePng, pixel } from '../helpers/png.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -28,14 +28,14 @@ test('a box, a menu or a frame that takes the wheel does not stop the scrolling 
   const onScreen = await measureColours(all)
   const { scale, height } = await windowOf(newest())
   const seen = (image: Pixels): void =>
-    assert.equal(pixel(image, 50 * scale, 7_050 * scale), onScreen(MARKS.seen), 'the block at the end')
+    assertColour(pixel(image, 50 * scale, 7_050 * scale), MARKS.seen, onScreen, 'the block at the end')
 
   const boxed = await agent.openTab('work', `${site.url}/tall?with=box`)
   const box = decodePng((await agent.capture(`/tabs/${boxed.id}/capture`, { format: 'png' })).bytes)
   seen(box)
   assert.equal(await newest().getAttribute('#box', 'title'), null, 'the box has never moved')
-  assert.equal(pixel(box, 300 * scale, 90 * scale), onScreen(sectionColour(3)), 'the first row of the box')
-  assert.equal(pixel(box, 300 * scale, 300 * scale), onScreen(sectionColour(2)))
+  assertColour(pixel(box, 300 * scale, 90 * scale), sectionColour(3), onScreen, 'the first row of the box')
+  assertColour(pixel(box, 300 * scale, 300 * scale), sectionColour(2), onScreen)
 
   const { id } = await agent.openTab('work', `${site.url}/tall?with=menu`)
   // The menu opens under the mouse after the engine has chosen its place.
@@ -49,7 +49,7 @@ test('a box, a menu or a frame that takes the wheel does not stop the scrolling 
   seen(menu)
   assert.ok(Number(await page.getAttribute('#menu', 'title')) > 0, 'the wheel has turned the menu')
   assert.equal(await page.evaluate(`document.getElementById('menu').scrollTop`), 0)
-  assert.equal(pixel(menu, 300 * scale, 250 * scale), onScreen(sectionColour(3)), 'the first row of the menu')
+  assertColour(pixel(menu, 300 * scale, 250 * scale), sectionColour(3), onScreen, 'the first row of the menu')
   assert.ok(height > 500)
 
   seen(await captureTall(all, 'frame'))
@@ -83,7 +83,7 @@ test('a page that holds its place for two steps is still scrolled to its end', a
   const all = await setupCaptures(t)
   const onScreen = await measureColours(all)
   const { scale } = await windowOf(all.newest())
-  assert.equal(pixel(await captureTall(all, 'intro'), 50 * scale, 7_050 * scale), onScreen(MARKS.seen))
+  assertColour(pixel(await captureTall(all, 'intro'), 50 * scale, 7_050 * scale), MARKS.seen, onScreen)
 })
 
 test('the scrolling and the wait at the end stop after their time', async (t) => {
@@ -105,7 +105,7 @@ test('the mouse leaves the window after the scrolling', async (t) => {
   const { id } = await agent.openTab('work', `${site.url}/tall?with=card`)
   const { width, height, scale } = await windowOf(newest())
   const image = decodePng((await agent.capture(`/tabs/${id}/capture`, { format: 'png' })).bytes)
-  assert.equal(pixel(image, Math.floor((width * scale) / 2), Math.floor((height * scale) / 2)), onScreen(sectionColour(4)))
+  assertColour(pixel(image, Math.floor((width * scale) / 2), Math.floor((height * scale) / 2)), sectionColour(4), onScreen)
   assert.equal(await newest().evaluate(`document.documentElement.matches(':hover')`), false)
 })
 

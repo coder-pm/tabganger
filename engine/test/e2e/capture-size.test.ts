@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { MARKS, sectionColour } from '../site/server.ts'
-import { checkBlocks, keepPicture, measureColours, setupCaptures, windowOf, WrongPoints } from '../helpers/capture.ts'
+import { bothColours, checkBlocks, isColour, keepPicture, measureColours, setupCaptures, windowOf, WrongPoints } from '../helpers/capture.ts'
 import { decodePng, pixel } from '../helpers/png.ts'
 
 // Sizes at which the browser gives a wrong picture without an error if it is asked the wrong way.
@@ -85,11 +85,11 @@ test('a page wider than the limit is cut there, and what is left has no empty ar
   let first = ''
   for (let y = 2; y < image.height; y += 35) {
     const n = Math.floor(y / scale / 500)
-    const expected = onScreen(sectionColour(n))
+    const css = sectionColour(n)
     for (let x = 0; x < image.width; x += 40) {
       const actual = pixel(image, x, y)
-      if (actual === expected) continue
-      if (wrong.count === 0) first = `row ${y}, column ${x} (${actual}, expected ${expected})`
+      if (isColour(actual, css, onScreen)) continue
+      if (wrong.count === 0) first = `row ${y}, column ${x} (${actual}, expected ${bothColours(css, onScreen).join(' or ')})`
       wrong.add(x, y, actual, n)
     }
   }
@@ -106,5 +106,5 @@ test('a page that is as wide as its window gets the width of the window', async 
   const image = decodePng(bytes)
   assert.deepEqual([image.width, image.height], [width * scale, height * scale])
   assert.equal(headers.get('x-tabganger-truncated'), null)
-  assert.notEqual(pixel(image, image.width - 1, image.height - 1), onScreen(MARKS.fixed))
+  assert.ok(!isColour(pixel(image, image.width - 1, image.height - 1), MARKS.fixed, onScreen))
 })

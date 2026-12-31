@@ -10,6 +10,7 @@ import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { Pointer } from '../../src/pointer.ts'
 import { MARKS, SECTION, sectionColour, startSite } from '../site/server.ts'
 import {
+  assertColour,
   assertNothingLeft,
   checkLongPage,
   coloursOf,
@@ -119,7 +120,7 @@ test('a page that gets shorter in the middle gives a picture of what is left', a
   const image = decodePng(bytes)
   assert.deepEqual([image.width, image.height], [width * scale, 15 * SECTION * scale])
   for (let n = 0; n < 15; n++) {
-    assert.equal(pixel(image, 400 * scale, (n * SECTION + 350) * scale), onScreen(sectionColour(n)), `section ${n}`)
+    assertColour(pixel(image, 400 * scale, (n * SECTION + 350) * scale), sectionColour(n), onScreen, `section ${n}`)
   }
 })
 
@@ -165,9 +166,9 @@ test('a tab behind another one is captured as it is now, also at the same time',
   const [first, second] = images
   assert.ok(first && second)
   assert.deepEqual([first.height, second.height], [14 * SECTION * scale, 16 * SECTION * scale])
-  assert.equal(pixel(first, 400 * scale, 350 * scale), onScreen(sectionColour(50)))
+  assertColour(pixel(first, 400 * scale, 350 * scale), sectionColour(50), onScreen)
   for (let n = 1; n < 14; n++) {
-    assert.equal(pixel(first, 400 * scale, (n * SECTION + 350) * scale), onScreen(sectionColour(n)), `section ${n}`)
+    assertColour(pixel(first, 400 * scale, (n * SECTION + 350) * scale), sectionColour(n), onScreen, `section ${n}`)
   }
   checkLongPage(second, onScreen, { count: 16, windowHeight: height, scale })
 })
