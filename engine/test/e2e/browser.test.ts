@@ -489,7 +489,9 @@ function processGroups(): number[][] {
 test('a browser that ends by the signal leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
   await keepWritten(watched)
-  const left = freeze(t, watched, STANDS_STILL)
+  // A profile that starts again has no page process of an extension, which is the one that macOS leaves. Its utility
+  // processes are left there every time.
+  const left = freeze(t, watched, process.platform === 'darwin' ? 'utility' : STANDS_STILL)
   const count = left().length
   const log = captureLog(t)
   watched.engine.context(watched.profileId).close = () => new Promise(() => {})
