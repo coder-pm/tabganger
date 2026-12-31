@@ -111,6 +111,8 @@ When both names in `profile rename` hold the word `to`, more than one profile ca
 
 A new token ends the calls that run. An agent that reads the token file gets the new one at its next call. An agent that was given the token itself needs the new one. A container has to be started again, because its mount still shows the old file.
 
+A browser that does not end within 3 seconds of a close is ended by the engine. What the browser had written by then is kept. A cookie that a site set in the last half minute before that can be missing at the next start.
+
 ### Run a profile without a window
 
 `profile headless work on` sets the profile `work` to run without a window. When an agent needs the browser of the profile, the engine then starts it without one. `profile headless work off` turns that off. A change counts from the next start of the browser. A new profile runs with a window. An agent can see the setting and can't change it.
@@ -123,8 +125,6 @@ profile close work
 ```
 
 `profile open` always gives a window. If the browser runs without one at that moment, the engine closes it with the tabs of agents and starts it again with a window. The terminal says how many tabs were closed. The browser stays open until you close the profile. Each tab that an agent opens in it gets a window of its own. The next start for an agent is without a window again. Without a login the profile works too and is logged out everywhere.
-
-A browser that does not end within 3 seconds of a close is ended by the engine. What the browser had written by then is kept. A cookie that a site set in the last seconds before that can be missing at the next start.
 
 When an agent comes to a login or to a check such as a CAPTCHA in a profile without a window, nobody can see the page. The engine waits up to 8 seconds, because many checks pass by themselves. Then the call ends. The agent is told to ask you to open the profile in a window, to log in or to pass the check there and to close the profile again. After that it opens the page again.
 
