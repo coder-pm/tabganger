@@ -14,6 +14,7 @@ import { isOfService, takesWholePage } from './challenge.ts'
 import type { GivenRefs, LinkForm, PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
+import { FirstListener } from './first-listener.ts'
 import { watchMoves } from './frame-moves.ts'
 import type { FormCall, FormResult } from './form.ts'
 import { runForm } from './form.ts'
@@ -145,6 +146,8 @@ interface Tab {
   submits: Submits | null
   /** A page of it can still have the guard of a call that is over. */
   wasGuarded: boolean
+  /** Puts the listener for the reading of a form into new pages. Null in a profile that does not ask. */
+  first: FirstListener | null
   /** Settles when the user has answered the open question of a call on this tab or about its page. Never rejects. */
   asking: Promise<unknown> | null
   /** Calls that run or wait. The tab is not idle while there is one. */
@@ -303,6 +306,9 @@ export class Tabs {
       try {
         const result = await this.#run(tab, job, async (step) => {
           const passChallenge = this.#passer(tab, step, job, visit.challengeMs)
+          this.#listenFirst(tab)
+          // Before the first page, so that its scripts come after the listener.
+          await step(() => tab.first?.ready() ?? Promise.resolve())
           await this.#visit(tab, job, step, visit, passChallenge)
           return work(tab, step, passChallenge)
         })
@@ -686,6 +692,7 @@ export class Tabs {
     if (!openerClosed && !this.#isFull(profileId)) {
       const tab = this.#add(profileId, popup)
       this.#watchIdle(tab)
+      this.#listenFirst(tab)
       for (const other of this.#tabs.values()) {
         if (other.page !== opener) continue
         other.happenings?.opened(tab)
@@ -706,6 +713,11 @@ export class Tabs {
         note(error)
       },
     )
+  }
+
+  /** Called after the setting of the profile has changed. It counts for the next page of each open tab. */
+  asksChanged(profileId: string): void {
+    for (const tab of this.#of(profileId)) this.#listenFirst(tab)
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. Returns how many there were. */
@@ -772,6 +784,7 @@ export class Tabs {
       happenings: null,
       submits: null,
       wasGuarded: false,
+      first: null,
       asking: null,
       calls: 0,
       idle: undefined,
@@ -804,6 +817,16 @@ export class Tabs {
     if (wasGuarded && !submits?.guards(page, frame === page.mainFrame())) takeGuardsOut(frame === page.mainFrame() ? page.frames() : [frame])
   }
 
+  /** Puts the listener into the new pages of the tab from now on, or not any more, as the setting of the profile says. */
+  #listenFirst(tab: Tab): void {
+    if (!this.#asksBeforeSubmit(tab.profileId)) {
+      tab.first?.end()
+      tab.first = null
+      return
+    }
+    tab.first ??= new FirstListener(tab.page, () => log.warn('the browser did not take the listener for forms in new pages of a tab, so a page there can come before the engine', { profileId: tab.profileId }))
+  }
+
   /** A tab that closes by itself can be the first news that its browser has ended. */
   async #whyClosed({ session }: Tab): Promise<EndedError> {
     return (await session.endedByItself()) ? browserEnded() : tabGone()
@@ -813,6 +836,7 @@ export class Tabs {
   #forget(tab: Tab, reason: EndedError | Promise<EndedError> = tabGone()): boolean {
     if (!this.#tabs.delete(tab.id)) return false
     clearTimeout(tab.idle)
+    tab.first?.end()
     if (reason instanceof EndedError) tab.jobs.close(reason)
     else tab.jobs.closing(reason, tabGone())
     this.#handoffs.forget(tab.id)

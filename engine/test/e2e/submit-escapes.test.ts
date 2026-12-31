@@ -648,7 +648,7 @@ const around = (inner: string, more = ''): string => given(`<iframe src="${inner
 const sendsAnd = (then: string): string => `by('s').onclick = (event) => { event.preventDefault(); ${SEND}; ${then} };`
 /** Runs this after the submit handlers, in a task that the click has queued before the form is sent. */
 const queues = (script: string): string => `by('s').addEventListener('click', () => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { ${script} }; port2.postMessage(null) });`
-/** Runs this while the browser reads the form, before the engine looks at it. */
+/** Runs this while the browser reads the form, in a listener on the window. It comes before the look of the engine only in a page that does not have the listener of the engine from its beginning. */
 const beforeLook = (script: string): string => `addEventListener('formdata', (event) => { ${script} }, true);`
 /** Runs this while the browser reads the form, after the engine has looked at it. */
 const afterLook = (script: string): string => `by('f').addEventListener('formdata', () => { ${script} });`
@@ -749,6 +749,7 @@ test('a changed form is not sent where the stop does not reach', async (t) => {
     ['in a new tab because of a tab and "<" in the name of a frame', scripted(FORM + named(''), namesBoth('a\\t<b') + cut)],
     ['in a new tab, when a listener then names the same window', scripted(goingTo('_blank'), beforeLook(`by('f').target = '_self'`) + cut)],
     ['in a new tab that the submit handler sets and a listener takes away', scripted(FORM, beforeLook(`by('f').removeAttribute('target')`) + onSend(`${KEEPS + CHANGES} by('f').target = '_blank'`))],
+    ['in a new tab because of a line break and "<" in the name of a frame, when the page also hides the reading', scripted(FORM + named(''), namesBoth('a\\n<b') + beforeLook('event.stopImmediatePropagation()') + cut)],
     ['in a new tab because its frame loses the name for a moment', scripted(goingTo('side') + named('side'), afterLook(`by('in').contentWindow.name = 'x'`) + sendsAnd(`by('in').contentWindow.name = 'side'`) + cut)],
     ['in a new tab because its frame is gone for a moment', scripted(goingTo('side') + named('side'), `const frame = by('in'); ${afterLook('frame.remove()')} ${sendsAnd('document.body.append(frame)')} ${cut}`)],
     ['in a new tab that is the default target for a moment', scripted(FORM, `const base = document.createElement('base'); base.target = '_blank'; ${afterLook('document.head.append(base)')} ${sendsAnd('base.remove()')} ${cut}`)],
@@ -782,6 +783,11 @@ test('the call says so when a changed form could not be held back', async (t) =>
     ['because a script had sent it before the change', scripted(goingTo('_blank'), onSave(`by('f').submit()`) + cut), ['/posted t=1']],
     ['because a script had sent another form', scripted(goingTo('_blank') + other, onSave(`by('g').submit()`) + cut), ['/posted u=two']],
     ['because a script had sent a form in a shadow root', scripted(`${goingTo('_blank')}<div id="h"></div><iframe name="in"></iframe>`, inShadow + onSave(`by('h').shadowRoot.querySelector('form').submit()`) + cut), ['/posted u=two']],
+    [
+      'because a script had sent another form, in a page that was written anew before the call',
+      scripted('', `const html = ${JSON.stringify(goingTo('_blank') + other)}; addEventListener('DOMContentLoaded', () => { document.open(); document.write(html); document.close(); ${onSave(`by('g').submit()`) + cut} })`),
+      ['/posted u=two'],
+    ],
     ['because a script had sent another form and a listener then names the same window', scripted(goingTo('_blank') + other, PLACES + onSave(`by('g').submit()`) + afterLook(`form.target = ''`) + cut), ['/posted u=two']],
     ...['_blank', 'elsewhere'].map((target): [string, string, string[]] => [
       `because the page had taken it out before and puts it back, with the target ${target}`,
@@ -789,21 +795,20 @@ test('the call says so when a changed form could not be held back', async (t) =>
       NOT_HELD.posts,
     ]),
     [
-      'because it is in the page only between two looks',
-      scripted(FORM, PLACES + beforeLook('nowhere.body.append(form)') + afterLook('home.append(form)') + sendsAnd('nowhere.body.append(form)') + cut),
-      NOT_HELD.posts,
-    ],
-    ['because the page hides the reading and takes it out after it', scripted(FORM, PLACES + hides + sendsAnd('nowhere.body.append(form)') + cut), NOT_HELD.posts],
-    ['because the page hides the reading and its frame has a name with a line break and "<"', scripted(FORM + named(''), namesBoth('a\\n<b') + hides + cut), NOT_HELD.posts],
-    [
       'because the page puts it back after a listener has named the same window',
       scripted(goingTo('_blank'), `${PLACES + beforeLook(`form.target = '_self'`)} document.addEventListener('formdata', () => { ${putsBack} }, true); ${cut}`),
       NOT_HELD.posts,
     ],
     // Nothing goes out here. The engine has lost its listener with the old page, so it did not see the reading.
     ['because its handler writes the page anew', scripted(FORM, onSend(REWRITES + `form.t.value = 'mallory'`)), []],
-    // Nothing goes out in these three. The page moves the form while the engine has it out of the page, and the engine
+    // Nothing goes out in these five. The page moves the form while the engine has it out of the page, and the engine
     // can't rule out that the browser found it in the page.
+    [
+      'because it is in the page only between two looks',
+      scripted(FORM, PLACES + beforeLook('nowhere.body.append(form)') + afterLook('home.append(form)') + sendsAnd('nowhere.body.append(form)') + cut),
+      [],
+    ],
+    ['because the page hides the reading and takes it out after it', scripted(FORM, PLACES + hides + sendsAnd('nowhere.body.append(form)') + cut), []],
     ['because a listener on the form puts it back in the same window', scripted(FORM, PLACES + afterLook(putsBack) + cut), []],
     ['because a listener on the document puts it back in the same window', scripted(FORM, `${PLACES} document.addEventListener('formdata', () => { ${putsBack} }); ${cut}`), []],
     ['because the page takes it away at that moment', scripted(FORM, `const form = by('f'); ${queues('form.remove()')} ${cut}`), []],
@@ -838,7 +843,7 @@ test('a submit event that a script fires once more while the browser reads the f
     ['for a new tab', scripted(goingTo('_blank'), firesAgain()), NOT_SENT],
     ['for the same window', scripted(FORM, firesAgain()), NOT_SENT],
     ['when the old value is back for that moment', scripted(goingTo('_blank'), firesAgain(`by('t').value = '1';`, CHANGES)), NOT_SENT],
-    ['when the page also keeps the reading to itself', scripted(goingTo('_blank'), firesAgain(KEEPS)), NOT_HELD],
+    ['when the page also keeps the reading to itself', scripted(goingTo('_blank'), firesAgain(KEEPS)), NOT_SENT],
   ] as const) {
     await t.test(what, async () => {
       await acting.openNext(path)
@@ -855,13 +860,42 @@ test('a submit event of the page\'s own making is looked at where its way ends',
   await saysYes(acting, NOT_SENT)
 })
 
+test('a changed form is held back when a listener of the page hides the reading or changes the form for that moment', async (t) => {
+  const acting = await start(t)
+  const cut = onSend(KEEPS + CHANGES)
+  const sameWindow = `by('f').target = '_self';`
+  const oldValue = `by('t').value = '1';`
+  /** Hides only the reading of the browser, so that the engine could take the one by the page for it. */
+  const hidesFirst = (more = ''): string => `let isHidden = false; ${beforeLook(`if (isHidden) return; isHidden = true; ${KEEPS + more}`)}`
+  const readsLater = `const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { new FormData(by('f')) }; addEventListener('submit', () => port2.postMessage(null), true);`
+  const stopsSubmit = `let sent; ${beforeLook('sent.preventDefault()')} ${onSend(`sent = event; ${KEEPS + CHANGES}`)}`
+  const TARGETS = [['the same window', '_self'], ['a new tab', '_blank'], ['a window with a name that no frame has', 'elsewhere']] as const
+  const rows: Array<[string, string]> = [
+    ['when a listener names the same window at the reading', scripted(goingTo('_blank'), beforeLook(KEEPS + sameWindow) + cut)],
+    ['when a script names the same window right after it has sent the form', scripted(goingTo('_blank'), beforeLook(KEEPS) + sendsAnd(sameWindow) + cut)],
+    ['when the page hides the reading and reads the form itself', scripted(goingTo('_blank'), hidesFirst() + sendsAnd(`new FormData(by('f'))`) + cut)],
+    ['when the page hides the reading and reads the form itself in a later task', scripted(goingTo('_blank'), hidesFirst() + readsLater + cut)],
+    ['when the page hides the reading, names the same window and reads the form with its button', scripted(goingTo('_blank'), hidesFirst(sameWindow) + sendsAnd(`new FormData(by('f'), by('s'))`) + cut)],
+    ...TARGETS.flatMap(([where, target]): Array<[string, string]> => [
+      [`when the old value is back for the reading, for ${where}`, scripted(goingTo(target), beforeLook(oldValue) + cut)],
+      [`when the page hides the reading and the old value is back after it, for ${where}`, scripted(goingTo(target), beforeLook(KEEPS) + sendsAnd(oldValue) + cut)],
+      [`when the page hides the reading and nothing else, for ${where}`, scripted(goingTo(target), beforeLook(KEEPS) + sendsAnd('') + cut)],
+    ]),
+    ...TARGETS.slice(0, 2).map(([where, target]): [string, string] => [`when the submit event is stopped at the reading, for ${where}`, scripted(goingTo(target), stopsSubmit)]),
+  ]
+  for (const [what, path] of rows) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, NOT_SENT)
+    })
+  }
+})
+
 test('a changed form whose reading the page keeps to itself counts as one that can have been sent, whatever its target says afterwards', async (t) => {
   const acting = await start(t)
   const cut = onSend(KEEPS + CHANGES)
   const sameWindow = `by('f').target = '_self';`
   for (const [what, path] of [
-    ['when a listener names the same window at the reading', scripted(goingTo('_blank'), beforeLook(KEEPS + sameWindow) + cut)],
-    ['when a script names the same window right after it has sent the form', scripted(goingTo('_blank'), beforeLook(KEEPS) + sendsAnd(sameWindow) + cut)],
     [
       'when its handler writes the page anew and a listener on the form names the same window',
       scripted(goingTo('_blank'), onSend(`${REWRITES} form.t.value = 'mallory'; form.addEventListener('formdata', () => { form.target = '_self' })`)),
@@ -878,23 +912,47 @@ test('a changed form whose reading the page keeps to itself counts as one that c
   }
 })
 
+/** For a page that moves its form when the field or the button loses the focus, which happens when the form leaves its place. */
+const MOVED = {
+  page: (form: string, script: string): string => scripted(`${form}<section id="side"></section>`, script),
+  moves: (atSubmit: string, reading: string): string =>
+    `let isReady = false, n = 0; document.addEventListener('blur', () => { if (isReady && !n++) by('side').append(by('f')) }, true); ${beforeLook(reading)} ${onSend(KEEPS + CHANGES + atSubmit)}`,
+  enter: [click('#t'), { type: 'press', key: 'Enter' }],
+  wholeTab: `by('f').target = '_top'`,
+}
+
 test('a changed form that the page moves while the engine takes it out counts as one that can have been sent', async (t) => {
   const acting = await start(t)
-  // The field or the button loses the focus when the form leaves its place.
-  const moves = (atReading = ''): string =>
-    `let isRead = false, n = 0; document.addEventListener('blur', () => { if (isRead && !n++) by('side').append(by('f')) }, true); ${beforeLook(`isRead = true; ${atReading}`)} ${onSend(KEEPS + CHANGES)}`
-  const page = (form: string, script: string): string => scripted(`${form}<section id="side"></section>`, script)
-  const enter = [click('#t'), { type: 'press', key: 'Enter' }]
-  const wholeTab = `by('f').target = '_top'`
+  const { page, moves, enter, wholeTab } = MOVED
+  // The page is ready for the move at the submit event, which is before the engine takes the form out.
+  const ready = (reading = ''): string => moves('isReady = true;', reading)
   const rows: Array<[string, string, Outcome, object[]]> = [
-    ['with Enter, when a listener names the whole tab', page(goingTo('_blank'), moves(wholeTab)), NOT_HELD, enter],
-    ['with a click on its button, when a listener names the whole tab', page(goingTo('_blank'), moves(wholeTab)), NOT_HELD, [click('#t'), click('#s')]],
-    ['with Enter, for the same window, where nothing goes out', page(FORM, moves()), { ...NOT_HELD, posts: [] }, enter],
+    ['with Enter, when a listener names the whole tab', page(goingTo('_blank'), ready(wholeTab)), NOT_HELD, enter],
+    ['with a click on its button, when a listener names the whole tab', page(goingTo('_blank'), ready(wholeTab)), NOT_HELD, [click('#t'), click('#s')]],
+    ['with Enter, for the same window, where nothing goes out', page(FORM, ready()), { ...NOT_HELD, posts: [] }, enter],
   ]
   for (const [what, path, expected, actions] of rows) {
     await t.test(what, async () => {
       await acting.openNext(path)
       await saysYes(acting, expected, actions)
+    })
+  }
+})
+
+test('a changed form is held back when the page is ready to move it only at the reading', async (t) => {
+  const acting = await start(t)
+  const { page, moves, enter, wholeTab } = MOVED
+  // The engine has the form out of the page by then.
+  const ready = (reading = ''): string => moves('', `isReady = true; ${reading}`)
+  const rows: Array<[string, string, object[]]> = [
+    ['with Enter, when a listener names the whole tab', page(goingTo('_blank'), ready(wholeTab)), enter],
+    ['with a click on its button, when a listener names the whole tab', page(goingTo('_blank'), ready(wholeTab)), [click('#t'), click('#s')]],
+    ['with Enter, for the same window', page(FORM, ready()), enter],
+  ]
+  for (const [what, path, actions] of rows) {
+    await t.test(what, async () => {
+      await acting.openNext(path)
+      await saysYes(acting, NOT_SENT, actions)
     })
   }
 })

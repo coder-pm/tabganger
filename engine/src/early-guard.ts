@@ -5,9 +5,9 @@ import { PAGE_TOOLS, TOOLS_KEY } from './page-tools.ts'
 import { within } from './time.ts'
 
 /** The name of the world in which the library evaluates. What the script sets there is what `callPage` finds. */
-const WORLD = 'utility'
+export const WORLD = 'utility'
 /** How often a session that ends before it has the script is opened again. */
-const TRIES = 3
+export const TRIES = 3
 
 interface Options {
   page: Page
@@ -30,6 +30,19 @@ interface Place {
   script: string | null
 }
 
+/** The part of a script for new documents that ends it in a frame of a service. */
+export const LEAVES_SERVICES = `const factsOf = ${String(addressFacts)};
+  const isOfService = () => {
+    for (let one = window; one !== one.top; one = one.parent) {
+      let address;
+      try { address = one.location.href } catch { return false }
+      if (factsOf(address).service !== null) return true;
+      if (!/^about:(blank|srcdoc)/.test(address)) return false;
+    }
+    return false;
+  };
+  if (isOfService()) return;`
+
 /**
  * What puts the guard of this call into a new document. The time is taken from the clock of the page when the
  * document begins, so that nobody has to register the script again while a call goes on.
@@ -42,17 +55,7 @@ interface Place {
 export function earlyScript(call: number, leaseMs: number, forPageOnly = false): string {
   return `(() => {
   if (${forPageOnly} && window !== window.top) return;
-  const factsOf = ${String(addressFacts)};
-  const isOfService = () => {
-    for (let one = window; one !== one.top; one = one.parent) {
-      let address;
-      try { address = one.location.href } catch { return false }
-      if (factsOf(address).service !== null) return true;
-      if (!/^about:(blank|srcdoc)/.test(address)) return false;
-    }
-    return false;
-  };
-  if (isOfService()) return;
+  ${LEAVES_SERVICES}
   ${PAGE_TOOLS};
   globalThis[Symbol.for('${TOOLS_KEY}')].arm(${call}, Date.now() + ${leaseMs});
 })()`
@@ -253,17 +256,17 @@ export class EarlyGuard {
  * another one, the browser ends the session only when that one is there, and that one would still get the script.
  * The browser can answer that there is no such script although it has just taken it out. Never rejects.
  */
-async function takeAway({ session, script }: Place): Promise<void> {
+export async function takeAway({ session, script }: Pick<Place, 'session' | 'script'>): Promise<void> {
   const removed = script === null ? null : session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: script }).catch(() => {})
   await Promise.all([removed, detach(session)])
 }
 
 /** Never rejects. */
-async function detach(session: CDPSession): Promise<void> {
+export async function detach(session: CDPSession): Promise<void> {
   await session.detach().catch(() => {})
 }
 
 /** Whether the browser says that the page, the frame, the session or the script is not there any more. */
-function isGone(error: unknown): boolean {
+export function isGone(error: unknown): boolean {
   return error instanceof Error && /\b(closed|detached|crashed|not found|no target)\b/i.test(error.message)
 }

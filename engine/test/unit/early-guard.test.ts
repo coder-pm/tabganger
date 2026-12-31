@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { Script } from 'node:vm'
+import { createContext, Script } from 'node:vm'
 import type { Frame, Page } from 'patchright'
 import { addressFacts, isServiceFrame } from '../../src/challenge.ts'
 import { EarlyGuard, earlyScript } from '../../src/early-guard.ts'
+import { FIRST_SCRIPT, FirstListener } from '../../src/first-listener.ts'
+import { FIRST_KEY } from '../../src/page-tools.ts'
 
 const SERVICES: Array<[string, string | null]> = [
   ['https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv', 'cloudflare'],
@@ -32,6 +34,18 @@ const SERVICES: Array<[string, string | null]> = [
 
 const [PAGE, SERVICE, HELD] = ['https://example.com/', 'https://hcaptcha.com/', [[7, 6_234]]]
 
+/** The window of the first address, inside of those of the others. */
+function windowAt(addresses: Array<string | null>): object | undefined {
+  const windows = addresses.map((address) => ({
+    get location() {
+      if (address === null) throw new Error('Blocked a frame from reading another origin')
+      return { href: address }
+    },
+  }))
+  windows.forEach((window, index) => Object.assign(window, { parent: windows[index + 1] ?? window, top: windows.at(-1) }))
+  return windows[0]
+}
+
 /**
  * Runs the script in a window that has only what it needs before it looks for the tools. The addresses go from its
  * own to the one of the tab. Null is one that it may not read. Returns what the script has armed.
@@ -42,14 +56,7 @@ const armedIn = (...addresses: Array<string | null>): Array<[number, number]> =>
 function armedWith(forPageOnly: boolean, ...addresses: Array<string | null>): Array<[number, number]> {
   const armed: Array<[number, number]> = []
   const tools = { arm: (call: number, until: number) => armed.push([call, until]) }
-  const windows = addresses.map((address) => ({
-    get location() {
-      if (address === null) throw new Error('Blocked a frame from reading another origin')
-      return { href: address }
-    },
-  }))
-  windows.forEach((window, index) => Object.assign(window, { parent: windows[index + 1] ?? window, top: windows.at(-1) }))
-  const names = { window: windows[0], URL, Date: { now: () => 5_000 }, [Symbol.for('tools')]: tools }
+  const names = { window: windowAt(addresses), URL, Date: { now: () => 5_000 }, [Symbol.for('tools')]: tools }
   // The tools install themselves once, so with these in place the real ones stay out.
   const source = earlyScript(7, 1_234, forPageOnly).replaceAll(/Symbol\.for\('[^']+'\)/g, `Symbol.for('tools')`)
   new Script(source).runInNewContext(names)
@@ -86,16 +93,54 @@ test('a document with an address of its own does not belong to the service aroun
   }
 })
 
+/** Runs the script for the listener this often in such a window. Returns the listeners that it has added there and its object. */
+function listenedIn(times: number, ...addresses: Array<string | null>): { added: unknown[][]; first: { look: unknown; listener: (event: unknown) => void } | undefined } {
+  const added: unknown[][] = []
+  class EventTarget {
+    addEventListener(...args: unknown[]): void {
+      added.push([this, ...args])
+    }
+  }
+  const window = windowAt(addresses)
+  const names = createContext({ window, URL, EventTarget })
+  for (let n = 0; n < times; n++) new Script(FIRST_SCRIPT).runInContext(names)
+  const first = new Script(`globalThis[Symbol.for('${FIRST_KEY}')]`).runInContext(names) as ReturnType<typeof listenedIn>['first']
+  assert.deepEqual(added.map(([target]) => target === window), added.map(() => true))
+  return { added: added.map(([, ...args]) => args), first }
+}
+
+test('the listener for the reading of a form comes into every document except those of a service', () => {
+  for (const [address, service] of SERVICES) {
+    assert.equal(listenedIn(1, address, null).added.length, service === null ? 1 : 0, address)
+    assert.equal(listenedIn(1, address).added.length, 1, address)
+  }
+  const inService = listenedIn(1, 'about:blank', SERVICE, null)
+  assert.deepEqual([inService.added, inService.first], [[], undefined])
+})
+
+test('the listener for the reading of a form is there once and does nothing until a call wants to look', () => {
+  const { added, first } = listenedIn(2, PAGE)
+  assert.ok(first)
+  assert.deepEqual([added, first.look], [[['formdata', first.listener, true]], null])
+  first.listener('one')
+  const seen: unknown[] = []
+  first.look = (event: unknown) => seen.push(event)
+  first.listener('two')
+  first.look = null
+  first.listener('three')
+  assert.deepEqual(seen, ['two'])
+})
+
 test('with the flag for the page only the script does nothing in a frame', () => {
   assert.deepEqual([armedWith(true, PAGE), armedWith(true, PAGE, PAGE), armedWith(true, 'about:blank', PAGE)], [HELD, [], []])
   assert.deepEqual([armedWith(false, PAGE), armedWith(false, PAGE, PAGE)], [HELD, HELD])
 })
 
 /** A page whose browser writes down what it is told and answers with `answer`. */
-function played(answer: (method: string, session: string) => Promise<void> = () => Promise.resolve(), isLeaving = () => false) {
+function playedPage(answer: (method: string, session: string) => Promise<void> = () => Promise.resolve()) {
   const log: string[] = []
   const sessions: EventEmitter[] = []
-  let [scripts, warnings, arrivals] = [0, 0, 0]
+  let scripts = 0
   const newCDPSession = (): Promise<object> => {
     const name = `s${sessions.length + 1}`
     log.push(`${name} new`)
@@ -114,6 +159,13 @@ function played(answer: (method: string, session: string) => Promise<void> = () 
   }
   const [main, inside] = [{ isDetached: () => false }, { isDetached: () => false }]
   const page = Object.assign(new EventEmitter(), { isClosed: () => false, mainFrame: () => main, frames: () => [main], requests: () => Promise.resolve([]), context: () => ({ newCDPSession }) })
+  return { log, sessions, page, main, inside }
+}
+
+/** Such a page with the guard for new documents. */
+function played(answer?: Parameters<typeof playedPage>[0], isLeaving = () => false) {
+  const { log, sessions, page, main, inside } = playedPage(answer)
+  let [warnings, arrivals] = [0, 0]
   const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, isLeaving, warn: () => void warnings++, came: () => void arrivals++ })
   return { early, log, sessions, page, main, inside, warnings: () => warnings, arrivals: () => arrivals }
 }
@@ -346,4 +398,80 @@ test('a new document of the page is told and one of a frame is not', async () =>
   await early.end()
   sessions[0]?.emit('Page.frameNavigated', { frame: { id: 'f' } })
   assert.equal(arrivals(), 1)
+})
+
+/** Such a page with the listener for the reading of a form. */
+function playedFirst(answer?: Parameters<typeof playedPage>[0]) {
+  const played = playedPage(answer)
+  let warnings = 0
+  const listen = (): FirstListener => new FirstListener(played.page as unknown as Page, () => void warnings++)
+  return { ...played, listen, warnings: () => warnings }
+}
+
+const FIRST_ADDED = ['s1 new', 's1 enable', 's1 add', 's1 answered', 's1 answered']
+const GONE = 'Target page, context or browser has been closed'
+
+test('the listener keeps one session that is opened again when it ends by itself and not after the end', async () => {
+  const { log, sessions, listen, warnings } = playedFirst()
+  const first = listen()
+  await first.ready()
+  assert.deepEqual(log.splice(0), FIRST_ADDED)
+  sessions[0]?.emit('close')
+  await setImmediate()
+  assert.deepEqual(log.splice(0), FIRST_ADDED.map((line) => line.replace('s1', 's2')))
+  first.end()
+  sessions[1]?.emit('close')
+  await setImmediate()
+  assert.deepEqual([log, warnings()], [['s2 remove id4', 's2 detach', 's2 answered'], 0])
+})
+
+test('the listener that ends while its session opens is not registered', async () => {
+  const { log, page, listen, warnings } = playedFirst()
+  const opening = Promise.withResolvers<void>()
+  const { newCDPSession } = page.context()
+  page.context = () => ({ newCDPSession: () => opening.promise.then(newCDPSession) })
+  listen().end()
+  opening.resolve()
+  await setImmediate()
+  assert.deepEqual([log, warnings()], [['s1 new', 's1 detach'], 0])
+})
+
+test('the listener that ends while the browser takes its script is taken out again', async () => {
+  const taking = Promise.withResolvers<void>()
+  const { log, listen } = playedFirst(() => taking.promise)
+  const first = listen()
+  await setImmediate()
+  first.end()
+  taking.resolve()
+  await setImmediate()
+  assert.deepEqual(log.filter((line) => !line.endsWith('answered')), ['s1 new', 's1 enable', 's1 add', 's1 remove id2', 's1 detach'])
+})
+
+test('a session for the listener that ends before it has the script is opened again', async () => {
+  const { log, listen, warnings } = playedFirst((_method, session) => (session === 's3' ? Promise.resolve() : Promise.reject(new Error(GONE))))
+  await listen().ready()
+  assert.deepEqual([log.filter((line) => line.endsWith('new')), warnings()], [['s1 new', 's2 new', 's3 new'], 0])
+})
+
+test('there is one warning when the browser does not take the listener', async () => {
+  const refuses = new Error('Protocol error (Page.addScriptToEvaluateOnNewDocument): Not allowed')
+  for (const [what, answer] of [
+    ['it refuses', () => Promise.reject(refuses)],
+    ['every session ends', () => Promise.reject(new Error(GONE))],
+    ['it does not answer', () => new Promise<void>(() => {})],
+  ] as const) {
+    const { listen, warnings } = playedFirst(answer)
+    const first = listen()
+    await first.ready()
+    await first.ready()
+    assert.equal(warnings(), 1, what)
+  }
+})
+
+test('there is no warning about the listener of a page that is closed', async () => {
+  const { page, listen, warnings } = playedFirst(() => Promise.reject(new Error(GONE)))
+  const first = listen()
+  Object.assign(page, { isClosed: () => true })
+  await first.ready()
+  assert.equal(warnings(), 0)
 })

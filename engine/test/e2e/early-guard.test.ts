@@ -7,7 +7,7 @@ import { isServiceFrame } from '../../src/challenge.ts'
 import { EarlyGuard } from '../../src/early-guard.ts'
 import type { Limits } from '../../src/limits.ts'
 import { callPage } from '../../src/page-call.ts'
-import { TOOLS_KEY } from '../../src/page-tools.ts'
+import { FIRST_KEY, TOOLS_KEY } from '../../src/page-tools.ts'
 import { HELD_LOOK_MS } from '../../src/submits.ts'
 import type { Acting, ActionsAnswer } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
@@ -527,7 +527,7 @@ test('nothing is put into a new page in the frame of a service', async (t) => {
   await childOf(page).waitForLoadState()
   await acting.act([click('#go'), { type: 'wait', ms: 500 }])
   assert.match(childOf(page).url(), /n=2/)
-  assert.equal(await childOf(page).evaluate(`Symbol.for('${TOOLS_KEY}') in globalThis`), false)
+  for (const key of [TOOLS_KEY, FIRST_KEY]) assert.equal(await childOf(page).evaluate(`Symbol.for('${key}') in globalThis`), false, key)
   await acting.act([click('#send'), { type: 'wait', ms: 500 }])
   assert.deepEqual([posts, acting.questions], [['/recaptcha/sent'], []])
 })
@@ -813,7 +813,7 @@ test('a blank document that the page around puts into the frame of a service has
   assert.equal(await inner().evaluate(`Symbol.for('${TOOLS_KEY}') in globalThis`), false)
   await acting.act([click('#go'), { type: 'wait', ms: 500 }])
   assert.equal(await canRead(), true)
-  assert.equal(await inner().evaluate(`Symbol.for('${TOOLS_KEY}') in globalThis`), true)
+  for (const key of [TOOLS_KEY, FIRST_KEY]) assert.equal(await inner().evaluate(`Symbol.for('${key}') in globalThis`), true, key)
 })
 
 test('a frame of another site that hangs gets no warning', async (t) => {

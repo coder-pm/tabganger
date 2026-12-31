@@ -261,6 +261,20 @@ export interface PageTools {
 
 /** The page can't see or change this. It is a symbol because a page can give any other name to an element. */
 export const TOOLS_KEY = 'tabganger'
+/** The same for what `FIRST_LISTENER` makes. */
+export const FIRST_KEY = 'tabganger.first'
+
+/**
+ * Listeners of a window run in the order in which they were added, so the one for the reading of a form has to be there
+ * before the scripts of the page. It does nothing until a call sets `look`. An expression, like `PAGE_TOOLS`.
+ */
+export const FIRST_LISTENER = `(() => {
+  const key = Symbol.for('${FIRST_KEY}')
+  if (globalThis[key]) return
+  const first = { look: null, listener: (event) => first.look?.(event) }
+  globalThis[key] = first
+  EventTarget.prototype.addEventListener.call(window, 'formdata', first.listener, true)
+})()`
 
 /**
  * Texts go out longer than they are shown. The values of secret fields are taken out of them before the
@@ -926,6 +940,13 @@ ${PAGE_PRESSES}
     reads++
     lastRead = event
   }
+  /** The looks of the submits under way at the reading of their forms. */
+  const looks = new Set()
+  /** The listener that comes before those of the page calls this. The count comes first, because the looks use it. */
+  const onFirst = (event) => {
+    onRead(event)
+    for (const look of looks) look(event)
+  }
   const noteHidden = (entries) => {
     for (const { name, startTime } of entries) if (name === 'hidden') hiddenAt = Math.max(hiddenAt, startTime)
   }
@@ -1090,9 +1111,12 @@ ${PAGE_PRESSES}
         goalThen = goalOf(form, submitter)
         back = lift(form)
       }
-      for (const node of [window, form]) listen(node, 'formdata', onData)
+      looks.add(onData)
+      // The event of a form in a shadow root does not get to the window.
+      listen(form, 'formdata', onData)
       soon(() => {
-        for (const node of [window, form]) ignore(node, 'formdata', onData)
+        looks.delete(onData)
+        ignore(form, 'formdata', onData)
         // Without that look: the page kept the event from the second look below, or wrote itself anew, and did not
         // stop the submit. A page that was written anew has lost the listener, so the form is looked at as it is now.
         const isChanged = wasAsAllowed === false || (wasAsAllowed === null && !looked && !event.defaultPrevented && !isAsAllowed())
@@ -1191,7 +1215,12 @@ ${PAGE_PRESSES}
   const arm = (forms) => {
     listen(window, 'submit', onSubmit)
     listen(window, 'pagehide', onHide)
-    listen(window, 'formdata', onRead)
+    // It is not there in a document that is older than the script for new ones.
+    ;${FIRST_LISTENER}
+    const first = globalThis[Symbol.for('${FIRST_KEY}')]
+    // A page that was written anew has lost it. Where it still is, this changes nothing.
+    listen(window, 'formdata', first.listener)
+    first.look = onFirst
     // The event of a form in a shadow root does not come out of it.
     const trees = new Set([document, ...roots, ...forms.map(rootOf).filter(hostOf)])
     let known = 0
@@ -1246,7 +1275,9 @@ ${PAGE_PRESSES}
   const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
     ignore(window, 'pagehide', onHide)
-    ignore(window, 'formdata', onRead)
+    // The listener stays, because one that is added later would come after those of the page.
+    const first = globalThis[Symbol.for('${FIRST_KEY}')]
+    if (first) first.look = null
     for (const root of roots) {
       ignore(root, 'submit', onSubmit)
       ignore(root, 'formdata', onRead)
