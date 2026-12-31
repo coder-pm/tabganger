@@ -367,14 +367,34 @@ test('a frame of a service has no listener of the engine, also when it shares it
 
 test('the scripts of a page do not find the listener of the engine', async (t) => {
   const acting = await start(t)
-  const look = `document.body.dataset.found = JSON.stringify([Symbol.for('${FIRST_KEY}') in globalThis, Object.getOwnPropertySymbols(globalThis).map(String).filter((name) => name.includes('tabganger'))])`
+  // The windows of the page and of the frame in it, which the listener goes through too.
+  const look = `document.body.dataset.found = JSON.stringify([globalThis, frames[0]].flatMap((view) => [Symbol.for('${FIRST_KEY}') in view, ['look', 'more', 'highest'].filter((name) => name in view), Object.getOwnPropertySymbols(view).map(String).filter((name) => name.includes('tabganger'))]))`
   const page = await acting.open(given(`${FORM}<button id="go" type="button" onclick="look()">Go</button><script>const look = () => { ${look} }; look()</script>`))
   const found = (): Promise<unknown> => page.evaluate('document.body.dataset.found')
   assert.equal(await placeOf(page.mainFrame()), 'in front')
-  assert.equal(await found(), '[false,[]]')
+  assert.equal(await found(), '[false,[],[],false,[],[]]')
   await page.evaluate('delete document.body.dataset.found')
   await acting.act([click('#go')])
-  assert.equal(await found(), '[false,[]]')
+  assert.equal(await found(), '[false,[],[],false,[],[]]')
+})
+
+test('the reading of a form in a frame inside of a page of another site makes no error', async (t) => {
+  const acting = await start(t)
+  const inner = given(`<script>addEventListener('error', (event) => { document.body.dataset.error = event.message })</script>${FORM}<button id="go" type="button" onclick="new FormData(document.getElementById('f')); document.body.dataset.read = 'yes'">Go</button>`)
+  const page = await acting.open(given(`<iframe id="i"></iframe><script>document.getElementById('i').src = 'http://localhost:' + location.port + ${JSON.stringify(inner)}</script>`))
+  const { elements } = await acting.content()
+  const go = elements.find(({ name }) => name === 'Go')
+  const frame = page.frames().find((one) => one.url().startsWith('http://localhost'))
+  assert.ok(go && frame)
+  // The console of the browser also gets the errors of the engine's own world, which the page does not hear of.
+  const session = await page.context().newCDPSession(frame)
+  const errors: string[] = []
+  session.on('Runtime.exceptionThrown', ({ exceptionDetails }) => errors.push(exceptionDetails.exception?.description ?? exceptionDetails.text))
+  await session.send('Runtime.enable')
+  await acting.act([{ type: 'click', ref: go.ref }])
+  // The call has put the listener there, so it has looked for the window above.
+  assert.equal(await placeOf(frame), 'in front')
+  assert.deepEqual([await frame.evaluate('[document.body.dataset.read, document.body.dataset.error]'), errors], [['yes', undefined], []])
 })
 
 /** Writes down whether a call looks at the time of each event about a form that comes. */

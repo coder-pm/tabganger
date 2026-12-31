@@ -267,11 +267,34 @@ export const FIRST_KEY = 'tabganger.first'
 /**
  * Listeners of a window run in the order in which they were added, so the one for the reading of a form has to be there
  * before the scripts of the page. It does nothing until a call sets `look`. An expression, like `PAGE_TOOLS`.
+ *
+ * A page can move a form into another window while it is sent. `more` has the looks of submits that can have begun in
+ * another window. All windows that reach the same highest one use the set of that one. Two frames of one site do not
+ * share a set when a page of another site is around both or between them.
  */
 export const FIRST_LISTENER = `(() => {
   const key = Symbol.for('${FIRST_KEY}')
   if (globalThis[key]) return
-  const first = { look: null, listener: (event) => first.look?.(event) }
+  const first = {
+    look: null,
+    more: new Set(),
+    highest: () => {
+      let [one, found] = [window, first]
+      try {
+        while (one.parent !== one && one.parent[key]) {
+          one = one.parent
+          found = one[key]
+        }
+      } catch {
+        // A window of another site, or this one is gone.
+      }
+      return found
+    },
+    listener: (event) => {
+      first.look?.(event)
+      for (const look of first.highest().more) look(event)
+    },
+  }
   globalThis[key] = first
   EventTarget.prototype.addEventListener.call(window, 'formdata', first.listener, true)
 })()`
@@ -1098,8 +1121,20 @@ ${PAGE_PRESSES}
       /** The browser's own reading for this submit, and whether it is in the count above. */
       let own = null
       let isCounted = false
+      /** Whether a script has asked for the data of a form in another window meanwhile. The count above has only this one. */
+      let wasReadElsewhere = false
+      const { more } = globalThis[Symbol.for('${FIRST_KEY}')].highest()
       const onData = (now) => {
-        if (!now.isTrusted || own || event.eventPhase !== Event.NONE || event.defaultPrevented || now.composedPath()[0] !== form) return
+        // The window has gone with the task below, which would put the form back.
+        if (!document.defaultView) return void more.delete(onData)
+        // More than one of the three below can call this for the same reading.
+        if (!now.isTrusted || now === own) return
+        const [read] = now.composedPath()
+        if (own || event.eventPhase !== Event.NONE || event.defaultPrevented || read !== form) {
+          // A form that is in no document does not go.
+          if (now !== lastRead && isConnected(read)) wasReadElsewhere = true
+          return
+        }
         own = now
         isCounted = lastRead === now
         if (looked) return
@@ -1112,10 +1147,13 @@ ${PAGE_PRESSES}
         back = lift(form)
       }
       looks.add(onData)
+      // For a form that a handler moves into another window.
+      more.add(onData)
       // The event of a form in a shadow root does not get to the window.
       listen(form, 'formdata', onData)
       soon(() => {
         looks.delete(onData)
+        more.delete(onData)
         ignore(form, 'formdata', onData)
         // Without that look: the page kept the event from the second look below, or wrote itself anew, and did not
         // stop the submit. A page that was written anew has lost the listener, so the form is looked at as it is now.
@@ -1130,7 +1168,7 @@ ${PAGE_PRESSES}
         if (isChanged) {
           question.changed = true
           // A script has asked for the data of a form since the user said yes. It can have sent that form by itself.
-          const wasRead = reads - readsThen > (isCounted ? 1 : 0)
+          const wasRead = wasReadElsewhere || reads - readsThen > (isCounted ? 1 : 0)
           // A form that was out of the page all the time did not go, wherever its answer was to go.
           const isHeld = back !== null && !wasMoved && !wasRead
           // A form that the page has put back went to the goal that the browser had taken, which can be another one

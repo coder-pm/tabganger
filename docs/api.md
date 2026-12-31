@@ -538,7 +538,8 @@ In the pages of a profile that asks, the engine keeps one listener that does not
 - a frame with the `sandbox` attribute and without `allow-same-origin`
 - a tab that a page opened, until that tab loads its next page
 - a form inside a shadow root
-- a form that a script moves into another frame while it is sent
+- a form that a script moves into another tab while it is sent
+- a form that a script moves into another frame or page of the same site while it is sent, when a page of another site is around both or between them
 
 The user is asked before:
 
@@ -693,7 +694,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - an editable element sends at every Enter, also with Shift. One line of a text with line breaks can go out before the engine notices that the field lost its text. The engine then stops typing, see [Typing](#typing). If the page empties the field only after the next line break, more than one line can go out. Lines with the same letters make no difference.
 - an editor takes each key out of its field, or a page changes what is typed, and it sends at every Enter, also with Shift. The engine does not notice it at the line break and types on, so each line can go out by itself.
 - a script of the page calls `form.submit()`, which the browser does not announce. When a script does that at the moment at which the engine stops a changed form, the call can say that nothing was sent although the form of the script went out. That can be the changed form itself.
-- a submit handler changes the form and keeps the event from the engine, then a script sets the old values back while the browser reads the form. The same goes for a script that hides the reading from the engine and sets the old values back right after it. Both work only in a page that was written anew, in a frame of another site, in a frame with the `sandbox` attribute and without `allow-same-origin`, in a tab that a page opened until that tab loads its next page, in a form inside a shadow root and in a form that a script moves into another frame while it is sent. The call can end well then although the changed form went out.
+- a submit handler changes the form and keeps the event from the engine, then a script sets the old values back while the browser reads the form. The same goes for a script that hides the reading from the engine and sets the old values back right after it. Both work only in a page that was written anew, in a frame of another site, in a frame with the `sandbox` attribute and without `allow-same-origin`, in a tab that a page opened until that tab loads its next page, in a form inside a shadow root, in a form that a script moves into another tab while it is sent and in a form that a script moves into another frame or page of the same site while it is sent, when a page of another site is around both or between them. The call can end well then although the changed form went out.
 - a submit handler removes the frame of its form and a script of the page around it puts the form back while the browser reads it. The form can go to a new tab then and the call is not told.
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. When the call ends while the first page of such a tab still loads, a form of that page goes out too. The same goes for the first page of another site in a frame.

@@ -93,8 +93,16 @@ test('a document with an address of its own does not belong to the service aroun
   }
 })
 
+/** What the script for the listener leaves in a window. */
+interface First {
+  look: unknown
+  more: Set<(event: unknown) => void>
+  highest: () => First
+  listener: (event: unknown) => void
+}
+
 /** Runs the script for the listener this often in such a window. Returns the listeners that it has added there and its object. */
-function listenedIn(times: number, ...addresses: Array<string | null>): { added: unknown[][]; first: { look: unknown; listener: (event: unknown) => void } | undefined } {
+function listenedIn(times: number, ...addresses: Array<string | null>): { added: unknown[][]; first: First | undefined } {
   const added: unknown[][] = []
   class EventTarget {
     addEventListener(...args: unknown[]): void {
@@ -129,6 +137,58 @@ test('the listener for the reading of a form is there once and does nothing unti
   first.look = null
   first.listener('three')
   assert.deepEqual(seen, ['two'])
+})
+
+const FIRST_SYMBOL = Symbol.for(FIRST_KEY)
+
+/** The objects that the script leaves in windows inside of each other, from the outside to the inside. In place of 'other site' there is a window that may not be read, in place of 'older' one without the object. */
+function nested(...kinds: Array<'same site' | 'other site' | 'older'>): Array<First | undefined> {
+  let around: object | undefined
+  return kinds.map((kind) => {
+    const window: Record<PropertyKey, unknown> = { location: { href: PAGE } }
+    Object.assign(window, { parent: around ?? window, top: window })
+    let first: First | undefined
+    if (kind === 'same site') {
+      class EventTarget {
+        addEventListener(): void {}
+      }
+      const names = createContext({ window, URL, EventTarget })
+      new Script(FIRST_SCRIPT).runInContext(names)
+      first = new Script(`globalThis[Symbol.for('${FIRST_KEY}')]`).runInContext(names) as First
+      window[FIRST_SYMBOL] = first
+    }
+    if (kind === 'other site') {
+      Object.defineProperty(window, FIRST_SYMBOL, {
+        get: () => {
+          throw new Error('Blocked a frame from reading another origin')
+        },
+      })
+    }
+    around = window
+    return first
+  })
+}
+
+test('the listener for the reading of a form calls the looks of the highest window that it can reach', () => {
+  for (const [kinds, highest] of [
+    [['same site'], 0],
+    [['same site', 'same site', 'same site'], 0],
+    [['other site', 'same site', 'same site'], 1],
+    [['same site', 'other site', 'same site'], 2],
+    [['older', 'same site', 'same site'], 1],
+  ] as const) {
+    const firsts = nested(...kinds)
+    const inner = firsts.at(-1)
+    assert.ok(inner)
+    // There is no look yet.
+    inner.listener('nothing')
+    const seen: unknown[] = []
+    for (const [n, first] of firsts.entries()) first?.more.add((event) => seen.push([n, event]))
+    inner.look = (event: unknown) => seen.push(['own', event])
+    inner.listener('one')
+    assert.deepEqual(seen, [['own', 'one'], [highest, 'one']], kinds.join(', '))
+    assert.equal(inner.highest(), firsts[highest])
+  }
 })
 
 test('with the flag for the page only the script does nothing in a frame', () => {
