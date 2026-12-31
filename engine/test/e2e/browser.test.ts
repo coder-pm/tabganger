@@ -345,7 +345,10 @@ interface Sent {
   whileAlive: boolean
 }
 
-/** Records every signal that this process sends from now on, without the question whether one process is there (signal 0). */
+/**
+ * Records every signal that this process sends with `process.kill` from now on, without the question whether one
+ * process is there (signal 0).
+ */
 function recordSignals(t: TestContext, browser: number): Sent[] {
   const sent: Sent[] = []
   const kill = process.kill.bind(process)
@@ -434,9 +437,9 @@ async function keepSomething({ engine, profileId, siteUrl }: Watched): Promise<v
 
 /**
  * Like `keepSomething`, and the browser has written both before this returns. It writes its cookies when it closes in
- * the ordinary way and not when it gets the signal to end. So the profile closes once and opens again with as many
- * tabs on the site as before. On a slow computer that close can take so long that the browser gets the signal, so the
- * file of the cookies is checked.
+ * the ordinary way, and not always when it gets the signal to end. So the profile closes once and opens again with as
+ * many tabs on the site as before. The file of the cookies is checked after that close, so that the cookie is in it
+ * however the close went.
  */
 async function keepWritten(watched: Watched): Promise<void> {
   const { engine, dataDir, profileId, siteUrl } = watched

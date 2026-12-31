@@ -111,7 +111,7 @@ When both names in `profile rename` hold the word `to`, more than one profile ca
 
 A new token ends the calls that run. An agent that reads the token file gets the new one at its next call. An agent that was given the token itself needs the new one. A container has to be started again, because its mount still shows the old file.
 
-A browser that does not end within 3 seconds of a close is ended by the engine. What the browser had written by then is kept. A cookie that a site set in the last half minute before that can be missing at the next start.
+A browser that does not end within 3 seconds of a close is ended by the engine. What the browser had written by then is kept. A cookie that a site set in the last half minute before the browser ended, or before it stood still, can be missing at the next start.
 
 ### Run a profile without a window
 

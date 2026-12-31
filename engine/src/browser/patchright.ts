@@ -37,9 +37,10 @@ const CLOSE_LIMIT_MS = 10_000
  * under 2 seconds, measured up to 1.9 seconds on a slow computer. After that the signal is cleaner than more waiting
  * and a kill: the browser writes its settings and the state of its windows and marks the profile as ended in order, so
  * the next start restores nothing and asks nothing. It does not write its cookies at that moment. What it had written
- * before is kept, and it writes a cookie about half a minute after a site set it. A younger cookie is kept most of the
- * time and can be lost: measured in 8 of 640 such ends with a cookie of the last seconds on some computers with Linux
- * and in none on others. A browser that stands still and has to be killed loses every such cookie. The history can miss
+ * before is kept. It writes its cookies about half a minute after the first one that is not written yet, and every
+ * later one with it. A cookie that is not written yet is kept most of the time and can be lost: measured in 8 of 640
+ * such ends with a cookie of the last seconds on some computers with Linux and in none on others. A browser that stands
+ * still and has to be killed loses the cookies that it had not written when it stopped working. The history can miss
  * the visits of the last seconds, up to about ten.
  *
  * The browser acts on one signal only, so there is no second, harder one before the kill. Its other signal asks for an
