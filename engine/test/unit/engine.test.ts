@@ -120,6 +120,8 @@ interface SilentTabs {
   said: string[]
   change: (...values: boolean[]) => void
   popUp: () => void
+  /** How many listeners have come so far. */
+  listeners: () => number
 }
 
 /**
@@ -178,7 +180,7 @@ async function silentTabs(t: TestContext, answers: number[] = []): Promise<Silen
     assert.ok(session)
     engine.engine.tabs.adopt(profileId, { session, page: newPage() }, null)
   }
-  return { engine, profileId, tabIds, pass, said, change, popUp }
+  return { engine, profileId, tabIds, pass, said, change, popUp, listeners: () => listeners }
 }
 
 test('a change of the setting is answered after one limit when two tabs do not answer, and the state comes with the answer', async (t) => {
@@ -279,15 +281,61 @@ test('a change of the setting waits for the next listener of a tab that had take
   assert.deepEqual(said, ['asks', 'asks', 'asks'])
 })
 
-test('a change of the setting waits for the listener of a tab that a page opens during the wait', async (t) => {
+test('a change of the setting does not wait for the listener of a tab that a page opens during the wait', async (t) => {
+  const { pass, said, change, popUp, listeners } = await silentTabs(t)
+  change(true)
+  await pass(500)
+  assert.equal(listeners(), 2)
+  popUp()
+  await pass(1_499)
+  assert.deepEqual(said, [])
+  await pass(1)
+  // The limit of the two other tabs is over.
+  assert.deepEqual(said, ['asks'])
+  assert.equal(listeners(), 3)
+})
+
+test('a page that opens a tab during each limit does not hold the answer to a change of the setting', async (t) => {
   const { pass, said, change, popUp } = await silentTabs(t)
+  let passed = 0
+  let answeredAt: number | null = null
+  change(true)
+  await pass(0)
+  for (let n = 0; n < 6; n++) {
+    popUp()
+    for (const ms of [1_999, 1]) {
+      await pass(ms)
+      passed += ms
+      if (said.length > 0) answeredAt ??= passed
+    }
+  }
+  assert.deepEqual([said, answeredAt], [['asks'], 2_000])
+})
+
+test('each answer waits for the last listener of a tab when the setting goes off and on twice during the wait', async (t) => {
+  const { pass, said, change } = await silentTabs(t)
+  change(true)
+  await pass(500)
+  change(false, true)
+  await pass(500)
+  change(false, true)
+  await pass(1_999)
+  assert.deepEqual(said, [])
+  await pass(1)
+  assert.deepEqual(said, ['asks', 'asks', 'asks', 'asks', 'asks'])
+})
+
+test('a tab that does not answer costs a change of the setting one limit beside tabs that do', async (t) => {
+  // All but the listener of the second tab.
+  const { pass, said, change, popUp } = await silentTabs(t, [0, 2, 3])
   change(true)
   await pass(500)
   popUp()
-  await pass(1_500)
-  // The limit of the two other tabs is over.
+  await pass(500)
+  popUp()
+  await pass(999)
   assert.deepEqual(said, [])
-  await pass(2_000)
+  await pass(1)
   assert.deepEqual(said, ['asks'])
 })
 

@@ -724,22 +724,24 @@ export class Tabs {
 
   /**
    * Called after the setting of the profile has changed. It counts for the next page of each open tab. Resolves when
-   * the browser has the listener that each open tab has by then, also when a later change or a page brought it during
-   * the wait. A page that a tab loads after the answer to the command then comes after the listener. The caller has to
-   * answer without another wait. A tab whose page does not answer within the limit is not waited for. Its next page can
-   * come before the listener. The tabs wait side by side, so a browser that does not answer costs the command the limit
-   * of one listener, counted again when another listener comes during the wait. For a tab that is on its way to a page
-   * it answers only when that page is there. A listener that has ended is not waited for, so nothing holds the answer
-   * when the profile does not ask any more.
+   * the browser has the listener of each tab that the profile has now, also when a later change brought it during the
+   * wait. A page that such a tab loads after the answer to the command then comes after the listener. The caller has to
+   * answer without another wait. A tab that comes later is not waited for, so a page that opens one tab after the other
+   * does not hold the answer. Such a tab gets its listener when it is added. A tab whose page does not answer within the
+   * limit is not waited for any longer. Its next page can come before the listener. The tabs wait side by side, so a
+   * browser that does not answer costs the command the limit of one listener, counted again when a later change brings
+   * another one during the wait. For a tab that is on its way to a page it answers only when that page is there. A
+   * listener that has ended is not waited for, so nothing holds the answer when the profile does not ask any more.
    */
   async asksChanged(profileId: string): Promise<void> {
     for (const tab of this.#of(profileId)) this.#listenFirst(tab)
     // The commands of one write all change the setting before any of them goes on after this line, so each looks at the
     // listeners that the last of them left.
     await Promise.resolve()
+    const tabs = this.#of(profileId)
     const waited = new Set<FirstListener>()
     for (;;) {
-      const next = this.#of(profileId).flatMap(({ first }) => (first && !waited.has(first) ? [first] : []))
+      const next = tabs.flatMap(({ first }) => (first && !waited.has(first) ? [first] : []))
       if (next.length === 0) return
       for (const first of next) waited.add(first)
       await Promise.all(next.map((first) => first.ready()))

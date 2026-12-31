@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -39,6 +41,15 @@ const placeOf = (frame: Frame): Promise<string> =>
     first.look = look
     return place
   })()`)
+
+/** Lets every page of the profile open tabs without a click, as a user can. The browser must be closed. */
+function allowPopups({ dataDir, profileId }: Acting): void {
+  const file = join(dataDir, 'profiles', profileId, 'Default', 'Preferences')
+  const preferences = JSON.parse(readFileSync(file, 'utf8')) as { profile?: { default_content_setting_values?: object } }
+  const { profile } = preferences
+  preferences.profile = { ...profile, default_content_setting_values: { ...profile?.default_content_setting_values, popups: 1 } }
+  writeFileSync(file, JSON.stringify(preferences))
+}
 
 interface Registrations {
   /** All sessions that were opened, for whatever. */
@@ -197,6 +208,32 @@ test('the answer to a change that was turned off and on again comes after the li
   const { profile } = (await going) as { profile: { askBeforeSubmit: boolean } }
   assert.deepEqual([profile.askBeforeSubmit, await placeOf(page.mainFrame())], [true, 'in front'])
   await Promise.all(others)
+})
+
+test('the setting is turned on while a page opens one busy tab after the other, and a form is asked about right after that', async (t) => {
+  const acting = await start(t)
+  // The first start of the browser writes the file.
+  await acting.open('/')
+  await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+  allowPopups(acting)
+  await asks(acting, false)
+  await acting.open(given(FORM))
+  const { tabId } = acting
+  // Another host, so that the busy tabs do not hold the page that opens them.
+  const busy = acting.site.url.replace('127.0.0.1', 'localhost') + given(`<script>const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=1500', false); request.send(); close()</script>`)
+  await acting.open(given(`<script>setInterval(() => open(${JSON.stringify(busy).replaceAll('</', '<\\/')}, '_blank', 'noopener'), 1000)</script>`))
+  acting.tabId = tabId
+  const opened = (): number => acting.site.asked.filter((path) => path.startsWith('/slow')).length
+  await waitFor('two busy tabs', () => opened() >= 2)
+  assert.ok(await within(asks(acting, true), 5_000), 'the command is not answered')
+  assert.equal(acting.engine.profile(acting.profileId)?.askBeforeSubmit, true)
+  const before = opened()
+  const calling = acting.act([click('#s')])
+  await acting.answer(await acting.question(), true)
+  await calling
+  await waitFor('the post', () => acting.site.posts.length === 1)
+  // The page has not stopped by then.
+  await waitFor('the next busy tab', () => opened() > before)
 })
 
 test('the setting is turned on with one warning when the browser does not answer about the listener', async (t) => {
