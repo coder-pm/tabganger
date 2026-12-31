@@ -309,10 +309,21 @@ export class PatchrightDriver implements BrowserDriver {
       throw new LaunchError('profile_not_writable')
     }
     this.#endedStarts.delete(options.userDataDir)
-    const chrome = options.browser === 'chrome' ? await this.#findChrome() : undefined
+    let chrome = options.browser === 'chrome' ? await this.#findChrome() : undefined
     const chromium = await loadChromium(this.#browsersDir)
     await mkdir(this.#tmpDir, { recursive: true, mode: 0o700 })
-    const { identity, hasHints } = (options.headless ? await this.#windowIdentity(chromium, options, chrome) : null) ?? {}
+    let known = options.headless ? await this.#windowIdentity(chromium, options, chrome) : null
+    if (options.headless && chrome !== undefined) {
+      // Chrome can have updated itself during the reading. The answer then belongs to a file that does not start here.
+      const now = await this.#findChrome()
+      if (now.mark !== chrome.mark && !this.#endedStarts.has(options.userDataDir)) {
+        chrome = now
+        // Once only, so that the start comes to an end. A file that changes again during this reading starts with what
+        // this reading said.
+        known = await this.#windowIdentity(chromium, options, chrome)
+      }
+    }
+    const { identity, hasHints } = known ?? {}
     // The reading can have been ended in the place of this start, which had no browser yet.
     if (this.#endedStarts.has(options.userDataDir)) throw new LaunchError('stopped')
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))

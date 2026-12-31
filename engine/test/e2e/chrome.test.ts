@@ -1,6 +1,6 @@
 // Profiles that run in the installed Google Chrome. Most tests have a stand-in for it, so they run without one.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -260,16 +260,18 @@ test('the crash reports of Google Chrome stay in the folder of the profile and g
 
 const setHeadless = ({ engine }: Acting, profileId: string): Promise<unknown> => engine.ok({ type: 'profiles.update', profileId, headless: true })
 
-/** Notes each start of a browser from here on. */
-async function watchStarts(t: TestContext): Promise<string[]> {
+/** Notes each start of a browser from here on. `onAnswer` is called when the browser runs, before the engine goes on. */
+async function watchStarts(t: TestContext, onAnswer: () => void = () => {}): Promise<string[]> {
   await new PatchrightDriver({ browsersDir: BROWSERS_DIR, tmpDir: tempDir(t) }).status()
   const { chromium } = await loadLibrary()
   type Launch = BrowserType['launchPersistentContext']
   const launch = chromium.launchPersistentContext.bind(chromium)
   const starts: string[] = []
-  t.mock.method(chromium, 'launchPersistentContext', (folder: string, options: NonNullable<Parameters<Launch>[1]> = {}) => {
+  t.mock.method(chromium, 'launchPersistentContext', async (folder: string, options: NonNullable<Parameters<Launch>[1]> = {}) => {
     starts.push(`${folder.includes('/profiles/') ? 'profile' : 'identity'} ${options.executablePath === undefined ? 'own' : 'chrome'}`)
-    return launch(folder, options)
+    const context = await launch(folder, options)
+    onAnswer()
+    return context
   })
   return starts
 }
@@ -318,6 +320,36 @@ test('without a window Google Chrome is asked again after its file has changed',
   symlinkSync(target, file)
   assert.deepEqual(await open(), ['identity chrome', 'profile chrome'])
   assert.deepEqual(await open(), ['profile chrome'])
+})
+
+test('without a window Google Chrome is asked once more when its file changes while it is asked', { skip: NO_CHANGE }, async (t) => {
+  const file = await standIn(t)
+  // Only with the installed Google Chrome are there two files that say different things. Without it the new link leads
+  // to the same file, so the starts are checked in every run and what the page sees only with it.
+  const target = TABGANGER_TEST_CHROME ? realChrome() : readlinkSync(file)
+  let hasChanged = false
+  const starts = await watchStarts(t, () => {
+    if (hasChanged) return
+    hasChanged = true
+    symlinkSync(target, `${file}.new`)
+    renameSync(`${file}.new`, file)
+  })
+  const acting = await start(t, { chromePath: file })
+  await setHeadless(acting, acting.profileId)
+  await acting.open('/')
+  assert.deepEqual(starts.splice(0), ['identity chrome', 'identity chrome', 'profile chrome'])
+  if (TABGANGER_TEST_CHROME) {
+    const protocol = await acting.engine.context(acting.profileId).newCDPSession(acting.page)
+    const version = (await protocol.send('Browser.getVersion')).product.split('/')[1] ?? ''
+    const said = await acting.page.evaluate<{ userAgent: string; fullVersionList: Brand[] }>(
+      `navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then(({ fullVersionList }) => ({ userAgent: navigator.userAgent, fullVersionList }))`,
+    )
+    assert.equal(said.fullVersionList.find(({ brand }) => brand === 'Google Chrome')?.version, version)
+    assert.ok(said.userAgent.includes(` Chrome/${version.split('.')[0]}.`), said.userAgent)
+  }
+  await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+  await acting.agent.openTab(acting.profileId, `${acting.site.url}/`)
+  assert.deepEqual(starts, ['profile chrome'])
 })
 
 test('a Google Chrome that does not answer without a window is started once and ended', async (t) => {

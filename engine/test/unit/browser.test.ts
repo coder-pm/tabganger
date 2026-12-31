@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
+import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import type { BrowserType } from 'patchright'
 import { InstallProgress } from '../../src/browser/install.ts'
 import type { LaunchOptions } from '../../src/browser/driver.ts'
+import { LaunchError } from '../../src/browser/driver.ts'
 import { chromePath, launchFailure, launchSettings, parseBrowserPid, parseHelperPids, PatchrightDriver, reserveFile } from '../../src/browser/patchright.ts'
+import type { BrowserKind } from '../../src/profiles.ts'
 import { onCleanup, tempDir } from '../helpers/cleanup.ts'
+import { BROWSERS_DIR } from '../helpers/environment.ts'
 import { loadLibrary } from '../helpers/library.ts'
+import { captureLog } from '../helpers/log.ts'
 
 function progressOf(chunks: string[]): number[] {
   const values: number[] = []
@@ -359,4 +365,178 @@ test('a download name from a site can not leave the downloads folder', async (t)
   for (const name of ['../../escape.txt', '..', '/etc/passwd', '.zshrc', '']) await reserveFile(folder, name)
   assert.equal(readdirSync(folder).length, 5)
   assert.ok(readdirSync(folder).every((name) => !name.startsWith('.')))
+})
+
+const HINTS = {
+  brands: [],
+  fullVersionList: [],
+  uaFullVersion: '1',
+  platform: 'Linux',
+  platformVersion: '',
+  architecture: 'x86',
+  model: '',
+  mobile: false,
+  bitness: '64',
+  wow64: false,
+  formFactors: [],
+}
+
+interface Played {
+  driver: PatchrightDriver
+  /** The file of Google Chrome. What it holds is its version. */
+  file: string
+  /** Each start of a browser, with the version of its file and with the user agent that a profile gets. */
+  starts: string[]
+  /** The names of the folders in which a version was asked what it is. */
+  askedIn: Map<string, string>
+  folderOf: (name: string) => string
+  /** Starts a profile without a window and returns the reason why that failed. It is `unknown` when its browser was started. */
+  open: (name: string, browser?: BrowserKind) => Promise<string>
+}
+
+/**
+ * A driver whose library starts no process. A browser that is asked what it is names the version of its file, after
+ * `whileAsked` is done. A profile gets no browser, so its start always fails.
+ */
+async function playLibrary(t: TestContext, whileAsked: (version: string, played: Played) => unknown = () => {}): Promise<Played> {
+  const dataDir = tempDir(t)
+  const file = join(dataDir, 'chrome')
+  writeFileSync(file, '1', { mode: 0o755 })
+  // The library takes one folder of browsers for the whole process. An earlier test can have named it.
+  const browsersDir = process.env.PLAYWRIGHT_BROWSERS_PATH ?? BROWSERS_DIR
+  const driver = new PatchrightDriver({ browsersDir, tmpDir: join(dataDir, 'tmp'), chromePath: file, sendReadHints: () => true })
+  const folderOf = (name: string): string => join(dataDir, 'profiles', name)
+  const open = async (name: string, browser: BrowserKind = 'chrome'): Promise<string> => {
+    const userDataDir = folderOf(name)
+    mkdirSync(userDataDir, { recursive: true })
+    const options: LaunchOptions = { userDataDir, downloadsDir: dataDir, sandbox: true, keychain: 'mock', headless: true, browser }
+    const error: unknown = await driver.launch(options).catch((reason: unknown) => reason)
+    assert.ok(error instanceof LaunchError)
+    return error.reason
+  }
+  const played: Played = { driver, file, starts: [], askedIn: new Map(), folderOf, open }
+
+  const { chromium } = await loadLibrary(browsersDir)
+  type Settings = NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>
+  t.mock.method(chromium, 'launchPersistentContext', (folder: string, { executablePath, userAgent }: Settings) => {
+    const version = executablePath === undefined ? 'own' : readFileSync(executablePath, 'utf8')
+    if (folder.startsWith(folderOf(''))) {
+      played.starts.push(`profile ${version} as ${userAgent}`)
+      return Promise.reject(new Error('no browser'))
+    }
+    played.starts.push(`identity ${version}`)
+    played.askedIn.set(version, basename(folder))
+    const evaluate = async (): Promise<unknown> => {
+      await whileAsked(version, played)
+      return { userAgent: `HeadlessChrome/${version}`, hints: HINTS }
+    }
+    const page = { goto: () => Promise.resolve(), evaluate }
+    return Promise.resolve({ pages: () => [page], on: () => {}, off: () => {}, close: () => Promise.resolve() })
+  })
+  return played
+}
+
+/** The folders whose browser was looked for to end it. No process runs in any of them, so each one is logged. */
+const lookedFor = (log: string): string[] => [...log.matchAll(/ the browser process was not found profileId=(\S+)/g)].map(([, name = '']) => name)
+
+test('a Google Chrome whose file changes while it is asked what it is starts with what the new file says', async (t) => {
+  const { starts, open } = await playLibrary(t, (version, { file }) => {
+    if (version === '1') writeFileSync(file, '22')
+  })
+  assert.equal(await open('work'), 'unknown')
+  assert.deepEqual(starts, ['identity 1', 'identity 22', 'profile 22 as Chrome/22'])
+})
+
+test('a Google Chrome whose file changes each time it is asked is asked twice for one start', async (t) => {
+  const { starts, open } = await playLibrary(t, (version, { file }) => writeFileSync(file, `${version}0`))
+  assert.equal(await open('work'), 'unknown')
+  assert.deepEqual(starts, ['identity 1', 'identity 10', 'profile 100 as Chrome/10'])
+})
+
+test('a Google Chrome that is gone after it was asked is missing', async (t) => {
+  const { starts, open } = await playLibrary(t, (_, { file }) => rmSync(file))
+  assert.equal(await open('work'), 'chrome_missing')
+  assert.deepEqual(starts, ['identity 1'])
+})
+
+test('a start that is ended while Google Chrome is asked does not ask its new file', async (t) => {
+  captureLog(t)
+  const { starts, open } = await playLibrary(t, (_, { driver, file, folderOf }) => {
+    writeFileSync(file, '22')
+    driver.kill(folderOf('work'), 'chrome')
+  })
+  assert.equal(await open('work'), 'stopped')
+  assert.deepEqual(starts, ['identity 1'])
+})
+
+test('an old file of Google Chrome that fails to say what it is leaves the answer of the new one', async (t) => {
+  captureLog(t)
+  const asked = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  const { file, starts, open } = await playLibrary(t, (version) => {
+    if (version !== '1') return undefined
+    asked.resolve()
+    return answer.promise
+  })
+  const first = open('work')
+  await asked.promise
+  writeFileSync(file, '22')
+  await open('lab-a')
+  assert.deepEqual(starts.splice(0), ['identity 1', 'identity 22', 'profile 22 as Chrome/22'])
+  answer.reject(new Error('no answer'))
+  await first
+  await open('lab-b')
+  assert.deepEqual(starts, ['profile 22 as Chrome/22', 'profile 22 as Chrome/22'])
+})
+
+test('the end of a start ends only the browsers of its kind that are asked what they are', async (t) => {
+  const log = captureLog(t)
+  const answer = Promise.withResolvers<void>()
+  const asked = { own: Promise.withResolvers<void>(), 1: Promise.withResolvers<void>() }
+  const { driver, starts, askedIn, folderOf, open } = await playLibrary(t, (version) => {
+    asked[version as keyof typeof asked].resolve()
+    return answer.promise
+  })
+  const openings = [open('lab-a', 'own'), open('work')]
+  await Promise.all([asked.own.promise, asked[1].promise])
+  driver.kill(folderOf('work'), 'chrome')
+  assert.deepEqual(lookedFor(log()), ['work', askedIn.get('1')])
+  answer.resolve()
+  assert.deepEqual(await Promise.all(openings), ['unknown', 'stopped'])
+  assert.deepEqual(starts.slice(2), ['profile own as Chrome/own'])
+})
+
+test('the end of a start looks for no browser that was asked earlier', async (t) => {
+  const log = captureLog(t)
+  const { driver, file, starts, folderOf, open } = await playLibrary(t, (version) => {
+    if (version === '22') throw new Error('no answer')
+  })
+  for (const version of ['1', '22', '333']) {
+    writeFileSync(file, version)
+    await open('work')
+  }
+  assert.deepEqual(starts.filter((start) => start.startsWith('identity')), ['identity 1', 'identity 22', 'identity 333'])
+  driver.kill(folderOf('work'), 'chrome')
+  assert.deepEqual(lookedFor(log()), ['work'])
+})
+
+test('a file of Google Chrome with the time of the last one is asked when it is another file or has another size', async (t) => {
+  const { file, starts, open } = await playLibrary(t)
+  const time = new Date('2026-01-01T00:00:00Z')
+  utimesSync(file, time, time)
+  await open('work')
+  assert.deepEqual(starts.splice(0), ['identity 1', 'profile 1 as Chrome/1'])
+
+  // Another file of the same size.
+  writeFileSync(`${file}.new`, '2', { mode: 0o755 })
+  utimesSync(`${file}.new`, time, time)
+  renameSync(`${file}.new`, file)
+  await open('work')
+  assert.deepEqual(starts.splice(0), ['identity 2', 'profile 2 as Chrome/2'])
+
+  // The same file with another size.
+  writeFileSync(file, '33')
+  utimesSync(file, time, time)
+  await open('work')
+  assert.deepEqual(starts, ['identity 33', 'profile 33 as Chrome/33'])
 })
