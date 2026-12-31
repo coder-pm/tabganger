@@ -44,7 +44,7 @@ test('every type of action does its work', async (t) => {
 })
 
 test('typing replaces what a field has or adds to its end', async (t) => {
-  const acting = await startActing(t, { readyMs: 500 })
+  const acting = await startActing(t)
   const page = await acting.open('/form')
   for (const id of ['name', 'notes']) {
     await page.fill(`#${id}`, 'one two')
@@ -55,6 +55,12 @@ test('typing replaces what a field has or adds to its end', async (t) => {
     await acting.act([{ type: 'type', selector: `#${id}`, text: '' }])
     assert.equal(await page.evaluate(value(id)), '')
   }
+})
+
+test('typing is refused for an element that takes no text', async (t) => {
+  // A field that is read only is waited for until this time is up.
+  const acting = await startActing(t, { readyMs: 500 })
+  await acting.open('/form')
   for (const id of ['fixed', 'agree', 'day', 'size', 'start', 'link']) {
     const { message } = await acting.fails(400, 'bad_request', [{ type: 'type', selector: `#${id}`, text: '1' }])
     assert.match(message, id === 'fixed' ? /read only/ : /does not take text/, id)
