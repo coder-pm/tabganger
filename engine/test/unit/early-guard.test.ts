@@ -508,6 +508,21 @@ test('the listener that ends while the browser takes its script is taken out aga
   assert.deepEqual(log.filter((line) => !line.endsWith('answered')), ['s1 new', 's1 enable', 's1 add', 's1 detach', 's1 remove id2', 's1 detach'])
 })
 
+test('nobody waits for a listener that has ended, also when the browser never answers', async () => {
+  const { listen, warnings } = playedFirst(() => new Promise<void>(() => {}))
+  const first = listen()
+  let isReady = false
+  const waiting = first.ready().then(() => (isReady = true))
+  await setImmediate()
+  assert.equal(isReady, false)
+  first.end()
+  // One turn of the event loop is far shorter than the limit.
+  await setImmediate()
+  assert.equal(isReady, true)
+  await Promise.all([waiting, first.ready()])
+  assert.equal(warnings(), 0)
+})
+
 test('a session for the listener that ends before it has the script is opened again', async () => {
   const { log, listen, warnings } = playedFirst((_method, session) => (session === 's3' ? Promise.resolve() : Promise.reject(new Error(GONE))))
   await listen().ready()

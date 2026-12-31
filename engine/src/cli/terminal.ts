@@ -515,10 +515,14 @@ export class Terminal {
   async #setAsk({ id, name }: ProfileView, askBeforeSubmit: boolean): Promise<void> {
     const reply = await this.#ask({ type: 'profiles.update', profileId: id, askBeforeSubmit })
     if (!reply.ok) return this.#printBehind(visible(reply.error.message))
-    if (askBeforeSubmit) return this.#printBehind(this.#text`You are asked again before a form or a post of the profile ${name} is sent.`)
+    // The answers can come in another order than the lines, so the text goes by the profile in the answer.
+    const { askBeforeSubmit: isAsking } = reply.result.profile as ProfileView
+    const changed = isAsking === askBeforeSubmit ? [] : [this.#text`The setting of the profile ${name} was changed again while this command ran.`]
+    if (isAsking) return this.#printBehind([...changed, this.#text`You are asked again before a form or a post of the profile ${name} is sent.`].join(' '))
     const back = this.#text`\`profile ask ${name} on\``
     this.#printBehind(
       [
+        ...changed,
         this.#text`Forms and posts of the profile ${name} now go out without a question.`,
         'An upload of a file still asks.',
         `This stays after a restart until you type ${back.includes('\n') ? '`profile ask` with its name and `on`' : back}.`,

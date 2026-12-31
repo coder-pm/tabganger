@@ -144,6 +144,17 @@ test('a profile that does not ask sends its form at once, also after the next st
   await next.answers('profile ask my lab off', 'until you type `profile ask` with its name and `on`. It counts')
 })
 
+test('the last text about the setting of a profile with an open tab says what the setting is when two lines change it', async (t) => {
+  const { terminal, site } = await startWithSite(t)
+  await terminal.answers('profile ask work off', 'now go out without a question.')
+  await terminal.agent.openTab('work', `${site.url}/`)
+  const about = /You are asked again before|now go out without a question/g
+  const shown = await terminal.answers(['profile ask work on', 'profile ask work off'], /(?:(?:You are asked again before|now go out without a question)[^]*){2}/)
+  assert.equal(shown.match(about)?.at(-1), 'now go out without a question', shown)
+  const { profiles } = (await terminal.agent.call('GET', '/profiles')).body as { profiles: Array<{ askBeforeSubmit: boolean }> }
+  assert.deepEqual(profiles.map(({ askBeforeSubmit }) => askBeforeSubmit), [false])
+})
+
 test('a capture without a profile uses the default one and lands in the folder of the user', async (t) => {
   const { terminal: first, site } = await startWithSite(t)
   await first.answers('profile create lab-a', 'is there.')

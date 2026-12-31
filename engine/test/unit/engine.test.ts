@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { setImmediate, setTimeout as sleep } from 'node:timers/promises'
 import { LaunchError } from '../../src/browser/driver.ts'
 import type { EngineConfig } from '../../src/engine.ts'
 import { DataLock } from '../../src/lock.ts'
@@ -108,6 +110,64 @@ test('rename and update reply with the profile, show it in the state and keep it
   await engine.engine.stop()
   const next = await new TestEngine(t, new FakeDriver(), dataDir).start()
   assert.deepEqual(next.state.profiles, [updated])
+})
+
+/**
+ * A profile that does not ask, with two open tabs whose browser never answers about the listener for forms. The timers
+ * of the engine go on only when the test moves them.
+ */
+async function silentTabs(t: TestContext): Promise<{ engine: TestEngine; profileId: string; pass: (ms: number) => Promise<void> }> {
+  const session = Object.assign(new EventEmitter(), { send: () => new Promise(() => {}), detach: () => Promise.resolve() })
+  const context = (): unknown => ({ newCDPSession: () => Promise.resolve(session) })
+  const driver = new FakeDriver()
+  driver.onLaunch = (browser) => {
+    browser.newTab = () => Promise.resolve(fakePage({ context } as Parameters<typeof fakePage>[0]))
+  }
+  const { engine } = await setup(t, driver)
+  const profileId = await engine.create('work')
+  await engine.ok({ type: 'profiles.update', profileId, askBeforeSubmit: false })
+  const visit = { url: 'http://127.0.0.1/', allowLogin: false, timeoutMs: 20_000, challengeMs: 0 }
+  for (let n = 0; n < 2; n++) await engine.engine.tabs.open(profileId, visit, new AbortController().signal)
+  captureLog(t)
+  const { timers } = t.mock
+  timers.enable({ apis: ['setTimeout'] })
+  // The engine imports the timers by their names. Only this call gives it the played ones.
+  syncBuiltinESMExports()
+  // The engine stops with the real ones.
+  onCleanup(t, () => {
+    timers.reset()
+    syncBuiltinESMExports()
+  })
+  const pass = async (ms: number): Promise<void> => {
+    await setImmediate()
+    timers.tick(ms)
+    await setImmediate()
+  }
+  return { engine, profileId, pass }
+}
+
+test('a change of the setting is answered after one limit when two tabs do not answer, and the state comes with the answer', async (t) => {
+  const { engine, profileId, pass } = await silentTabs(t)
+  const before = engine.messages.length
+  const types = (): string[] => engine.messages.slice(before).map(({ type }) => type)
+  const changing = engine.ok({ type: 'profiles.update', profileId, askBeforeSubmit: true })
+  await pass(0)
+  assert.deepEqual(types(), [])
+  await pass(2_000)
+  assert.deepEqual(types(), ['state', 'reply'])
+  assert.equal(((await changing).profile as ProfileView).askBeforeSubmit, true)
+})
+
+test('a command that comes while a change of the setting waits for the tabs is not undone by it', async (t) => {
+  const { engine, profileId, pass } = await silentTabs(t)
+  const changing = engine.ok({ type: 'profiles.update', profileId, askBeforeSubmit: true, headless: true })
+  await pass(0)
+  assert.equal(((await engine.ok({ type: 'profiles.update', profileId, headless: false })).profile as ProfileView).headless, false)
+  const answered = engine.messages.length
+  await pass(2_000)
+  assert.equal(engine.messages.length, answered + 2)
+  assert.equal(((await changing).profile as ProfileView).headless, false)
+  assert.equal(engine.profile(profileId)?.headless, false)
 })
 
 test('two opens at once start one browser', async (t) => {

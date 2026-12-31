@@ -480,6 +480,20 @@ test('a reply about a profile or a setting is not printed below a question of th
   }
 })
 
+test('the text about the setting of a profile says what the setting is, also when a later line was answered first', async (t) => {
+  const terminal = await setUp(t, ['work'], { first: join(import.meta.dirname, '../helpers/crossed-answers.ts') })
+  const changed = 'The setting of the profile work was changed again while this command ran. '
+  const off =
+    'Forms and posts of the profile work now go out without a question. An upload of a file still asks. This stays after a restart until you type `profile ask work on`. It counts from the next call. A question that is open now still waits for an answer.\n'
+  const on = 'You are asked again before a form or a post of the profile work is sent.\n'
+  for (const [lines, text] of [
+    [['profile ask work on', 'profile ask work off'], off],
+    [['profile ask work off', 'profile ask work on'], on],
+  ] as const) {
+    assert.equal(await terminal.answers([...lines], /(?:[^\n]+\n){2}/), `${text}${changed}${text}`)
+  }
+})
+
 /** Waits until the engine has this many questions behind it, of which some have ended. The log tells. */
 async function asked({ dataDir }: TerminalProcess, count: number, ended = 0): Promise<void> {
   await waitFor(`question ${count}`, () => {

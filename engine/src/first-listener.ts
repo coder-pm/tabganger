@@ -32,6 +32,7 @@ export class FirstListener {
   readonly #opening: Promise<void>
   /** Set from the moment the session is open, so that `end` reaches it before the browser has answered. */
   #place: Place | null = null
+  readonly #ended = Promise.withResolvers<void>()
   #hasWarned = false
   #over = false
 
@@ -41,9 +42,9 @@ export class FirstListener {
     this.#opening = this.#open()
   }
 
-  /** Resolves when the browser has answered or takes too long. Never rejects. */
+  /** Resolves when the browser has answered or takes too long, or when the listener has ended. Never rejects. */
   async ready(): Promise<void> {
-    if (!(await within(this.#opening, LIMIT_MS))) this.#failed()
+    if (!(await within(Promise.race([this.#opening, this.#ended.promise]), LIMIT_MS))) this.#failed()
   }
 
   /**
@@ -53,6 +54,7 @@ export class FirstListener {
    */
   end(): void {
     this.#over = true
+    this.#ended.resolve()
     const place = this.#place
     this.#place = null
     if (place) void takeAway(place)
