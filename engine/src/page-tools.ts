@@ -939,6 +939,7 @@ ${PAGE_PRESSES}
   /** Ends the question and what it allowed. */
   const closeQuestion = () => {
     allowed = null
+    endElsewhere()
     clearWay()
     current?.resolve(current.went && !current.changed)
     current = null
@@ -963,6 +964,31 @@ ${PAGE_PRESSES}
     if (!event.isTrusted) return
     reads++
     lastRead = event
+  }
+  /**
+   * The readings of forms in other windows since the user said yes: { count, counted, end }. A script can send a form in
+   * another window before the submit event of the allowed one.
+   */
+  let elsewhere = null
+  const endElsewhere = () => {
+    elsewhere?.end()
+    elsewhere = null
+  }
+  const watchElsewhere = () => {
+    endElsewhere()
+    // The highest window can be another one later, so the look is taken out of the set that it was added to.
+    const { more } = globalThis[Symbol.for('${FIRST_KEY}')].highest()
+    const watch = { count: 0, counted: new WeakSet(), end: () => more.delete(look) }
+    const look = (event) => {
+      // The window has gone and can't end the question any more.
+      if (!document.defaultView) return void more.delete(look)
+      // A reading in this window is in the count above, which comes first.
+      if (!event.isTrusted || event === lastRead || watch.counted.has(event)) return
+      watch.counted.add(event)
+      watch.count++
+    }
+    more.add(look)
+    elsewhere = watch
   }
   /** The looks of the submits under way at the reading of their forms. */
   const looks = new Set()
@@ -1098,6 +1124,8 @@ ${PAGE_PRESSES}
     const isDialog = closes()
     const { sent, letters, post, pressed } = allowed ?? {}
     const question = current
+    // A new question in the meantime has its own.
+    const others = elsewhere
     /** Whether the second look below has run. */
     let looked = true
     const isAsAllowed = () => isSame(sent, sentBy({ form, submitter, post, pressed }), letters)
@@ -1169,7 +1197,8 @@ ${PAGE_PRESSES}
         if (isChanged) {
           question.changed = true
           // A script has asked for the data of a form since the user said yes. It can have sent that form by itself.
-          const wasRead = wasReadElsewhere || reads - readsThen > (isCounted ? 1 : 0)
+          // The browser's own reading is among those in other windows when a handler has moved the form there.
+          const wasRead = wasReadElsewhere || others.count > (others.counted.has(own) ? 1 : 0) || reads - readsThen > (isCounted ? 1 : 0)
           // A form that was out of the page all the time did not go, wherever its answer was to go.
           const isHeld = back !== null && !wasMoved && !wasRead
           // A form that the page has put back went to the goal that the browser had taken, which can be another one
@@ -1643,6 +1672,7 @@ ${PAGE_PRESSES}
       allowed = { ...one, sent: sentBy(one), letters: new Set([...letters, ...lettersIn(countedFor(one))]), beside: besideForm(one) }
       allowedAt = performance.now()
       readsThen = reads
+      watchElsewhere()
       return true
     },
     confirm(id, press) {
