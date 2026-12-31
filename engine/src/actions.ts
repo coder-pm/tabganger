@@ -3,7 +3,7 @@ import { basename, isAbsolute } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, JSHandle, Page } from 'patchright'
 import type { ActivityAction } from './activity.ts'
-import { ApiError } from './api/errors.ts'
+import { ApiError, GaveUpError } from './api/errors.ts'
 import { mustNotBeService } from './challenge.ts'
 import type { GivenRefs } from './content.ts'
 import { documentOf, hasSecretField, readDrawn, rememberPasswords } from './content.ts'
@@ -30,6 +30,8 @@ import { shownAddress } from './urls.ts'
 
 /** The client of the MCP server knows these words. */
 export const WAIT_TOO_LONG = 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.'
+const STILL_LOADING = 'The page is still loading.'
+const NOT_IN_STATE = 'The page did not get into this state.'
 const POLL_MS = 50
 /** The same for a text, for which the whole page is read. */
 const TEXT_POLL_MS = 250
@@ -552,31 +554,40 @@ export class Runner<T> {
     }
     const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - limits.spareMs))
     let end = performance.now() + limit
+    /** A look of the wait itself only reads the page. When the time of the call ends during it, the wait was in vain. */
+    const inTime = async <R>(look: () => Promise<R>, what: string): Promise<R> => {
+      try {
+        return await look()
+      } catch (error) {
+        throw error === job.outOfTime ? waitedInVain(what) : error
+      }
+    }
     if (action.for !== undefined) {
       for (;;) {
         end += await this.#lookAround()
         const left = Math.max(1, end - performance.now())
         try {
-          return await this.#step(() => this.#page.waitForLoadState('load', { timeout: Math.min(this.#lookMs, left) }))
+          return await inTime(() => this.#step(() => this.#page.waitForLoadState('load', { timeout: Math.min(this.#lookMs, left) })), STILL_LOADING)
         } catch (error) {
           if (!isTimeoutError(error)) throw error
-          if (performance.now() >= end) throw waitedInVain('The page is still loading.')
+          if (performance.now() >= end) throw waitedInVain(STILL_LOADING)
         }
       }
     }
-    const isThere = text !== undefined ? () => this.#shows(text) : ref !== undefined ? await this.#endOf(ref, state) : () => this.#isIn(selector ?? '', state)
+    const look = text !== undefined ? () => this.#shows(text) : ref !== undefined ? await this.#endOf(ref, state) : () => this.#isIn(selector ?? '', state)
+    const isThere = (): Promise<boolean> => inTime(look, NOT_IN_STATE)
     const pause = text === undefined ? POLL_MS : TEXT_POLL_MS
     for (;;) {
       end += await this.#passChallenge()
       // First, because the page that has it can send a form too and is gone after a yes.
       if (await isThere()) return
       // Before the question, so that the page after an allowed form gets one more look.
-      if (performance.now() >= end) throw waitedInVain('The page did not get into this state.')
+      if (performance.now() >= end) throw waitedInVain(NOT_IN_STATE)
       let isOver = false
       end += await this.#askAboutHeld(async () => (isOver = await isThere()))
       // What it waits for can be gone at the next look.
       if (isOver) return
-      await this.#step(() => sleep(Math.max(0, Math.min(pause, end - performance.now()))))
+      await inTime(() => this.#step(() => sleep(Math.max(0, Math.min(pause, end - performance.now())))), NOT_IN_STATE)
     }
   }
 
@@ -717,6 +728,6 @@ function stale(): ApiError {
   )
 }
 
-function waitedInVain(what: string): ApiError {
-  return new ApiError('timeout', `${what} Read the content to see how it is now, or wait again.`)
+function waitedInVain(what: string): GaveUpError {
+  return new GaveUpError(`${what} Read the content to see how it is now, or wait again.`)
 }

@@ -7,6 +7,7 @@ import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { onCleanup } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
+import { busyPage, endCallAtRestore, watchJobs } from '../helpers/out-of-time.ts'
 import type { Page } from '../helpers/user.ts'
 import { processesWith, waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -285,6 +286,20 @@ async function beforeLook(t: TestContext, page: Page, work: () => Promise<unknow
   return () => looks
 }
 
+/** Does something when the library has given up to scroll to an element and before the engine hears of it. */
+async function afterScroll(t: TestContext, page: Page, work: () => Promise<unknown> | void): Promise<void> {
+  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { scrollIntoViewIfNeeded: (this: unknown, options: object) => Promise<void> }
+  const { scrollIntoViewIfNeeded } = handles
+  t.mock.method(handles, 'scrollIntoViewIfNeeded', async function (this: unknown, options: object) {
+    try {
+      await scrollIntoViewIfNeeded.call(this, options)
+    } catch (error) {
+      await work()
+      throw error
+    }
+  })
+}
+
 /** Keeps the page busy for a time, right before each look. Returns the number of looks. */
 function busyAtLook(t: TestContext, page: Page, ms: number): Promise<() => number> {
   return beforeLook(t, page, () => {
@@ -303,7 +318,8 @@ async function crash(page: Page, protocol: CDPSession): Promise<void> {
 const isOpen = async (acting: Acting): Promise<boolean> => (await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId)
 
 const HIDES = whenSeen(`go.style.display = 'none'`)
-const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs helps.'
+const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs can help.'
+const HIDDEN_OR_MOVING = 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.'
 /** The call ends while it waits for the element and keeps 2 s of its time. The look may take longer than that. */
 const CUT_SHORT = { spareMs: 2_000, lookMs: 10_000 }
 
@@ -349,16 +365,9 @@ test('the engine does not look at an element that hides itself when the call has
   const acting = await startActing(t, { readyMs: 1_000 })
   const page = await acting.open(HIDES)
   const looks = await beforeLook(t, page, () => {})
-  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { scrollIntoViewIfNeeded: (this: unknown, options: object) => Promise<void> }
-  const { scrollIntoViewIfNeeded } = handles
-  t.mock.method(handles, 'scrollIntoViewIfNeeded', async function (this: unknown, options: object) {
-    try {
-      await scrollIntoViewIfNeeded.call(this, options)
-    } catch (error) {
-      // The engine reads this from now on. The call itself ends much later, so a slow computer still gets the answer.
-      t.mock.getter(Job.prototype, 'remainingMs', () => 50)
-      throw error
-    }
+  await afterScroll(t, page, () => {
+    // The engine reads this from now on. The call itself ends much later, so a slow computer still gets the answer.
+    t.mock.getter(Job.prototype, 'remainingMs', () => 50)
   })
   const { message } = await acting.fails(400, 'bad_request', CLICK)
   assert.equal(message, TOO_LITTLE_TIME)
@@ -372,7 +381,7 @@ test('an element that hides itself on a page that is busy right after is refused
   // Longer than the call has.
   const looks = await busyAtLook(t, page, 7_000)
   const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 6_000 })
-  assert.equal(message, 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.')
+  assert.equal(message, HIDDEN_OR_MOVING)
   assert.equal(looks(), 1)
   assert.ok(await isOpen(acting), 'the tab is open')
 })
@@ -389,7 +398,8 @@ test('an element that hides itself on a page that is busy for a moment is refuse
 for (const [what, atLook, status, code, reason, stays] of [
   ['is refused as one that does not stop moving when the look at it fails', () => Promise.reject(new Error('No answer')), 400, 'bad_request', /^The element does not stop moving/, true],
   // The browser says of an element that is not in the page that it is not visible.
-  ['is refused as one that is not visible when the page removes it at the look', (page) => page.evaluate(`document.getElementById('go').remove()`), 400, 'bad_request', /is not visible/, true],
+  ['is not found when the page removes it at the look', (page) => page.evaluate(`document.getElementById('go').remove()`), 404, 'element_not_found', /does not have this element/, true],
+  ['is refused as one that is not visible when the page hides it at the look', (page) => page.evaluate(`document.getElementById('go').style.display = 'none'`), 400, 'bad_request', /is not visible/, true],
   ['is answered with the closed tab when the user closes it at the look', (page) => page.close(), 404, 'tab_not_found', /was closed/, false],
   ['is answered with the closed tab when the page crashes at the look', crash, 404, 'tab_not_found', /was closed/, false],
 ] satisfies Array<[string, (page: Page, protocol: CDPSession) => Promise<unknown>, number, string, RegExp, boolean]>) {
@@ -403,6 +413,52 @@ for (const [what, atLook, status, code, reason, stays] of [
     assert.match(message, reason)
     assert.equal(looks(), 1)
     assert.equal(await isOpen(acting), stays, 'whether the tab is open')
+  })
+}
+
+test('an element that keeps moving on a page that gets busy is refused before the call ends and the tab stays open', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(whenSeen(MOVES_EACH_FRAME))
+  const busy = await busyPage(t, page)
+  await afterScroll(t, page, busy.begin)
+  const timeoutMs = 20_000
+  const began = performance.now()
+  // The page is busy until after the answer, so a question without a limit would take all of the call.
+  const { message, tabId } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs })
+  const ms = performance.now() - began
+  t.diagnostic(`answered after ${Math.round(ms)} ms`)
+  assert.deepEqual([message, tabId], [HIDDEN_OR_MOVING, acting.tabId])
+  assert.ok(ms < timeoutMs, `answered after ${ms} ms`)
+  await busy.end()
+  assert.ok((await acting.content()).elements.some(({ name }) => name === 'Go'))
+})
+
+for (const [what, isFreed] of [
+  ['and answers again soon after the end of the call is refused and the tab stays open', true],
+  ['and does not answer after the end of the call is refused and the error says that the tab was closed', false],
+] as const) {
+  test(`an element that keeps moving on a page that gets busy when the call has little time left ${what}`, async (t) => {
+    // The question whether the element is still there may take all that the call has left.
+    const acting = await startActing(t, { readyMs: 1_000, lookMs: 10_000 })
+    const page = await acting.open(whenSeen(MOVES_EACH_FRAME))
+    const busy = await busyPage(t, page)
+    const job = watchJobs(t)
+    await afterScroll(t, page, async () => {
+      busy.begin()
+      await sleep(job().remainingMs - 1_000)
+    })
+    let endedAt = 0
+    endCallAtRestore(t, page, job, () => {
+      endedAt = performance.now()
+      // The engine waits for the page for 2 s here.
+      if (isFreed) setTimeout(() => void busy.end(), 300)
+    })
+    const { message, tabId } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 6_000 })
+    t.diagnostic(`answered ${Math.round(performance.now() - endedAt)} ms after the end of the call`)
+    const closed = `${TOO_LITTLE_TIME} The page did not answer after that and the tab was closed. Open the page again first.`
+    assert.deepEqual([message, tabId], isFreed ? [TOO_LITTLE_TIME, acting.tabId] : [closed, undefined])
+    assert.equal(await isOpen(acting), isFreed, 'whether the tab is open')
+    if (isFreed) assert.ok((await acting.content()).elements.some(({ name }) => name === 'Go'))
   })
 }
 

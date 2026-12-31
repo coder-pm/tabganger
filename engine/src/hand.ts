@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle, Frame, Page } from 'patchright'
-import { ApiError } from './api/errors.ts'
+import { ApiError, GaveUpError } from './api/errors.ts'
 import { askPage } from './ask-page.ts'
 import { isOfService, isServiceFrame } from './challenge.ts'
 import { errorFields } from './errors.ts'
@@ -33,7 +33,7 @@ const DRAWN_MS = 150
 const UNDRAWN_MS = 50
 /** How long a page on the way of the mouse may take to answer. After that the mouse goes on. */
 const MOVE_LIMIT_MS = 500
-/** Kept from the time of a call for the answer after the look at an element that did not stand still. A call that runs out of time loses its tab. */
+/** Kept from the time of a call for the answer after a question about an element that was not ready. A call that runs out of time loses its tab. */
 const LOOK_SPARE_MS = 100
 /** A wait for a drawn frame that took this long or longer gets a line in the log. */
 const LONG_WAIT_MS = 1_000
@@ -59,7 +59,7 @@ const NOT_READY: Record<State, string> = {
 }
 const HIDDEN_OR_MOVING = 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.'
 /** The tools of the MCP server leave out a sentence that names timeoutMs, so it has one of its own. */
-const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs helps.'
+export const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs can help.'
 
 /** The part of an element in the page that the functions here use. */
 interface PageNode {
@@ -473,7 +473,7 @@ export class Hand {
    */
   async #scrollTo(element: ElementHandle): Promise<void> {
     let hasScrolled = false
-    const scrolled = this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() })).then(
+    const scrolled = this.with(element, () => element.scrollIntoViewIfNeeded({ timeout: this.#patience() }), { isLook: true }).then(
       () => (hasScrolled = true),
       async (error: unknown) => {
         if (!isTimeoutError(error)) throw error
@@ -481,9 +481,11 @@ export class Hand {
         let isVisible = true
         const look = async (): Promise<void> => {
           try {
-            isVisible = await this.with(element, () => element.isVisible())
+            isVisible = await this.with(element, () => element.isVisible(), { isLook: true })
+            // The library says of an element that the page has removed that it is not visible.
+            if (!isVisible && !(await this.with(element, () => isConnected(element), { isLook: true }))) throw elementGone()
           } catch (error) {
-            // It has the reason, such as a tab that is gone. Any other error says nothing about the element.
+            // It has the reason, such as a tab or an element that is gone. Any other error says nothing about the element.
             if (error instanceof ApiError) throw error
           }
         }
@@ -526,7 +528,7 @@ export class Hand {
     for (const one of new Set<State>(['visible', state, 'stable'])) {
       try {
         if (one === 'stable') await this.#standStill(element, end)
-        else await this.with(element, () => element.waitForElementState(one, { timeout: Math.max(1, end - Date.now()) }))
+        else await this.with(element, () => element.waitForElementState(one, { timeout: Math.max(1, end - Date.now()) }), { isLook: true })
       } catch (error) {
         throw isTimeoutError(error) ? notReady(one) : error
       }
@@ -538,7 +540,7 @@ export class Hand {
    * drawn has no frames, so there the engine compares the places itself. Rejects as the library does when the time is up.
    */
   async #standStill(element: ElementHandle, end: number): Promise<void> {
-    const drawn = this.with(element, () => element.waitForElementState('stable', { timeout: Math.max(1, end - Date.now()) }))
+    const drawn = this.with(element, () => element.waitForElementState('stable', { timeout: Math.max(1, end - Date.now()) }), { isLook: true })
     // A page that is drawn answers after a few frames, and nothing else is asked then.
     if (await within(drawn, DRAWN_MS)) return
     const said = drawn.then(() => true)
@@ -576,15 +578,28 @@ export class Hand {
     if (!isIt) throw notReady(state)
   }
 
-  /** Does something with an element. Fails with `element_not_found` when the page has removed it. */
-  async with<T>(element: ElementHandle, work: () => Promise<T>): Promise<T> {
+  /**
+   * Does something with an element. Fails with `element_not_found` when the page has removed it. `isLook` is for work that
+   * sends nothing to the page and only waits for the element or looks at it. A page that is busy then costs the call no
+   * more than a moment. After an input, a page that does not answer costs the call its tab, because the input can have
+   * arrived.
+   */
+  async with<T>(element: ElementHandle, work: () => Promise<T>, { isLook = false } = {}): Promise<T> {
     try {
       return await this.#step(work)
     } catch (error) {
       if (error instanceof ApiError) throw error
       // While the tab waits for another page, this one does not answer the question below.
       if (isTimeoutError(error) && this.#isLeaving()) throw error
-      const connected = await this.#step(() => element.evaluate((node: PageNode) => Reflect.get(Node.prototype, 'isConnected', node) as boolean).catch(() => false))
+      let connected = true
+      const ask = async (): Promise<void> => {
+        connected = await this.#step(() => isConnected(element).catch(() => false))
+      }
+      if (isLook) {
+        const limitMs = Math.min(this.#limits.lookMs, this.#job.remainingMs - LOOK_SPARE_MS)
+        // A page that is busy does not answer in this time. Nothing is known about the element then.
+        if (limitMs <= 0 || !(await within(ask(), limitMs))) throw error
+      } else await ask()
       if (connected) throw error
       // A tab that closes looks the same for a moment.
       await this.#step(() => sleep(NEWS_MS))
@@ -594,7 +609,7 @@ export class Hand {
 
   /** Fails when the call has less time left than this. The tab stays open, because nothing has started. */
   needs(ms: number, message: string): void {
-    if (ms > this.#job.remainingMs) throw new ApiError('timeout', message)
+    if (ms > this.#job.remainingMs) throw new GaveUpError(message)
   }
 
   /** Picks a random point in the middle part of what can be seen of the element. Null when nothing can. */
@@ -698,6 +713,11 @@ export class Hand {
   async #pause(ms: number): Promise<void> {
     if (ms >= 1) await this.#step(() => sleep(ms))
   }
+}
+
+/** Whether the element is in the page. One that the page has taken out still answers. */
+function isConnected(element: ElementHandle): Promise<boolean> {
+  return element.evaluate((node: PageNode) => Reflect.get(Node.prototype, 'isConnected', node) as boolean)
 }
 
 /** Whether only the window in front can give the frame of the element the focus, because the engine must not emulate it there. */

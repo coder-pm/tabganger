@@ -4,7 +4,7 @@ import type { Action, ActionResult, ActionTools, UploadSummary } from './actions
 import { runActions } from './actions.ts'
 import type { ActivityAction, ActivityEntry, CloseReason } from './activity.ts'
 import type { ApiErrorCode } from './api/errors.ts'
-import { ApiError, codeOf, EndedError, toApiError } from './api/errors.ts'
+import { ApiError, codeOf, EndedError, GaveUpError, toApiError } from './api/errors.ts'
 import { notAnswered, tabPending } from './approvals.ts'
 import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
@@ -527,7 +527,7 @@ export class Tabs {
         // Not as a step: when the call has ended, that would fail at once with another error.
         if (!hasSent) await sleep(sending.waitMs(job.remainingMs - ANSWER_MS))
         // What is left of the call can still press the button, so the guard stays until the tab is gone.
-        if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
+        if (isDeadline(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
         // The page can still send a form because of the last input, and so can one that comes now. The guard waits for
         // that, the caller does not.
         if (tab.submits?.lingerMs || tab.submits?.stays) later(end())
@@ -649,10 +649,11 @@ export class Tabs {
         }),
       )
     } catch (error) {
-      const over = !signal.aborted || isTimeout(error) || tab.page.isClosed()
+      const over = !signal.aborted || isDeadline(error) || tab.page.isClosed()
       const ended = last.catch(() => {})
-      if (!over && !(await within(ended, this.#limits.readyMs + LEFTOVER_MS))) await this.#closeQuietly(tab, 'error')
-      throw error
+      if (over || (await within(ended, this.#limits.readyMs + LEFTOVER_MS))) throw error
+      await this.#closeQuietly(tab, 'error')
+      throw toApiError(error).afterClose()
     }
   }
 
@@ -909,7 +910,7 @@ export class Tabs {
         } catch (error) {
           // The next job must not start beside what is left of this one. An action that gave up by
           // itself leaves nothing.
-          if (isTimeout(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
+          if (isDeadline(error) && signal.aborted) await this.#closeQuietly(tab, 'error')
           throw error
         }
       })
@@ -994,6 +995,11 @@ function leaveEmpty(): void {}
 
 function isTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'timeout'
+}
+
+/** Whether the time of the call was up. An action that gave up by itself has the same code. */
+function isDeadline(error: unknown): boolean {
+  return isTimeout(error) && !(error instanceof GaveUpError)
 }
 
 async function load(tab: Tab, step: Step, url: string): Promise<void> {

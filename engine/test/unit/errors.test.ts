@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ApiError, codeOf, EndedError, errorBody } from '../../src/api/errors.ts'
+import { ApiError, codeOf, EndedError, errorBody, GaveUpError } from '../../src/api/errors.ts'
 import { errorFields } from '../../src/errors.ts'
 
 test('only the class and the system code of an error may be logged', () => {
@@ -55,4 +55,20 @@ test('a warning about data that may have gone out keeps the whole message', () =
   const ended = new EndedError('client_gone', 'internal', 'The client closed the connection.').afterMaybeSending()
   assert.ok(ended instanceof EndedError)
   assert.equal(ended.reason, 'client_gone')
+})
+
+test('an error of an action that gave up by itself stays one with more details and other words', () => {
+  const error = new GaveUpError('The page is still loading. Wait again.')
+  for (const one of [error, error.with({ index: 1 }), error.afterSubmit(), error.afterMaybeSending(), error.afterClose()]) {
+    assert.ok(one instanceof GaveUpError)
+    assert.deepEqual([one.code, one.status], ['timeout', 504])
+  }
+  assert.deepEqual(error.with({ index: 1 }).with({ tabId: 't_example' }).details, { index: 1, tabId: 't_example' })
+})
+
+test('an error after which the tab was closed keeps the whole message and its details', () => {
+  const details = { index: 1, results: [{}], mayHaveSent: true as const }
+  const error = new ApiError('bad_request', 'The text is too long. Nothing was sent. Try again.', details).afterClose()
+  assert.equal(error.message, 'The text is too long. Nothing was sent. Try again. The page did not answer after that and the tab was closed. Open the page again first.')
+  assert.deepEqual([error.code, error.details], ['bad_request', details])
 })

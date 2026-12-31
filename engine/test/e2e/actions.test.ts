@@ -434,6 +434,18 @@ test('a list of actions on a page whose script loops gives 504 and the tab is cl
   assert.deepEqual(await acting.agent.tabs('work'), [])
 })
 
+test('a choice in a list on a page whose script loops gives 504 and the tab is closed', async (t) => {
+  // The library gives up on the choice after this time. The call has more, so what the engine does then counts.
+  const acting = await startActing(t, { readyMs: 2_000 })
+  const page = await acting.open('/form')
+  // As for the click above.
+  await acting.act([{ type: 'click', selector: '#agree' }])
+  await page.evaluate(`document.getElementById('size').addEventListener('change', () => { for (;;); })`)
+  const { tabId, index } = await acting.fails(504, 'timeout', [{ type: 'select', selector: '#size', value: 'm' }], { timeoutMs: 5_000 })
+  assert.deepEqual([tabId, index], [undefined, 0])
+  assert.deepEqual(await acting.agent.tabs('work'), [])
+})
+
 test('a client that goes away stops the typing and the next call starts clean', async (t) => {
   const acting = await startActing(t, { pace: 1 })
   const page = await acting.open('/form')

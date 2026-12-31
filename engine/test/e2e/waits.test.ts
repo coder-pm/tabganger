@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { busyPage, endCallAtRestore, watchJobs } from '../helpers/out-of-time.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -133,12 +135,12 @@ test('a wait for a text does not find a secret that the page draws in two lines'
   await shows(acting, 'see end')
 })
 
-/** Runs the work around each question of this name to the main frame. */
+/** Runs the work around each question of this name to the main frame, or around each look for this selector in it. */
 function around(page: Page, asked: string, work: (ask: () => Promise<unknown>) => Promise<unknown>): void {
   const frame = page.mainFrame()
   const evaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>
   frame.evaluate = ((...args: unknown[]) => {
-    const isIt = Array.isArray(args[1]) && args[1][1] === asked
+    const isIt = Array.isArray(args[1]) ? args[1][1] === asked : String(args[0]).includes(`querySelectorAll.call(document, ${JSON.stringify(asked)})`)
     return isIt ? work(() => evaluate(...args)) : evaluate(...args)
   }) as typeof frame.evaluate
 }
@@ -265,4 +267,69 @@ test('a wait takes only refs that the last content of this page gave out', async
   const link = await acting.ref('link', 'A link')
   await page.evaluate(`setTimeout(() => { location.href = '/' }, 800)`)
   assert.ok((await isOver(acting, link, 'detached')) > 400, 'a new page ends the wait')
+})
+
+const isOpen = async (acting: Acting): Promise<boolean> => (await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId)
+const HOW_NOW = 'Read the content to see how it is now, or wait again.'
+
+for (const [what, wait, timeoutMs, expected] of [
+  ['a wait in vain', { selector: '#nothing' }, 3_000, `The page did not get into this state. ${HOW_NOW}`],
+  ['a wait that is longer than the call', { ms: 20_000 }, 3_000, 'The wait is longer than the time that is left. Send a larger timeoutMs or a shorter wait.'],
+] as const) {
+  test(`${what} keeps the tab when the call runs out of time before its answer`, async (t) => {
+    const acting = await startActing(t)
+    const page = await acting.open(given('<p>Here</p>'))
+    const job = watchJobs(t)
+    let hasEnded = false
+    endCallAtRestore(t, page, job, () => (hasEnded = true))
+    const { message, tabId } = await acting.fails(504, 'timeout', [{ type: 'wait', ...wait }], { timeoutMs })
+    assert.deepEqual([message, tabId, hasEnded], [expected, acting.tabId, true])
+    assert.ok(await isOpen(acting), 'the tab is open')
+  })
+}
+
+for (const [what, wait, asked] of [
+  ['an element', { selector: '#nothing' }, '#nothing'],
+  ['a text', { text: 'Never' }, 'drawn'],
+] as const) {
+  for (const isFreed of [true, false]) {
+    test(`a wait for ${what} whose last look ${isFreed ? 'ends soon after the call keeps the tab' : 'does not end says that the tab was closed'}`, async (t) => {
+      const acting = await startActing(t, { readyMs: 1_000 })
+      const page = await acting.open(given('<p>Here</p>'))
+      const busy = await busyPage(t, page)
+      const job = watchJobs(t)
+      let endedAt = 0
+      let looks = 0
+      around(page, asked, (ask) => {
+        if (looks++ > 0) return ask()
+        busy.begin()
+        job().signal.addEventListener('abort', () => {
+          endedAt = performance.now()
+          // The engine waits for the look for 2 s here.
+          if (isFreed) setTimeout(() => void busy.end(), 300)
+        })
+        return ask()
+      })
+      const { message, tabId } = await acting.fails(504, 'timeout', [{ type: 'wait', ...wait }], { timeoutMs: 3_000 })
+      t.diagnostic(`answered ${Math.round(performance.now() - endedAt)} ms after the end of the call`)
+      const rest = isFreed ? '' : ' The page did not answer after that and the tab was closed. Open the page again first.'
+      assert.deepEqual([message, tabId], [`The page did not get into this state. ${HOW_NOW}${rest}`, isFreed ? acting.tabId : undefined])
+      assert.equal(await isOpen(acting), isFreed, 'whether the tab is open')
+      if (isFreed) await shows(acting, 'Here')
+    })
+  }
+}
+
+test('a wait for a page to load whose last look ends soon after the call keeps the tab', async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given('<p>Here</p>'))
+  const job = watchJobs(t)
+  t.mock.method(page, 'waitForLoadState', async () => {
+    const { signal } = job()
+    await new Promise((resolve) => signal.addEventListener('abort', resolve))
+    await sleep(300)
+  })
+  const { message, tabId } = await acting.fails(504, 'timeout', [{ type: 'wait', for: 'load' }], { timeoutMs: 3_000 })
+  assert.deepEqual([message, tabId], [`The page is still loading. ${HOW_NOW}`, acting.tabId])
+  assert.ok(await isOpen(acting), 'the tab is open')
 })

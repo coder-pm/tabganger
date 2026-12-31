@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle } from 'patchright'
 import { errors } from 'patchright'
 import { ApiError } from '../../src/api/errors.ts'
@@ -18,16 +19,23 @@ const NOT_THROUGH = 'The click did not get through. Something covers the element
 
 const says = <T>(value: T) => (): Promise<T> => Promise.resolve(value)
 const NEVER = new Promise<never>(() => {})
+const LOOK_MS = 200
 
 interface Played {
   timeoutMs: number
   press: () => Promise<void>
   /** What the page says when it is asked whether it is hidden. */
   hidden?: Promise<boolean>
+  /** A wait for a state of the button. */
+  wait?: () => Promise<void>
+  /** What the page says when it is asked whether the button is still in it. */
+  isThere?: () => Promise<boolean>
 }
 
+type Actions = Record<'click' | 'choose' | 'ready', () => Promise<void>>
+
 /** A hand on a page with one button. The browser library is played here and `frame` is when the page is drawn. */
-function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false) }: Played): { click: () => Promise<void> } {
+function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), isThere = says(true) }: Played): Actions {
   const page = {
     evaluate: (expression: string): Promise<unknown> => {
       if (expression.includes('requestAnimationFrame')) return frame
@@ -38,13 +46,15 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
     mouse: { move: says(undefined) },
   } as unknown as Page
   const element = {
-    waitForElementState: says(undefined),
+    waitForElementState: wait,
     ownerFrame: says({}),
     boundingBox: says(BOX),
     scrollIntoViewIfNeeded: says(undefined),
     // It has what each of the looks at the button in the page asks for.
-    evaluate: says({ ...BOX, border: { x: 0, y: 0 }, parts: [{ ...BOX, x: 0, y: 0 }] }),
+    evaluate: (work: unknown): Promise<unknown> =>
+      String(work).includes('isConnected') ? isThere() : Promise.resolve({ ...BOX, border: { x: 0, y: 0 }, parts: [{ ...BOX, x: 0, y: 0 }] }),
     click: press,
+    selectOption: press,
   } as unknown as ElementHandle
   const submits = {
     asks: false,
@@ -60,14 +70,14 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
     pointer: new Pointer(page),
     step: (work) => work(),
     job,
-    limits: { ...DEFAULT_LIMITS, pace: 0, readyMs: 100, spareMs: 1_000 },
+    limits: { ...DEFAULT_LIMITS, pace: 0, readyMs: 100, spareMs: 1_000, lookMs: LOOK_MS },
     random: () => 0.5,
     submits,
     passChallenge: says(false),
     isLeaving: () => false,
     navigations: () => 0,
   })
-  return { click: () => hand.click(element) }
+  return { click: () => hand.click(element), choose: () => hand.choose(element, 0), ready: () => hand.ready(element, 'enabled') }
 }
 
 const refusal = (message: string) => (error: unknown): boolean => {
@@ -151,3 +161,34 @@ test('a frame that fails after the wait for it does no harm', async (t) => {
   fail(new Error('The page is gone'))
   await new Promise((resolve) => setImmediate(resolve))
 })
+
+const NOT_VISIBLE = 'The element is not visible. Wait for it or read the content again, then try again.'
+
+test('a wait for an element that is in vain does not ask the page about the element when the call has no time for it', async (t) => {
+  const isThere = t.mock.fn(says(false))
+  // The engine keeps this much for the answer.
+  const { ready } = handOn(t, NEVER, { timeoutMs: 100, press: runsOut, wait: runsOut, isThere })
+  await assert.rejects(ready(), refusal(NOT_VISIBLE))
+  assert.equal(isThere.mock.callCount(), 0)
+})
+
+test('a wait for an element that is in vain does not wait for a busy page until the end of the call', async (t) => {
+  const isThere = t.mock.fn(() => NEVER)
+  const timeoutMs = 60_000
+  const { ready } = handOn(t, NEVER, { timeoutMs, press: runsOut, wait: runsOut, isThere })
+  const began = performance.now()
+  await assert.rejects(ready(), refusal(NOT_VISIBLE))
+  const ms = performance.now() - began
+  assert.equal(isThere.mock.callCount(), 1)
+  // A timer can be a little early.
+  assert.ok(ms > LOOK_MS - 10 && ms < timeoutMs, `${ms} ms`)
+})
+
+for (const [what, action] of [['press', 'click'], ['choice', 'choose']] as const) {
+  test(`a ${what} that runs out of time waits until the page says whether the element is still there`, async (t) => {
+    const isThere = t.mock.fn(() => sleep(3 * LOOK_MS, false))
+    const hand = handOn(t, Promise.resolve(), { timeoutMs: 60_000, press: runsOut, isThere })
+    await assert.rejects(hand[action](), { code: 'element_not_found' })
+    assert.equal(isThere.mock.callCount(), 1)
+  })
+}

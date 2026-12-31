@@ -104,6 +104,15 @@ export class ApiError extends Error {
     return this.copy(message, { ...this.details, mayHaveSent: true })
   }
 
+  /**
+   * The same error for a call whose tab the engine has closed after it, because the page did not answer any more. The
+   * message keeps all its words: a later sentence can say whether something was sent. The last sentence says what to do
+   * first.
+   */
+  afterClose(): ApiError {
+    return this.copy(`${this.message} The page did not answer after that and the tab was closed. Open the page again first.`, this.details)
+  }
+
   /** The same error with other words. It stays one of its class. */
   protected copy(message: string, details: ErrorDetails): ApiError {
     return new ApiError(this.code, message, details)
@@ -122,6 +131,21 @@ export class EndedError extends ApiError {
 
   protected override copy(message: string, details: ErrorDetails): EndedError {
     return new EndedError(this.reason, this.code, message, details)
+  }
+}
+
+/**
+ * The error of an action that ended by itself before the time of the call was up, so nothing of it is left under way. A
+ * wait whose last look crosses that time has it too. The engine waits for the end of that look.
+ */
+export class GaveUpError extends ApiError {
+  constructor(message: string, details: ErrorDetails = {}) {
+    super('timeout', message, details)
+    this.name = 'GaveUpError'
+  }
+
+  protected override copy(message: string, details: ErrorDetails): GaveUpError {
+    return new GaveUpError(message, details)
   }
 }
 

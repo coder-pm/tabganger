@@ -4,12 +4,13 @@ import type { ServerResponse } from 'node:http'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { WAIT_TOO_LONG } from '../../src/actions.ts'
+import { ApiError } from '../../src/api/errors.ts'
 import { visible } from '../../src/cli/visible.ts'
 import { failed, ToolError } from '../../src/client/failures.ts'
 import { TIMES } from '../../src/client/times.ts'
 import { Tools } from '../../src/client/tools.ts'
 import { UNREACHABLE } from '../../src/guard.ts'
-import { NOT_DRAWN, TEXT_TOO_LONG } from '../../src/hand.ts'
+import { NOT_DRAWN, TEXT_TOO_LONG, TOO_LITTLE_TIME } from '../../src/hand.ts'
 import { DEADLINE } from '../../src/jobs.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { setEnvironment } from '../helpers/cleanup.ts'
@@ -104,16 +105,26 @@ test('an error about the time says what to do without a field that the tools do 
   const text = 'The text is too long for the time that is left. Split the text and send each piece in a call of its own. Send every piece after the first with `clear` false, or it replaces the one before. Nothing was typed.'
   const wait = 'The wait is longer than the time that is left. Send a shorter wait.'
   const undrawn = 'The browser did not draw the page in this time, so nothing was clicked. Try again.'
+  const unseen = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again.'
   const open = ` Tab ${TAB} is still open.`
   for (const [message, closed, kept] of [
     [DEADLINE, 'The call took too long and the tab was closed.', `The call took too long.${open}`],
     [TEXT_TOO_LONG, text, text + open],
     [WAIT_TOO_LONG, wait, wait + open],
     [NOT_DRAWN, undrawn, undrawn + open],
+    [TOO_LITTLE_TIME, unseen, unseen + open],
     ['Nothing was done. Send another timeoutMs. The page has 1.5 MB.', 'Nothing was done. The page has 1.5 MB.', `Nothing was done. The page has 1.5 MB.${open}`],
   ] as const) {
     assert.deepEqual([told('timeout', message), told('timeout', message, TAB)], [closed, kept])
   }
+})
+
+test('an error after which the tab was closed says so and names no open tab', () => {
+  const closed = 'The page did not answer after that and the tab was closed. Open the page again first.'
+  const { message } = new ApiError('bad_request', TOO_LITTLE_TIME).afterClose()
+  assert.equal(message, `${TOO_LITTLE_TIME} ${closed}`)
+  const unseen = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again.'
+  assert.equal(told('bad_request', message), `${unseen} ${closed}`)
 })
 
 test('an agent reads once that a call may have sent data, whatever becomes of the message', () => {
