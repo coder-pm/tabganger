@@ -456,13 +456,14 @@ test('a browser that loses its tabs one after another while a tab is made is sta
   const browser = await context.browser()?.newBrowserCDPSession()
   assert.ok(browser)
   await browser.send('Target.setDiscoverTargets', { discover: true })
-  // The first tab goes with the new one, the second one 300 ms later and the browser 300 ms after that. The second
-  // tab is well and answers until then.
+  // The first tab goes with the new one, the second one 100 ms later and the browser 100 ms after that. The second
+  // tab is well and answers until then. The engine waits one second for the end of the browser, and a computer with
+  // a lot to do needs most of that for the end alone.
   const quit = async (targetId: string): Promise<void> => {
     await Promise.all([browser.send('Target.closeTarget', { targetId }), firstTab(context).close()])
-    await sleep(300)
+    await sleep(100)
     await second.close()
-    await sleep(300)
+    await sleep(100)
     await browser.send('Browser.close')
   }
   let isQuitting = false
