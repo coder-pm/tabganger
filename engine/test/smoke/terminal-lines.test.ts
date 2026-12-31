@@ -494,6 +494,21 @@ test('the text about the setting of a profile says what the setting is, also whe
   }
 })
 
+test('the text about the setting of a profile has the name that the profile has by then', async (t) => {
+  const terminal = await setUp(t, ['work'], { first: join(import.meta.dirname, '../helpers/crossed-answers.ts') })
+  const off = /^Forms and posts of the profile lab now go out .* until you type `profile ask lab on`\. .*$/
+  const on = /^You are asked again before a form or a post of the profile lab is sent\.$/
+  for (const [value, text] of [['off', off], ['on', on]] as const) {
+    // The first change is answered after the second one.
+    await terminal.answers([`profile ask work ${value}`, 'profile rename work to lab'], 'is now called lab')
+    const shown = await terminal.answers(`profile ask lab ${value}`, /(?:[^\n]+\n){2}/)
+    const lines = shown.trimEnd().split('\n')
+    assert.equal(lines.length, 2, shown)
+    for (const line of lines) assert.match(line, text)
+    await terminal.answers('profile rename lab to work', 'is now called work')
+  }
+})
+
 /** Waits until the engine has this many questions behind it, of which some have ended. The log tells. */
 async function asked({ dataDir }: TerminalProcess, count: number, ended = 0): Promise<void> {
   await waitFor(`question ${count}`, () => {

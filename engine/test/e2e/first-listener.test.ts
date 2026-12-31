@@ -172,6 +172,33 @@ test('the setting is turned on when the browser has the listener for every open 
   assert.equal(await placeOf(page.mainFrame()), 'in front')
 })
 
+test('the answer to a change that was turned off and on again comes after the listener that the tab has then', async (t) => {
+  const acting = await start(t)
+  await asks(acting, false)
+  const page = await acting.open('/')
+  const [asked, arrival] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  await page.route(/\/slow/, async (route) => {
+    asked.resolve()
+    await arrival.promise
+    await route.continue()
+  })
+  // The page can't answer the browser before its own request is answered.
+  await page.evaluate(`setTimeout(() => { const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=0', false); request.send() }, 0), 1`)
+  await asked.promise
+  const going = asks(acting, true).then(async (answer) => {
+    await navigate(acting, hiding())
+    return answer
+  })
+  await sleep(50)
+  const others = [asks(acting, false), asks(acting, true)]
+  // An answer that does not wait for the listener is here by then, and the tab is on its way without it.
+  await sleep(300)
+  arrival.resolve()
+  const { profile } = (await going) as { profile: { askBeforeSubmit: boolean } }
+  assert.deepEqual([profile.askBeforeSubmit, await placeOf(page.mainFrame())], [true, 'in front'])
+  await Promise.all(others)
+})
+
 test('the setting is turned on with one warning when the browser does not answer about the listener', async (t) => {
   const log = captureLog(t)
   const acting = await start(t)

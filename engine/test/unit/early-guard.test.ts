@@ -523,6 +523,21 @@ test('nobody waits for a listener that has ended, also when the browser never an
   assert.equal(warnings(), 0)
 })
 
+test('nobody waits for a listener that has ended before the browser opened its session', async () => {
+  const { page, listen, warnings } = playedFirst()
+  page.context = () => ({ newCDPSession: () => new Promise<object>(() => {}) })
+  const first = listen()
+  let isReady = false
+  const waiting = first.ready().then(() => (isReady = true))
+  await setImmediate()
+  assert.equal(isReady, false)
+  first.end()
+  await setImmediate()
+  assert.equal(isReady, true)
+  await waiting
+  assert.equal(warnings(), 0)
+})
+
 test('a session for the listener that ends before it has the script is opened again', async () => {
   const { log, listen, warnings } = playedFirst((_method, session) => (session === 's3' ? Promise.resolve() : Promise.reject(new Error(GONE))))
   await listen().ready()
