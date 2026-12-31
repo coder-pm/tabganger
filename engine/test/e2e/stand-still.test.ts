@@ -165,6 +165,46 @@ test('an element that is removed while it moves is not found', async (t) => {
   await Promise.all([acting.fails(404, 'element_not_found', CLICK), removed])
 })
 
+/**
+ * Lets the page remove the button when the engine has begun to wait for this state of it. The library says that a button
+ * that is gone stands still and fails when it scrolls to it. For the other states the wait fails. The page gets busy for
+ * a time after that and before the engine hears of it. Returns how often that was.
+ */
+async function removedInWait(t: TestContext, page: Page, state: string, busyMs: number): Promise<() => number> {
+  type Name = 'waitForElementState' | 'scrollIntoViewIfNeeded'
+  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as Record<Name, (this: unknown, ...args: unknown[]) => Promise<void>>
+  let times = 0
+  for (const name of ['waitForElementState', 'scrollIntoViewIfNeeded'] as const) {
+    const call = handles[name]
+    t.mock.method(handles, name, async function (this: unknown, ...args: unknown[]) {
+      if (args[0] === state) await page.evaluate(`document.getElementById('go').remove()`)
+      try {
+        await call.apply(this, args)
+      } catch (error) {
+        times += 1
+        page.evaluate(`for (const end = Date.now() + ${busyMs}; Date.now() < end;);`).catch(() => {})
+        throw error
+      }
+    })
+  }
+  return () => times
+}
+
+for (const [what, path, state] of [
+  ['keeps moving', WITHOUT_END, 'stable'],
+  ['is disabled', given(button().replace('<button', '<button disabled')), 'enabled'],
+] as const) {
+  test(`an element that ${what} is not found when the page removes it and is busy right after`, async (t) => {
+    const acting = await startActing(t, { lookMs: 200 })
+    const page = await acting.open(path)
+    // Longer than a look may take.
+    const times = await removedInWait(t, page, state, 1_500)
+    await acting.fails(404, 'element_not_found', CLICK)
+    assert.equal(times(), 1)
+    assert.ok(await isOpen(acting), 'the tab is open')
+  })
+}
+
 /** One card of a row, as wide as the part of the row that shows. */
 const card = (content = ''): string => `<div style="flex: 0 0 600px; height: 200px">${content}</div>`
 /** A row of five cards that scrolls smoothly and has no scrollbar. The button is in the last card. */

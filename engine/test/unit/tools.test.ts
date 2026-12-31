@@ -127,6 +127,19 @@ test('an error after which the tab was closed says so and names no open tab', ()
   assert.equal(told('bad_request', message), `${unseen} ${closed}`)
 })
 
+test('an agent reads once that the tab was closed, also when the call may have sent data', () => {
+  const sent = 'This call may have sent data to the site before that.'
+  const again = 'Open the page again and look whether the post is there before you send anything.'
+  const tell = ({ code, message }: ApiError): string => failed('act', { code, message, mayHaveSent: true }, { actions: [CLICK], browser: 'No browser.', visible }).message
+  const closed = new ApiError('timeout', 'The page is still loading.').afterClose()
+  assert.equal(tell(closed.afterMaybeSending()), `${closed.message} ${sent} ${again}`)
+  // The engine has said in its own words that data may have gone out.
+  const took = new ApiError('page_changed', 'The page may have sent it.', { mayHaveSent: true }).afterClose()
+  assert.equal(tell(took), `${took.message} ${again}`)
+  // The agent does not read this message, so the tools say it.
+  assert.equal(tell(new ApiError('browser_missing', 'Install it.').afterClose().afterMaybeSending()), `No browser. ${sent} The tab was closed. ${again}`)
+})
+
 test('an agent reads once that a call may have sent data, whatever becomes of the message', () => {
   const sent = 'This call may have sent data to the site before that.'
   const again = 'Open the page again and look whether the post is there before you send anything.'

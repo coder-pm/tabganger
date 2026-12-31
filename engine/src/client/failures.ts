@@ -35,6 +35,8 @@ const WITHOUT_TIME: Record<string, string> = {
 const MAY_HAVE_SENT = 'This call may have sent data to the site before that.'
 /** What the engine puts behind its own message together with `mayHaveSent`. It must be the text of the engine. */
 const WARNING = ` ${MAY_HAVE_SENT} Read the content of the page before you repeat anything.`
+/** What the engine puts behind its own message when it has closed the tab after the call. It must be the text of the engine. */
+const CLOSED = ' The page did not answer after that and the tab was closed. Open the page again first.'
 
 const TRY_AGAIN = 'The connection broke. Try again.'
 const BROKEN: Record<ToolName, string> = {
@@ -168,15 +170,16 @@ function aboutSending({ code, submitted = false, mayHaveSent = false }: Failure,
   return code === 'shutting_down' ? `${MAY_HAVE_SENT} When Tabganger runs again, open the page and look whether the post is there before you send anything.` : MAY_HAVE_SENT
 }
 
-function aboutTab({ code, message, tabId, submitted = false, mayHaveSent = false }: Failure, isTold: boolean): string {
+function aboutTab(failure: Failure, isTold: boolean): string {
+  const { code, message, tabId, submitted = false, mayHaveSent = false } = failure
   if (code === 'shutting_down') return ''
   if (tabId !== undefined) return `Tab ${tabId} is still open.${mayHaveSent && !submitted && !isTold ? ' Read it before you repeat anything.' : ''}`
   if (!submitted && !mayHaveSent) return ''
   // The one answer that can leave a tab open without its id.
   if (code === 'unauthorized') return 'The tab may still be open. When the token works again, look whether the post is there before you send anything.'
   const look = 'Open the page again and look whether the post is there before you send anything.'
-  // What stands for that message has said already that the tab was closed.
-  return message === DEADLINE ? look : `The tab was closed. ${look}`
+  // What stands for that message has said already that the tab was closed. The engine can have said it too.
+  return message === DEADLINE || (message.endsWith(CLOSED) && isShown(failure)) ? look : `The tab was closed. ${look}`
 }
 
 function seconds(ms: number): string {

@@ -581,8 +581,9 @@ export class Hand {
   /**
    * Does something with an element. Fails with `element_not_found` when the page has removed it. `isLook` is for work that
    * sends nothing to the page and only waits for the element or looks at it. A page that is busy then costs the call no
-   * more than a moment. After an input, a page that does not answer costs the call its tab, because the input can have
-   * arrived.
+   * more than a moment. That goes only for a work that ran out of its own time: only then does a caller know what to
+   * answer without the question. After an input, a page that does not answer costs the call its tab, because the input can
+   * have arrived.
    */
   async with<T>(element: ElementHandle, work: () => Promise<T>, { isLook = false } = {}): Promise<T> {
     try {
@@ -595,7 +596,7 @@ export class Hand {
       const ask = async (): Promise<void> => {
         connected = await this.#step(() => isConnected(element).catch(() => false))
       }
-      if (isLook) {
+      if (isLook && isTimeoutError(error)) {
         const limitMs = Math.min(this.#limits.lookMs, this.#job.remainingMs - LOOK_SPARE_MS)
         // A page that is busy does not answer in this time. Nothing is known about the element then.
         if (limitMs <= 0 || !(await within(ask(), limitMs))) throw error

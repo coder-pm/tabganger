@@ -27,7 +27,7 @@ interface Played {
   /** What the page says when it is asked whether it is hidden. */
   hidden?: Promise<boolean>
   /** A wait for a state of the button. */
-  wait?: () => Promise<void>
+  wait?: (state: string) => Promise<void>
   /** What the page says when it is asked whether the button is still in it. */
   isThere?: () => Promise<boolean>
 }
@@ -53,6 +53,8 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
     // It has what each of the looks at the button in the page asks for.
     evaluate: (work: unknown): Promise<unknown> =>
       String(work).includes('isConnected') ? isThere() : Promise.resolve({ ...BOX, border: { x: 0, y: 0 }, parts: [{ ...BOX, x: 0, y: 0 }] }),
+    // The page is drawn, so the engine does not compare the places of the button itself.
+    evaluateHandle: says({ evaluate: says(false), dispose: says(undefined) }),
     click: press,
     selectOption: press,
   } as unknown as ElementHandle
@@ -182,6 +184,22 @@ test('a wait for an element that is in vain does not wait for a busy page until 
   assert.equal(isThere.mock.callCount(), 1)
   // A timer can be a little early.
   assert.ok(ms > LOOK_MS - 10 && ms < timeoutMs, `${ms} ms`)
+})
+
+test('a wait for an element to stand still that is in vain does not wait for a busy page', async (t) => {
+  const isThere = t.mock.fn(() => sleep(5 * LOOK_MS, false))
+  const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait: (state) => (state === 'stable' ? runsOut() : Promise.resolve()), isThere })
+  // With the answer of the page it would be an element that is not there.
+  await assert.rejects(ready(), refusal('The element does not stop moving. Wait a moment, then try again.'))
+  assert.equal(isThere.mock.callCount(), 1)
+})
+
+test('a wait for an element that fails before its time is up waits until the page says whether the element is still there', async (t) => {
+  const isThere = t.mock.fn(() => sleep(3 * LOOK_MS, false))
+  const wait = (): Promise<void> => Promise.reject(new Error('Element is not attached to the DOM'))
+  const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait, isThere })
+  await assert.rejects(ready(), { code: 'element_not_found' })
+  assert.equal(isThere.mock.callCount(), 1)
 })
 
 for (const [what, action] of [['press', 'click'], ['choice', 'choose']] as const) {
