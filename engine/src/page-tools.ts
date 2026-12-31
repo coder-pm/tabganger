@@ -269,8 +269,9 @@ export const FIRST_KEY = 'tabganger.first'
  * before the scripts of the page. It does nothing until a call sets `look`. An expression, like `PAGE_TOOLS`.
  *
  * A page can move a form into another window while it is sent. `more` has the looks of submits that can have begun in
- * another window. All windows that reach the same highest one use the set of that one. Two frames of one site do not
- * share a set when a page of another site is around both or between them.
+ * another window. All windows that reach the same highest one use the set of that one. The way up ends at a window
+ * that this one can't read, which is one with another scheme, host or port. So two frames share a set only when they
+ * and every window between them have all three in common. The window around two frames is between them.
  */
 export const FIRST_LISTENER = `(() => {
   const key = Symbol.for('${FIRST_KEY}')
@@ -286,7 +287,7 @@ export const FIRST_LISTENER = `(() => {
           found = one[key]
         }
       } catch {
-        // A window of another site, or this one is gone.
+        // A window that this one can't read, or this one is gone.
       }
       return found
     },

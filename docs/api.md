@@ -531,15 +531,17 @@ If a script sends a form while the fields are filled in and the user allows that
 
 What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it, at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt). There is no call for it in this API. A change counts from the next call on.
 
-In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with the next page that the tab starts to load after the change was answered. A page that the tab was loading at that moment does not have it. A script can still do both in these places:
+In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with the next page that the tab starts to load after the change was answered. A page that the tab was loading at that moment does not have it. When the open page does not answer for 2 seconds, the command is answered then and the next page of that tab can be without it too. The log of the engine says so. A script can still do both in these places:
 
 - a page that was written anew, for example with `document.open()`
+- a page from before the setting was turned on that the browser kept and shows again when the tab goes back or forward
 - a frame of another site
+- the frame of a [check of a service](#check-boxes-and-picture-tasks-in-a-page)
 - a frame with the `sandbox` attribute and without `allow-same-origin`
 - a tab that a page opened, until that tab loads its next page
 - a form inside a shadow root
-- a form that a script moves into another tab while it is sent
-- a form that a script moves into another frame or page of the same site while it is sent, when a page of another site is around both or between them
+- a form that a script moves into another tab or another window while it is sent
+- a form that a script moves into another frame or page of the tab while it is sent, when the two differ in scheme, host or port, or when a page that differs from them in one of these lies between them. Two frames with nothing but their common page around them have that page between them
 
 The user is asked before:
 
@@ -694,7 +696,7 @@ Some ways to send data can't be told from other things a page does all the time.
 - an editable element sends at every Enter, also with Shift. One line of a text with line breaks can go out before the engine notices that the field lost its text. The engine then stops typing, see [Typing](#typing). If the page empties the field only after the next line break, more than one line can go out. Lines with the same letters make no difference.
 - an editor takes each key out of its field, or a page changes what is typed, and it sends at every Enter, also with Shift. The engine does not notice it at the line break and types on, so each line can go out by itself.
 - a script of the page calls `form.submit()`, which the browser does not announce. When a script does that at the moment at which the engine stops a changed form, the call can say that nothing was sent although the form of the script went out. That can be the changed form itself.
-- a submit handler changes the form and keeps the event from the engine, then a script sets the old values back while the browser reads the form. The same goes for a script that hides the reading from the engine and sets the old values back right after it. Both work only in a page that was written anew, in a frame of another site, in a frame with the `sandbox` attribute and without `allow-same-origin`, in a tab that a page opened until that tab loads its next page, in a form inside a shadow root, in a form that a script moves into another tab while it is sent and in a form that a script moves into another frame or page of the same site while it is sent, when a page of another site is around both or between them. The call can end well then although the changed form went out.
+- a submit handler changes the form and keeps the event from the engine, then a script sets the old values back while the browser reads the form. The same goes for a script that hides the reading from the engine and sets the old values back right after it. Both work only in the places that the list under [Forms that are sent](#forms-that-are-sent) names. The call can end well then although the changed form went out.
 - a submit handler removes the frame of its form and a script of the page around it puts the form back while the browser reads it. The form can go to a new tab then and the call is not told.
 - the page handles the form in a listener of its own that comes before the one of the engine
 - a tab that the page has just opened sends its own form while it loads or right after that. The form can go out before the engine has reached the tab. When the call ends while the first page of such a tab still loads, a form of that page goes out too. The same goes for the first page of another site in a frame.

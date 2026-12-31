@@ -722,7 +722,8 @@ export class Tabs {
   /**
    * Called after the setting of the profile has changed. It counts for the next page of each open tab. Resolves when
    * the browser has the listener for all of them, so that a page that a tab loads after the answer to the command comes
-   * after the listener. The tabs wait side by side, so a browser that does not answer costs the command at most the
+   * after the listener. A tab whose page does not answer within the limit is not waited for. Its next page can come
+   * before the listener. The tabs wait side by side, so a browser that does not answer costs the command at most the
    * limit of one listener. For a tab that is on its way to a page it answers only when that page is there.
    */
   async asksChanged(profileId: string): Promise<void> {

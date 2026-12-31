@@ -3,7 +3,10 @@ import { detach, isGone, LEAVES_SERVICES, takeAway, TRIES, WORLD } from './early
 import { FIRST_LISTENER } from './page-tools.ts'
 import { within } from './time.ts'
 
-/** The longest that the first page of a new tab waits for the browser to take the script. */
+/**
+ * The longest that the first page of a new tab waits for the browser to take the script. A change of the setting waits
+ * as long for a tab that is open.
+ */
 const LIMIT_MS = 2_000
 
 /** What puts the listener into a new document. It runs in every document of the tab, so it is short. */
@@ -44,8 +47,9 @@ export class FirstListener {
   }
 
   /**
-   * Ends the session and with it the script, also when the browser has not answered yet. Documents that have the
-   * listener keep it.
+   * Ends the session and with it the script. Documents that have the listener keep it. While the tab is on its way to
+   * a page the browser takes the script and the end only when that page is there, so that page can still get the
+   * listener. It does nothing there.
    */
   end(): void {
     this.#over = true
