@@ -299,14 +299,12 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   const engine = await startLiveEngine(t, dataDir)
   const profileId = await engine.create('work')
   await engine.ok({ type: 'profile.open', profileId })
+  await firstTab(engine.context(profileId)).goto(`${site.url}/`)
+  const watched: Watched = { engine, dataDir, profileId, siteUrl: site.url, processes: () => processesWith(join(dataDir, 'profiles', profileId)) }
+  await keepWritten(watched)
   const { pid } = engine.profile(profileId) ?? {}
-  const context = engine.context(profileId)
-  const page = firstTab(context)
-  await page.goto(`${site.url}/`)
   const log = captureLog(t)
-  context.close = () => new Promise(() => {})
-  await context.addCookies([{ name: 'fresh', value: 'kept', url: site.url, expires: Math.floor(Date.now() / 1_000) + 3_600 }])
-  await page.evaluate(`localStorage.setItem('fresh', 'kept')`)
+  engine.context(profileId).close = () => new Promise(() => {})
 
   const started = Date.now()
   await engine.ok({ type: 'profile.close', profileId })
@@ -316,7 +314,8 @@ test('a browser that does not end when it is asked ends by a signal and keeps wh
   assert.equal(lines.length, 1, log())
   assert.ok(lines[0]?.endsWith(` warn ${SIGNALLED} pid=${pid}`), lines[0])
   assert.ok(!log().includes('is killed'), log())
-  await assertNoneLeft(join(dataDir, 'profiles', profileId))
+  assertEndedBySignal(watched)
+  await waitFor('every process of the profile to end', () => watched.processes().length === 0, 5_000)
   const written = writtenIn(join(dataDir, 'profiles', profileId))
 
   await engine.ok({ type: 'profile.open', profileId })
@@ -406,6 +405,33 @@ async function keepSomething({ engine, profileId, siteUrl }: Watched): Promise<v
   await firstTab(context).evaluate(`localStorage.setItem('fresh', 'kept')`)
 }
 
+/**
+ * Like `keepSomething`, and the browser has written both before this returns. It writes its cookies when it closes in
+ * the ordinary way and not when it gets the signal to end. So the profile closes once and opens again with as many
+ * tabs on the site as before.
+ */
+async function keepWritten(watched: Watched): Promise<void> {
+  const { engine, profileId, siteUrl } = watched
+  const tabs = engine.context(profileId).pages().length
+  await keepSomething(watched)
+  await engine.ok({ type: 'profile.close', profileId })
+  await engine.ok({ type: 'profile.open', profileId })
+  const context = engine.context(profileId)
+  while (context.pages().length < tabs) await context.newPage()
+  for (const page of context.pages()) await page.goto(`${siteUrl}/`)
+}
+
+/**
+ * The browser has marked its profile as ended by the signal. An ordinary close leaves the mark `Normal`. A kill leaves
+ * `Crashed`, or the mark of the close before when the browser had only just started. The next browser writes a mark of
+ * its own, so this comes before the next start.
+ */
+function assertEndedBySignal({ dataDir, profileId }: Watched): void {
+  const file = join(dataDir, 'profiles', profileId, 'Default', 'Preferences')
+  const { profile } = JSON.parse(readFileSync(file, 'utf8')) as { profile?: { exit_type?: string } }
+  assert.equal(profile?.exit_type, 'SessionEnded')
+}
+
 async function assertKept(engine: Watched['engine'], { dataDir, profileId, siteUrl }: Watched): Promise<void> {
   const written = writtenIn(join(dataDir, 'profiles', profileId))
   await engine.ok({ type: 'profile.open', profileId })
@@ -462,7 +488,7 @@ function processGroups(): number[][] {
 
 test('a browser that ends by the signal leaves no helper process that stands still', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
-  await keepSomething(watched)
+  await keepWritten(watched)
   const left = freeze(t, watched, STANDS_STILL)
   const count = left().length
   const log = captureLog(t)
@@ -480,6 +506,7 @@ test('a browser that ends by the signal leaves no helper process that stands sti
   assert.equal(lines.length, 1, log())
   assert.ok(lines[0]?.includes(` warn ${LEFT} count=`) && endedIn(lines[0]) >= 1 && endedIn(lines[0]) <= atOnce, lines[0])
   assert.ok(!log().includes(UNKNOWN), log())
+  assertEndedBySignal(watched)
   await assertKept(watched.engine, watched)
 })
 
@@ -615,26 +642,28 @@ for (const [what, close] of [
 ] as const) {
   test(`a browser that goes on after its close ${what} at once ends by a signal and keeps what it had`, { skip: NO_SIGNAL }, async (t) => {
     const watched = await openTwoTabs(t)
-    await keepSomething(watched)
+    await keepWritten(watched)
     const log = captureLog(t)
     watched.engine.context(watched.profileId).close = close
     // Without an end of the browser the close would wait for ever.
     const took = await Promise.race([closeTimed(watched), sleep(15_000, Infinity, { ref: false })])
     assert.ok(took < 7_000, `${took} ms`)
     assert.equal(linesWith(log(), SIGNALLED).length, 1, log())
-    await assertNoneLeft(join(watched.dataDir, 'profiles', watched.profileId))
+    assertEndedBySignal(watched)
+    await waitFor('every process of the profile to end', () => watched.processes().length === 0, 5_000)
     await assertKept(watched.engine, watched)
   })
 }
 
 test('a stop of the engine keeps the cookie of a browser that does not end when it is asked', { skip: NO_SIGNAL }, async (t) => {
   const watched = await openTwoTabs(t)
-  await keepSomething(watched)
+  await keepWritten(watched)
   watched.engine.context(watched.profileId).close = () => new Promise(() => {})
   const started = Date.now()
   assert.equal(await watched.engine.engine.stop(), true)
   const took = Date.now() - started
   assert.ok(took < 5_000, `${took} ms`)
+  assertEndedBySignal(watched)
   await assertKept(await startLiveEngine(t, watched.dataDir), watched)
 })
 

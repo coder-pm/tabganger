@@ -124,6 +124,8 @@ profile close work
 
 `profile open` always gives a window. If the browser runs without one at that moment, the engine closes it with the tabs of agents and starts it again with a window. The terminal says how many tabs were closed. The browser stays open until you close the profile. Each tab that an agent opens in it gets a window of its own. The next start for an agent is without a window again. Without a login the profile works too and is logged out everywhere.
 
+A browser that does not end within 3 seconds of a close is ended by the engine. What the browser had written by then is kept. A cookie that a site set in the last seconds before that can be missing at the next start.
+
 When an agent comes to a login or to a check such as a CAPTCHA in a profile without a window, nobody can see the page. The engine waits up to 8 seconds, because many checks pass by themselves. Then the call ends. The agent is told to ask you to open the profile in a window, to log in or to pass the check there and to close the profile again. After that it opens the page again.
 
 A check inside a page, such as a box to tick in a form, can't be done without a window and comes again with the page. Leave the profile open in a window while the agent works on such a page. Do the same for a site whose check comes back each time.
