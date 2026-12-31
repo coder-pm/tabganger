@@ -33,7 +33,7 @@ const NOT_FOUND = 'the browser process was not found'
 const MISSING =
   'This profile runs in Google Chrome, which is not installed on this computer. Install Google Chrome, or use a profile that runs in the browser of Tabganger.'
 const NO_ANSWER =
-  'Google Chrome started and did not answer Tabganger. A policy of a company or of an administrator can forbid this. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger.'
+  'Google Chrome started and did not answer Tabganger in time. Try once more: a first start on a slow computer can take that long. If it happens again, a policy of a company or of an administrator can be the cause. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger then.'
 const BUTTON = given('<button id="go" type="button" onclick="this.textContent = \'Clicked\'">Go</button>')
 
 function realChrome(): string {

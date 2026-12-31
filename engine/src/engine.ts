@@ -924,7 +924,7 @@ function notStarted(error: unknown): EngineError {
     case 'chrome_no_answer':
       return new EngineError(
         'browser_launch_failed',
-        'Google Chrome started and did not answer Tabganger. A policy of a company or of an administrator can forbid this. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger.',
+        'Google Chrome started and did not answer Tabganger in time. Try once more: a first start on a slow computer can take that long. If it happens again, a policy of a company or of an administrator can be the cause. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger then.',
       )
     default:
       return launchFailed()

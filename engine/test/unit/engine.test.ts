@@ -425,7 +425,7 @@ test('a computer without a screen is named in the answer and in the log', async 
 
 for (const [reason, text] of [
   ['chrome_missing', 'This profile runs in Google Chrome, which is not installed on this computer. Install Google Chrome, or use a profile that runs in the browser of Tabganger.'],
-  ['chrome_no_answer', 'Google Chrome started and did not answer Tabganger. A policy of a company or of an administrator can forbid this. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger.'],
+  ['chrome_no_answer', 'Google Chrome started and did not answer Tabganger in time. Try once more: a first start on a slow computer can take that long. If it happens again, a policy of a company or of an administrator can be the cause. Tabganger does not get around it. Use a profile that runs in the browser of Tabganger then.'],
 ] as const) {
   test(`a start of Google Chrome that fails says what to do: ${reason}`, async (t) => {
     const { engine, driver } = await setup(t)
