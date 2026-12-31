@@ -19,8 +19,6 @@ import { within } from './time.ts'
 
 /** A tab that closes fails the browser calls a moment before the news arrives. */
 export const NEWS_MS = 250
-/** Kept from the time of a call, so that an action that fails can still say why. */
-export const SPARE_MS = 250
 /** The client of the MCP server knows these words. */
 export const TEXT_TOO_LONG = 'The text is too long for the time that is left. Send a larger timeoutMs or split the text. Nothing was typed.'
 const AIM_TRIES = 3
@@ -53,6 +51,8 @@ const NOT_READY: Record<State, string> = {
   stable: 'The element does not stop moving. Wait a moment, then try again.',
 }
 const HIDDEN_OR_MOVING = 'The element is hidden or does not stop moving. The page was too busy to say which. Wait a moment or read the content again, then try again.'
+/** The tools of the MCP server leave out a sentence that names timeoutMs, so it has one of its own. */
+const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs helps.'
 
 /** The part of an element in the page that the functions here use. */
 interface PageNode {
@@ -426,8 +426,12 @@ export class Hand {
             if (error instanceof ApiError) throw error
           }
         }
-        const lookMs = Math.min(this.#limits.lookMs, this.#job.remainingMs - LOOK_SPARE_MS)
-        if (lookMs <= 0 || !(await within(look(), lookMs))) throw new ApiError('bad_request', HIDDEN_OR_MOVING)
+        const { lookMs } = this.#limits
+        const leftMs = this.#job.remainingMs - LOOK_SPARE_MS
+        // The clock starts first and the look one step later, so that what holds the engine up at its start counts too.
+        const hasLooked = leftMs > 0 && (await within(Promise.resolve().then(look), Math.min(lookMs, leftMs)))
+        // Only a look that had all of its time says that the page was busy.
+        if (!hasLooked) throw new ApiError('bad_request', leftMs < lookMs ? TOO_LITTLE_TIME : HIDDEN_OR_MOVING)
         throw notReady(isVisible ? 'stable' : 'visible')
       },
     )
@@ -623,7 +627,7 @@ export class Hand {
 
   /** How long to wait for an element, within the time of the call. */
   #patience(): number {
-    return Math.max(1, Math.min(this.#limits.readyMs, this.#job.remainingMs - SPARE_MS))
+    return Math.max(1, Math.min(this.#limits.readyMs, this.#job.remainingMs - this.#limits.spareMs))
   }
 
   async #pause(ms: number): Promise<void> {

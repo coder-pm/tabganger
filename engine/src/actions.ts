@@ -10,7 +10,7 @@ import { documentOf, hasSecretField, readDrawn, rememberPasswords } from './cont
 import { cut } from './cut.ts'
 import { errorFields } from './errors.ts'
 import type { PassChallenge } from './handoff.ts'
-import { elementGone, Hand, isTimeoutError, NEWS_MS, SPARE_MS } from './hand.ts'
+import { elementGone, Hand, isTimeoutError, NEWS_MS } from './hand.ts'
 import type { Happened, Happenings } from './happenings.ts'
 import { oneLine, withoutCase } from './hide.ts'
 import { seededRandom } from './human.ts'
@@ -550,7 +550,7 @@ export class Runner<T> {
       }
       return
     }
-    const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - SPARE_MS))
+    const limit = Math.max(1, Math.min(limits.waitMs, job.remainingMs - limits.spareMs))
     let end = performance.now() + limit
     if (action.for !== undefined) {
       for (;;) {

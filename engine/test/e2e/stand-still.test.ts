@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { Job } from '../../src/jobs.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { onCleanup } from '../helpers/cleanup.ts'
@@ -242,13 +243,67 @@ async function crash(page: Page, protocol: CDPSession): Promise<void> {
 
 const isOpen = async (acting: Acting): Promise<boolean> => (await acting.agent.tabs(acting.profileId)).some(({ id }) => id === acting.tabId)
 
+const HIDES = whenSeen(`go.style.display = 'none'`)
+const TOO_LITTLE_TIME = 'The element is hidden or does not stop moving. The call had too little time left to see which. Read the content again, then try again. A larger timeoutMs helps.'
+/** The call ends while it waits for the element and keeps 2 s of its time. The look may take longer than that. */
+const CUT_SHORT = { spareMs: 2_000, lookMs: 10_000 }
+
 test('an element that hides itself is refused as one that may be hidden when the call ends while the page is busy', async (t) => {
-  // The call is shorter than the wait for the element, so it has little time left for the look.
-  const acting = await startActing(t, { readyMs: 5_000 })
-  const page = await acting.open(whenSeen(`go.style.display = 'none'`))
-  await busyAtLook(t, page, 400)
-  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 3_000 })
-  assert.match(message, /is not visible|is hidden or does not stop moving/)
+  const acting = await startActing(t, CUT_SHORT)
+  const page = await acting.open(HIDES)
+  // Longer than the call has left.
+  const looks = await busyAtLook(t, page, 4_000)
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 4_500 })
+  assert.equal(message, TOO_LITTLE_TIME)
+  assert.equal(looks(), 1)
+  assert.ok(await isOpen(acting), 'the tab is open')
+})
+
+test('the time in which the engine is held up at the start of the look counts as time of the look', async (t) => {
+  const acting = await startActing(t, CUT_SHORT)
+  const page = await acting.open(HIDES)
+  const flag = new Int32Array(new SharedArrayBuffer(4))
+  const looks = await beforeLook(t, page, () => {
+    // Longer than what is kept for the answer. The engine runs in this process.
+    Atomics.wait(flag, 0, 0, 150)
+    // The answer to the look comes when its time is over.
+    return sleep(3_000)
+  })
+  // A call that runs past its time is answered with 504 and loses its tab.
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 4_500 })
+  assert.equal(message, TOO_LITTLE_TIME)
+  assert.equal(looks(), 1)
+  assert.ok(await isOpen(acting), 'the tab is open')
+})
+
+test('an element that hides itself is refused as one that is not visible when the call has little time left', async (t) => {
+  // Most of what the call keeps goes to the look.
+  const acting = await startActing(t, { spareMs: 950, lookMs: 10_000 })
+  const page = await acting.open(HIDES)
+  const looks = await beforeLook(t, page, () => {})
+  const { message } = await acting.fails(400, 'bad_request', CLICK, { timeoutMs: 4_000 })
+  assert.match(message, /is not visible/)
+  assert.equal(looks(), 1)
+})
+
+test('the engine does not look at an element that hides itself when the call has no time left for it', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000 })
+  const page = await acting.open(HIDES)
+  const looks = await beforeLook(t, page, () => {})
+  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { scrollIntoViewIfNeeded: (this: unknown, options: object) => Promise<void> }
+  const { scrollIntoViewIfNeeded } = handles
+  t.mock.method(handles, 'scrollIntoViewIfNeeded', async function (this: unknown, options: object) {
+    try {
+      await scrollIntoViewIfNeeded.call(this, options)
+    } catch (error) {
+      // The engine reads this from now on. The call itself ends much later, so a slow computer still gets the answer.
+      t.mock.getter(Job.prototype, 'remainingMs', () => 50)
+      throw error
+    }
+  })
+  const { message } = await acting.fails(400, 'bad_request', CLICK)
+  assert.equal(message, TOO_LITTLE_TIME)
+  assert.equal(looks(), 0)
   assert.ok(await isOpen(acting), 'the tab is open')
 })
 
@@ -264,7 +319,7 @@ test('an element that hides itself on a page that is busy right after is refused
 })
 
 test('an element that hides itself on a page that is busy for a moment is refused as one that is not visible', async (t) => {
-  const acting = await startActing(t, { readyMs: 1_000 })
+  const acting = await startActing(t, { readyMs: 1_000, lookMs: 10_000 })
   const page = await acting.open(whenSeen(`go.style.display = 'none'`))
   const looks = await busyAtLook(t, page, 300)
   const { message } = await acting.fails(400, 'bad_request', CLICK)
@@ -297,6 +352,18 @@ for (const [what, atLook, status, code, reason, stays] of [
     assert.equal(await isOpen(acting), stays, 'whether the tab is open')
   })
 }
+
+test('an element that keeps moving is not found when the page removes its frame at the look', async (t) => {
+  const acting = await startActing(t, { readyMs: 1_000, lookMs: 10_000 })
+  // As large as the window, so that the box in the frame is as far from the mouse as on a page of its own.
+  const page = await acting.open(given(`<iframe src="${whenSeen(MOVES_EACH_FRAME)}" style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>`))
+  await waitFor('the frame', () => page.frames()[1]?.evaluate<boolean>(`document.readyState === 'complete' && document.getElementById('go') !== null`))
+  const ref = await acting.ref('button', 'Go')
+  const looks = await beforeLook(t, page, () => page.evaluate(`document.querySelector('iframe').remove()`))
+  await acting.fails(404, 'element_not_found', [{ type: 'click', ref }])
+  assert.equal(looks(), 1)
+  assert.ok(await isOpen(acting), 'the tab is open')
+})
 
 test('a button far down in a frame of another site is scrolled to and clicked', async (t) => {
   const acting = await startActing(t)

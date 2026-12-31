@@ -53,6 +53,8 @@ export interface Limits {
   uploadCheckEntries: number
   /** How long an action waits for its element to be visible, enabled and not covered. */
   readyMs: number
+  /** Kept from the time of a call, so that an action that fails can still say why. */
+  spareMs: number
   /**
    * How long the look at an element that did not stand still may take at most. A call with less time left has a shorter
    * look or none. A page that is busy at that moment does not say whether the element is visible. The answer is then that
@@ -119,6 +121,7 @@ export const DEFAULT_LIMITS: Limits = {
   uploadCheckMs: 20_000,
   uploadCheckEntries: 2_000_000,
   readyMs: 5_000,
+  spareMs: 250,
   lookMs: 500,
   arriveMs: 5_000,
   reactMs: 100,
