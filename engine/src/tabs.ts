@@ -26,7 +26,7 @@ import type { Happened } from './happenings.ts'
 import { Happenings } from './happenings.ts'
 import { randomId } from './ids.ts'
 import type { Later, Step } from './jobs.ts'
-import { Job, JobQueue, Line, unlessAborted } from './jobs.ts'
+import { FIXED_DEADLINE, Job, JobQueue, Line, unlessAborted } from './jobs.ts'
 import type { Limits } from './limits.ts'
 import { log } from './log.ts'
 import { Pointer } from './pointer.ts'
@@ -371,6 +371,7 @@ export class Tabs {
           throw new ApiError('internal', 'The page could not be read. It may have changed at that moment. Try again.')
         }
       }),
+      FIXED_DEADLINE,
     )
   }
 
@@ -657,16 +658,17 @@ export class Tabs {
     }
   }
 
-  /** With an action the call gets one line in the activity log. */
+  /** With an action the call gets one line in the activity log. The text is for a call that takes no `timeoutMs`. */
   async #onTab<T>(
     action: ActivityAction | null,
     tabId: string,
     timeoutMs: number,
     caller: AbortSignal,
     work: (tab: Tab, step: Step, job: Job, signal: AbortSignal, later: Later) => Promise<T>,
+    deadlineText?: string,
   ): Promise<T> {
     const tab = this.#get(tabId)
-    const job = new Job(caller, timeoutMs)
+    const job = new Job(caller, timeoutMs, deadlineText)
     try {
       // A question whose client has just gone away is over in a moment.
       if (tab.asking && !(await within(tab.asking, CLOSED_SIGN_MS))) throw tabPending()

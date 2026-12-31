@@ -11,7 +11,7 @@ import { TIMES } from '../../src/client/times.ts'
 import { Tools } from '../../src/client/tools.ts'
 import { UNREACHABLE } from '../../src/guard.ts'
 import { NOT_DRAWN, TEXT_TOO_LONG, TOO_LITTLE_TIME } from '../../src/hand.ts'
-import { DEADLINE } from '../../src/jobs.ts'
+import { DEADLINE, FIXED_DEADLINE } from '../../src/jobs.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { setEnvironment } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
@@ -109,6 +109,7 @@ test('an error about the time says what to do without a field that the tools do 
   const open = ` Tab ${TAB} is still open.`
   for (const [message, closed, kept] of [
     [DEADLINE, 'The call took too long and the tab was closed.', `The call took too long.${open}`],
+    [FIXED_DEADLINE, 'The call took too long and the tab was closed.', `The call took too long.${open}`],
     [TEXT_TOO_LONG, text, text + open],
     [WAIT_TOO_LONG, wait, wait + open],
     [NOT_DRAWN, undrawn, undrawn + open],
@@ -155,13 +156,14 @@ test('an agent reads once that a call may have sent data, whatever becomes of th
   for (const [code, message, closed, open = closed] of [
     ['element_not_found', 'No such element. Try again.', 'No such element. Try again.'],
     ['timeout', DEADLINE, 'The call took too long and the tab was closed.', 'The call took too long.'],
+    ['timeout', FIXED_DEADLINE, 'The call took too long and the tab was closed.', 'The call took too long.'],
     ['timeout', TEXT_TOO_LONG, pieces],
     ['bad_request', upload, `${upload} These tools have no action "upload". Tell the user that the page wants a file.`],
     ['login_required', 'Send "allowLogin": true.', 'This page asks for a login. Tell the user to log in in the window of the profile, then read the tab again.'],
     ['browser_missing', 'Install it.', 'No browser.'],
   ] as const) {
     const warned = `${message} ${MAY_HAVE_SENT}`
-    assert.equal(tell(code, warned, { mayHaveSent: true }), `${closed} ${sent} ${message === DEADLINE ? again : gone}`)
+    assert.equal(tell(code, warned, { mayHaveSent: true }), `${closed} ${sent} ${message === DEADLINE || message === FIXED_DEADLINE ? again : gone}`)
     assert.equal(tell(code, warned, { mayHaveSent: true, tabId: TAB }), `${open} ${sent} ${kept}`)
     // Without the field it reads as before.
     assert.deepEqual([tell(code, message, {}), tell(code, message, { tabId: TAB })], [closed, `${open} Tab ${TAB} is still open.`])
@@ -171,7 +173,9 @@ test('an agent reads once that a call may have sent data, whatever becomes of th
   assert.equal(tell('page_changed', took, { mayHaveSent: true, tabId: TAB }), `${took} Tab ${TAB} is still open.`)
   assert.equal(tell('page_changed', took, { mayHaveSent: true }), `${took} ${gone}`)
   // The agent does not read these messages, so the tools say it.
-  assert.equal(tell('timeout', DEADLINE, { mayHaveSent: true, tabId: TAB }), `The call took too long. ${sent} ${kept}`)
+  for (const text of [DEADLINE, FIXED_DEADLINE]) {
+    assert.equal(tell('timeout', text, { mayHaveSent: true, tabId: TAB }), `The call took too long. ${sent} ${kept}`)
+  }
   assert.equal(tell('shutting_down', took, { mayHaveSent: true }), `${stopped} ${sent} ${later}`)
   const token = `The token was changed. ${MAY_HAVE_SENT}`
   assert.equal(tell('unauthorized', token, { mayHaveSent: true }), `${refused} ${sent} The tab may still be open. When the token works again, look whether the post is there before you send anything.`)

@@ -24,8 +24,8 @@ const PENDING = 'The user has not answered the question on this tab yet. Wait fo
 const HELD = 'If it runs in a terminal window, its output may be held. Tell the user to run `tabganger doctor` here.'
 const PAGE_TOO_LARGE = "The content of this page is larger than 64 MB. These tools can't read it."
 
-/** What the engine says when the time of a call is over. */
-const DEADLINE = 'The call did not finish in time. Try again or send a larger timeoutMs.'
+/** What the engine says when the time of a call is over. The second is for a call that takes no `timeoutMs`. */
+const DEADLINES = ['The call did not finish in time. Try again or send a larger timeoutMs.', 'The call did not finish in time. Try again.']
 /** The tools have no such time to send. What else the engine advises stays. */
 const WITHOUT_TIME: Record<string, string> = {
   'Send a larger timeoutMs or split the text.': 'Split the text and send each piece in a call of its own. Send every piece after the first with `clear` false, or it replaces the one before.',
@@ -105,14 +105,14 @@ function isShown({ code, message, submitted = false }: Failure): boolean {
   if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return false
   // It names a header. After a form it says that the form was sent.
   if (code === 'unauthorized' && !submitted) return false
-  return message !== DEADLINE
+  return !DEADLINES.includes(message)
 }
 
 /** The message of the engine, unless it names something that the tools do not have. */
 function messageOf(failure: Failure, visible: Visible): string {
   const { code, message, tabId } = failure
   if (!isShown(failure)) {
-    if (message !== DEADLINE) return ''
+    if (!DEADLINES.includes(message)) return ''
     return tabId === undefined ? 'The call took too long and the tab was closed.' : 'The call took too long.'
   }
   return [oneLine(withoutTime(message), MAX_MESSAGE, visible), insteadOf(code, message)].filter((text) => text !== '').join(' ')
@@ -179,7 +179,7 @@ function aboutTab(failure: Failure, isTold: boolean): string {
   if (code === 'unauthorized') return 'The tab may still be open. When the token works again, look whether the post is there before you send anything.'
   const look = 'Open the page again and look whether the post is there before you send anything.'
   // What stands for that message has said already that the tab was closed. The engine can have said it too.
-  return message === DEADLINE || (message.endsWith(CLOSED) && isShown(failure)) ? look : `The tab was closed. ${look}`
+  return DEADLINES.includes(message) || (message.endsWith(CLOSED) && isShown(failure)) ? look : `The tab was closed. ${look}`
 }
 
 function seconds(ms: number): string {

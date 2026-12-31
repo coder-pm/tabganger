@@ -451,7 +451,7 @@ export class PatchrightDriver implements BrowserDriver {
         // Its end lets the reading fail, which closes what is left.
         killBrowserOf(folder, this.#fileOf(browser))
         await within(reading.catch(() => {}), CLOSE_LIMIT_MS)
-        throw chrome === undefined ? new Error('the browser does not answer') : new LaunchError('chrome_no_answer')
+        throw chrome === undefined ? browserSilent() : new LaunchError('chrome_no_answer')
       }
       return await reading
     } finally {
@@ -564,7 +564,7 @@ export class PatchrightSession implements BrowserSession {
   }
 
   async show(): Promise<void> {
-    if (!(await within(this.#unlessGone(this.#showAnyTab()), SHOW_LIMIT_MS))) throw new Error('the browser does not answer')
+    if (!(await within(this.#unlessGone(this.#showAnyTab()), SHOW_LIMIT_MS))) throw browserSilent()
   }
 
   async showTab(page: Page): Promise<void> {
@@ -581,7 +581,7 @@ export class PatchrightSession implements BrowserSession {
     const opening = this.#unlessGone(this.#openAgentTab())
     if (!(await within(opening, OPEN_TAB_LIMIT_MS))) {
       opening.then((page) => page.close()).catch(() => {})
-      throw new Error('the browser does not answer')
+      throw browserSilent()
     }
     return opening
   }
@@ -591,7 +591,7 @@ export class PatchrightSession implements BrowserSession {
     // One look at a time. Two at once would each count on the other's tab and leave none. The closes
     // themselves run side by side, because a page that hangs takes a while.
     const replaced = this.#replacing.then(async () => {
-      if (!(await within(this.#replaceLastTab(page), CLOSE_TAB_LIMIT_MS))) throw new Error('the browser does not answer')
+      if (!(await within(this.#replaceLastTab(page), CLOSE_TAB_LIMIT_MS))) throw browserSilent()
     })
     this.#replacing = replaced.catch(() => {})
     try {
@@ -601,7 +601,7 @@ export class PatchrightSession implements BrowserSession {
       if (!this.#closing && !this.#isOver) throw error
     }
     if (this.#closing || this.#isOver) return
-    if (!(await this.#closePages([page], CLOSE_TAB_LIMIT_MS))) throw new Error('the tab does not close')
+    if (!(await this.#closePages([page], CLOSE_TAB_LIMIT_MS))) throw withCode('the tab does not close', 'tab_not_closing')
   }
 
   /** Returns whether all of them closed within the limit. */
@@ -1209,6 +1209,15 @@ async function endHelpers(browser: number, userDataDir: string): Promise<void> {
     }
   }
   if (count > 0) log.warn('processes of a browser that were left after its end are ended', { count })
+}
+
+/** The log leaves out the message of an error and shows its code. */
+function withCode(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+function browserSilent(): Error {
+  return withCode('the browser does not answer', 'browser_no_answer')
 }
 
 async function removeFolder(folder: string): Promise<void> {

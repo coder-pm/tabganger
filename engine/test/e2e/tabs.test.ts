@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { EngineConfig } from '../../src/engine.ts'
 import type { PageContent } from '../../src/content.ts'
+import { DEADLINE, FIXED_DEADLINE } from '../../src/jobs.ts'
 import type { TabView } from '../../src/tabs.ts'
 import type { Site } from '../site/server.ts'
 import { given, startSite } from '../site/server.ts'
@@ -159,6 +160,36 @@ test('a page whose script loops gives 504, loses its tab and holds up nothing el
   await agent.fails(504, 'timeout', 'POST', '/profiles/work/tabs', { body })
   assert.deepEqual(await agent.tabs('work'), [])
   assert.equal(engine.context(profileId).pages().length, 1)
+})
+
+test('a call that runs out of time is told to send a larger timeoutMs only when it takes one', async (t) => {
+  const { agent, site, page, shown } = await setup(t, { limits: { actionMs: 1_000 } })
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  const hanging = agent.fails(404, 'tab_not_found', 'POST', `/tabs/${id}/navigate`, { body: { url: `${site.url}/never` } })
+  await shown('/never')
+  // Those on the tab wait for the navigation until their time is up.
+  const url = `${site.url}/never`
+  for (const [method, path, fields, message] of [
+    ['GET', `/tabs/${id}/content`, null, FIXED_DEADLINE],
+    ['POST', `/tabs/${id}/actions`, { actions: [{ type: 'wait', ms: 1 }] }, DEADLINE],
+    ['POST', `/tabs/${id}/form`, { fields: [{ selector: '#name', value: 'a' }] }, DEADLINE],
+    ['POST', `/tabs/${id}/navigate`, { url }, DEADLINE],
+    ['POST', `/tabs/${id}/capture`, { format: 'png' }, DEADLINE],
+    ['POST', '/profiles/work/tabs', { url }, DEADLINE],
+    ['POST', '/capture', { url, format: 'png', profile: 'work' }, DEADLINE],
+  ] as const) {
+    const failure = await agent.fails(504, 'timeout', method, path, fields === null ? {} : { body: { ...fields, timeoutMs: 100 } })
+    assert.equal(failure.message, message, `${method} ${path}`)
+  }
+  assert.equal((await agent.call('DELETE', `/tabs/${id}`)).status, 204)
+  await hanging
+
+  // A read that is under way loses its tab.
+  const looping = await agent.openTab('work', `${site.url}/`)
+  await page('/').evaluate('void setTimeout(() => { for (;;); }, 0)')
+  await sleep(200)
+  const { message, tabId } = await agent.fails(504, 'timeout', 'GET', `/tabs/${looping.id}/content`)
+  assert.deepEqual([message, tabId], [FIXED_DEADLINE, undefined])
 })
 
 test('a tab with a looping script is still listed and can be closed while a call hangs', async (t) => {

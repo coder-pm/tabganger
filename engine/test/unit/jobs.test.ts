@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ApiError } from '../../src/api/errors.ts'
 import type { Happened } from '../../src/happenings.ts'
-import { Job, JobQueue, Line, unlessAborted } from '../../src/jobs.ts'
+import { DEADLINE, FIXED_DEADLINE, Job, JobQueue, Line, unlessAborted } from '../../src/jobs.ts'
 
 const NEVER = new Promise<never>(() => {})
 const caller = (): AbortSignal => new AbortController().signal
@@ -64,6 +64,15 @@ test('the time in the queue counts and a job that never started leaves the runni
   finish()
   await running
   first.end()
+})
+
+test('a job that ran out of time says what it was given for that and names timeoutMs without it', async () => {
+  for (const [job, message] of [
+    [new Job(caller(), 5), DEADLINE],
+    [new Job(caller(), 5, FIXED_DEADLINE), FIXED_DEADLINE],
+  ] as const) {
+    await assert.rejects(new JobQueue().run(job, (step) => step(() => NEVER)), { code: 'timeout', message })
+  }
 })
 
 test('a job that ran out of time starts no further step', async () => {

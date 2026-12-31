@@ -667,9 +667,23 @@ test('the close of the last tab fails when the browser does not answer about the
   const { id } = await agent.openTab('work', `${site.url}/`)
   await firstTab(engine.context(profileId)).close()
   isSilent = true
+  const log = captureLog(t)
   const started = Date.now()
   await agent.fails(500, 'internal', 'DELETE', `/tabs/${id}`)
   assert.ok(Date.now() - started > 4_900, `${Date.now() - started} ms`)
+  assert.match(log(), / warn a tab was not closed error=Error code=browser_no_answer\n/)
+})
+
+test('the close of a tab that does not close fails and the log says so', async (t) => {
+  const all = await setupCaptures(t)
+  const { agent, site, newest } = all
+  // The tab of the user stays, so no other one has to come first.
+  await openWindow(all)
+  const { id } = await agent.openTab('work', `${site.url}/`)
+  newest().close = () => new Promise(() => {})
+  const log = captureLog(t)
+  await agent.fails(500, 'internal', 'DELETE', `/tabs/${id}`)
+  assert.match(log(), / warn a tab was not closed error=Error code=tab_not_closing\n/)
 })
 
 for (const isMovedLater of [false, true]) {

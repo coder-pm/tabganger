@@ -510,7 +510,7 @@ test('a profile starts although the reading of the identity never ends', async (
   assert.ok(reading.isHanging)
   assert.ok(took >= identityLimitMs && took < identityLimitMs + 8_000, `${took} ms`)
   assert.match(await page.evaluate<string>('navigator.userAgent'), / HeadlessChrome\//)
-  assert.deepEqual(log().match(/ warn .*/g), [' warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=Error'])
+  assert.deepEqual(log().match(/ warn .*/g), [' warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=Error code=browser_no_answer'])
   assert.deepEqual([browsersIn(acting.dataDir).length, readingsLeft(acting)], [1, []])
   await close(acting)
   assert.deepEqual(browsersIn(acting.dataDir), [])

@@ -300,6 +300,8 @@ const SUBMITTED = 'The page could not be read. This call had sent a form before 
 const STOPS = 'The engine is shutting down. Start it again, then repeat this.'
 const STOPPED = 'Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.'
 const TIME = 'The call did not finish in time. Try again or send a larger timeoutMs.'
+/** Reading a page takes no `timeoutMs`. */
+const READ_TIME = 'The call did not finish in time. Try again.'
 
 for (const [what, tool, reply, text] of [
   ['a wrong token', 'read', failure(401, 'unauthorized', 'Send it in the header.'), `Tabganger refused the token. ${DOCTOR}`],
@@ -322,7 +324,7 @@ for (const [what, tool, reply, text] of [
   ['an open question', 'read', failure(409, 'approval_pending', 'Asked.', { tabId: TAB }), `Asked. The user has not answered the question on this tab yet. Wait for that call to end. ${OPEN}`],
   ['too many tabs', 'open', failure(429, 'too_many_tabs', 'Full.'), 'Full. Close a tab that you opened. If you know none, tell the user to type `profile close <name>` at the terminal of Tabganger.'],
   ['a call that ran out of time', 'open', failure(504, 'timeout', TIME), 'The call took too long and the tab was closed.'],
-  ['the same with a tab', 'read', failure(504, 'timeout', TIME, { tabId: TAB }), `The call took too long. ${OPEN}`],
+  ['the same with a tab', 'read', failure(504, 'timeout', READ_TIME, { tabId: TAB }), `The call took too long. ${OPEN}`],
   ['a wait in vain', 'act', failure(504, 'timeout', 'Not there.', { tabId: TAB, index: 1, results: [{}] }), `Action 1, click: done.\nAction 2 failed. Not there. ${OPEN}`],
   ['a wrong third action', 'act', failure(400, 'bad_request', 'One element.', { index: 2 }), 'Nothing was done. Action 3 is not valid. One element.'],
   [

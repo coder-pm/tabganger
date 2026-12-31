@@ -3,6 +3,8 @@ import { ApiError, EndedError } from './api/errors.ts'
 
 /** The client of the MCP server knows these words. */
 export const DEADLINE = 'The call did not finish in time. Try again or send a larger timeoutMs.'
+/** The same for the calls that take no `timeoutMs`, such as reading the content of a page. The client knows it too. */
+export const FIXED_DEADLINE = 'The call did not finish in time. Try again.'
 
 /** Settles like the work, or rejects with the reason of the signal if that comes first. */
 export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -19,6 +21,7 @@ export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise
 export class Job {
   readonly signal: AbortSignal
   readonly #deadline = new AbortController()
+  readonly #deadlineText: string
   #timer: NodeJS.Timeout | undefined
   /** When the time is up, or null while the clock stands still. */
   #end: number | null = null
@@ -27,7 +30,8 @@ export class Job {
   /** How many waits for the user are under way. One can be inside of another. */
   #waits = 0
 
-  constructor(caller: AbortSignal, timeoutMs: number) {
+  constructor(caller: AbortSignal, timeoutMs: number, deadlineText = DEADLINE) {
+    this.#deadlineText = deadlineText
     this.signal = AbortSignal.any([caller, this.#deadline.signal])
     this.#left = timeoutMs
     this.#start()
@@ -59,7 +63,7 @@ export class Job {
   #start(): void {
     this.#end = performance.now() + this.#left
     this.#timer = setTimeout(() => {
-      this.#deadline.abort(new ApiError('timeout', DEADLINE))
+      this.#deadline.abort(new ApiError('timeout', this.#deadlineText))
     }, this.#left)
   }
 
