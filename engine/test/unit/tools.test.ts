@@ -9,7 +9,7 @@ import { failed, ToolError } from '../../src/client/failures.ts'
 import { TIMES } from '../../src/client/times.ts'
 import { Tools } from '../../src/client/tools.ts'
 import { UNREACHABLE } from '../../src/guard.ts'
-import { TEXT_TOO_LONG } from '../../src/hand.ts'
+import { NOT_DRAWN, TEXT_TOO_LONG } from '../../src/hand.ts'
 import { DEADLINE } from '../../src/jobs.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { setEnvironment } from '../helpers/cleanup.ts'
@@ -103,11 +103,13 @@ const told = (code: string, message: string, tabId?: string): string => failed('
 test('an error about the time says what to do without a field that the tools do not have', () => {
   const text = 'The text is too long for the time that is left. Split the text and send each piece in a call of its own. Send every piece after the first with `clear` false, or it replaces the one before. Nothing was typed.'
   const wait = 'The wait is longer than the time that is left. Send a shorter wait.'
+  const undrawn = 'The browser did not draw the page in this time, so nothing was clicked. Try again.'
   const open = ` Tab ${TAB} is still open.`
   for (const [message, closed, kept] of [
     [DEADLINE, 'The call took too long and the tab was closed.', `The call took too long.${open}`],
     [TEXT_TOO_LONG, text, text + open],
     [WAIT_TOO_LONG, wait, wait + open],
+    [NOT_DRAWN, undrawn, undrawn + open],
     ['Nothing was done. Send another timeoutMs. The page has 1.5 MB.', 'Nothing was done. The page has 1.5 MB.', `Nothing was done. The page has 1.5 MB.${open}`],
   ] as const) {
     assert.deepEqual([told('timeout', message), told('timeout', message, TAB)], [closed, kept])

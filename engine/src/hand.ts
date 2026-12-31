@@ -35,6 +35,13 @@ const UNDRAWN_MS = 50
 const MOVE_LIMIT_MS = 500
 /** Kept from the time of a call for the answer after the look at an element that did not stand still. A call that runs out of time loses its tab. */
 const LOOK_SPARE_MS = 100
+/** A wait for a drawn frame that took this long or longer gets a line in the log. */
+const LONG_WAIT_MS = 1_000
+/** How long the page may take to say whether it is hidden. After that the line in the log does not have it. */
+const HIDDEN_LIMIT_MS = 100
+
+/** The tools of the MCP server leave out the sentence that names timeoutMs. */
+export const NOT_DRAWN = 'The browser did not draw the page in this time, so nothing was clicked. Try again. A larger timeoutMs can help.'
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -85,6 +92,13 @@ export interface ClickSpot {
   position: Point
   /** Where the element was when the point was chosen. */
   box: Point
+}
+
+/** A frame of the page that the engine has asked for. */
+interface DrawnFrame {
+  /** Becomes true when the frame comes, also when nobody waits for it. */
+  hasCome: boolean
+  came: Promise<void>
 }
 
 interface HandOptions {
@@ -140,9 +154,12 @@ export class Hand {
   }
 
   async #click(element: ElementHandle): Promise<void> {
+    // Asked first, so that on a page that is drawn the frame has come by the time the element is ready.
+    const drawn = this.#askForFrame()
     await this.ready(element, 'enabled')
     const frame = await this.with(element, () => element.ownerFrame())
     if (!frame) throw elementGone()
+    await this.#waitForFrame(element, drawn)
     let [asked, waited] = [false, false]
     for (let n = 0; n < AIM_TRIES; n++) {
       // The user can have sent the form in the wait, with the page that the element was in.
@@ -171,7 +188,7 @@ export class Hand {
       // A button can become one that sends the form when the mouse is over it. The next try asks.
       if (this.#mustAsk(last)) continue
       if (last.allowed) await this.#submits.confirm(last)
-      return this.#pressButton(spot, last)
+      return this.#pressButton(spot, last, drawn)
     }
     throw notReady('stable')
   }
@@ -393,6 +410,50 @@ export class Hand {
     return false
   }
 
+  /** Asks the page for a frame and does not wait for it. */
+  #askForFrame(): DrawnFrame {
+    const drawn: DrawnFrame = {
+      hasCome: false,
+      came: askPage(this.#page, 'new Promise((resolve) => requestAnimationFrame(() => resolve()))').then(() => {
+        drawn.hasCome = true
+      }),
+    }
+    // It can fail when nobody waits for it.
+    drawn.came.catch(() => {})
+    return drawn
+  }
+
+  /**
+   * The library presses the button only after drawn frames have shown the element, and it waits for them no longer than
+   * `readyMs`. A browser that has just started can take seconds until its first frame. So the engine waits here for the
+   * frame, for as long as the call can spare. It keeps the time for the press and for its answer. When the frame does not
+   * come in that time, the click ends here: a move of the mouse can hold for seconds on a page that is not drawn, and a
+   * call that runs out of time loses its tab. A call that has no time to spare goes on without a wait.
+   */
+  async #waitForFrame(element: ElementHandle, { came }: DrawnFrame): Promise<void> {
+    const spareMs = this.#job.remainingMs - this.#limits.readyMs - this.#limits.spareMs
+    if (spareMs <= 0) return
+    const began = performance.now()
+    const isDrawn = await this.with(element, () => within(came, spareMs))
+    const ms = Math.round(performance.now() - began)
+    if (!isDrawn) {
+      log.warn('the browser did not draw a page before a click', { ms, ...(await this.#hidden()) })
+      throw new ApiError('bad_request', NOT_DRAWN)
+    }
+    if (ms >= LONG_WAIT_MS) log.info('a click waited for the browser to draw the page', { ms, ...(await this.#hidden()) })
+  }
+
+  /** For the log: whether the page is hidden. Empty when it does not say so in a moment. */
+  async #hidden(): Promise<{ hidden?: boolean }> {
+    const answer: { hidden?: boolean } = {}
+    const asked = askPage<boolean>(this.#page, `document.visibilityState === 'hidden'`).then(
+      (hidden) => (answer.hidden = hidden),
+      () => {},
+    )
+    await this.#step(() => within(asked, HIDDEN_LIMIT_MS))
+    return { ...answer }
+  }
+
   /** Scrolls until the element is in the window. */
   async bring(element: ElementHandle): Promise<void> {
     const box = await this.with(element, () => element.boundingBox())
@@ -573,8 +634,11 @@ export class Hand {
     return { frame, element, point, position, box: { x: box.x, y: box.y } }
   }
 
-  /** The browser library checks once more that the element can be clicked at this point. */
-  async #pressButton({ element, position }: ClickSpot, hit: Hit): Promise<void> {
+  /**
+   * The browser library checks once more that the element can be clicked at this point. It needs drawn frames for that. A
+   * call with no time to wait for one comes here without it, and a press that runs out of time then has not begun.
+   */
+  async #pressButton({ element, position }: ClickSpot, hit: Hit, drawn: DrawnFrame): Promise<void> {
     const sends = await this.#submits.sends(hit)
     const delay = between(40, 110, this.#random) * this.#limits.pace
     try {
@@ -585,6 +649,7 @@ export class Hand {
       if (!isTimeoutError(error)) throw error
       // The click is done and the next page is slow.
       if (this.#isLeaving()) return
+      if (!drawn.hasCome) throw new ApiError('bad_request', NOT_DRAWN)
       throw new ApiError(
         'bad_request',
         'The click did not get through. Something covers the element or the page is busy. Read the content again before you repeat it.',

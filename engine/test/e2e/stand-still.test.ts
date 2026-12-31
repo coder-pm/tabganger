@@ -6,6 +6,7 @@ import { Job } from '../../src/jobs.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { onCleanup } from '../helpers/cleanup.ts'
+import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
 import { processesWith, waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -42,8 +43,8 @@ const SLIDES = moving(`
 
 const noted = (page: Page): Promise<Record<string, string>> => page.evaluate<Record<string, string>>(`({ ...document.getElementById('go').dataset })`)
 
-/** Stops the process that draws the pages of the browser, so that no page gets a frame in this time. */
-function stopDrawing(t: TestContext, acting: Acting, ms: number): void {
+/** Stops the process that draws the pages of the browser, so that no page gets a frame in this time. Returns what ends that earlier. */
+function stopDrawing(t: TestContext, acting: Acting, ms: number): () => void {
   const pids = processesWith('--type=gpu-process').filter((line) => line.includes(acting.dataDir)).map((line) => Number.parseInt(line, 10))
   assert.equal(pids.length, 1, 'one process draws')
   const [pid = 0] = pids
@@ -54,7 +55,14 @@ function stopDrawing(t: TestContext, acting: Acting, ms: number): void {
     goOn()
   })
   process.kill(pid, 'SIGSTOP')
+  return goOn
 }
+
+/**
+ * Resolves when the browser has drawn the page. When its drawing stops right after a tab has opened, the browser can hold
+ * the call before the click begins.
+ */
+const untilDrawn = (page: Page): Promise<void> => page.evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))')
 
 test('a button in a frame of another site below the window is clicked', async (t) => {
   const acting = await startActing(t)
@@ -78,6 +86,56 @@ test('a first action works when the browser draws nothing for a moment', {
   stopDrawing(t, acting, 1_000)
   await acting.act([{ type: 'click', selector: '#agree' }])
   assert.equal(await page.isChecked('#agree'), true)
+})
+
+test('a click waits for a browser that does not draw the page for longer than the press can wait', {
+  skip: process.platform === 'linux' ? false : 'stops a process of the browser with a signal, tried on Linux only',
+}, async (t) => {
+  const acting = await startActing(t, { readyMs: 500 })
+  const page = await acting.open(given(button()))
+  await untilDrawn(page)
+  const logged = captureLog(t)
+  const began = performance.now()
+  stopDrawing(t, acting, 4_000)
+  await acting.act(CLICK)
+  const ms = performance.now() - began
+  // A timer can end a moment early.
+  assert.ok(ms > 3_990, `answered after ${ms} ms`)
+  assert.equal((await noted(page)).clicks, '1')
+  const [line, ...more] = logged().match(/^.* a click waited for the browser to draw the page.*$/gm) ?? []
+  // A slow page does not say in time whether it is hidden.
+  assert.match(line ?? '', / info a click waited for the browser to draw the page ms=\d+( hidden=false)?$/)
+  assert.deepEqual(more, [])
+  assert.doesNotMatch(logged(), /did not draw/)
+})
+
+test('a click on a page that the browser does not draw in the time of the call is refused and the tab stays open', {
+  skip: process.platform === 'linux' ? false : 'stops a process of the browser with a signal, tried on Linux only',
+}, async (t) => {
+  // The call waits for about 2 s and has 2.5 s left for the answer.
+  const acting = await startActing(t, { readyMs: 500, spareMs: 2_000, actionMs: 4_500 })
+  const page = await acting.open(given(button()))
+  await untilDrawn(page)
+  const logged = captureLog(t)
+  // It calls through.
+  const { mock: moves } = t.mock.method(page.mouse, 'move')
+  const goOn = stopDrawing(t, acting, 60_000)
+  const { message } = await acting.fails(400, 'bad_request', CLICK)
+  assert.equal(message, 'The browser did not draw the page in this time, so nothing was clicked. Try again. A larger timeoutMs can help.')
+  assert.equal(moves.callCount(), 0)
+  assert.ok(await isOpen(acting), 'the tab is open')
+  const [line, ...more] = logged().match(/^.* the browser did not draw a page before a click.*$/gm) ?? []
+  assert.match(line ?? '', / warn the browser did not draw a page before a click ms=\d+( hidden=false)?$/)
+  assert.deepEqual(more, [])
+  assert.doesNotMatch(logged(), /a click waited/)
+  goOn()
+  await untilDrawn(page)
+  await sleep(500)
+  assert.equal((await noted(page)).clicks, undefined)
+  await acting.act(CLICK)
+  assert.equal((await noted(page)).clicks, '1')
+  // The count sees the mouse of the engine.
+  assert.ok(moves.callCount() > 0)
 })
 
 test('an element that slides is clicked after it has stopped', async (t) => {
