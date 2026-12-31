@@ -582,8 +582,9 @@ export class Hand {
    * Does something with an element. Fails with `element_not_found` when the page has removed it. `isLook` is for work that
    * sends nothing to the page and only waits for the element or looks at it. A page that is busy then costs the call no
    * more than a moment. That goes only for a work that ran out of its own time: only then does a caller know what to
-   * answer without the question. After an input, a page that does not answer costs the call its tab, because the input can
-   * have arrived.
+   * answer without the question. When the library says of such a work that the element is not in the page, the page is not
+   * asked at all. After an input, a page that does not answer costs the call its tab, because the input can have arrived.
+   * The library can say that the element is not in the page also after a part of an input.
    */
   async with<T>(element: ElementHandle, work: () => Promise<T>, { isLook = false } = {}): Promise<T> {
     try {
@@ -596,7 +597,8 @@ export class Hand {
       const ask = async (): Promise<void> => {
         connected = await this.#step(() => isConnected(element).catch(() => false))
       }
-      if (isLook && isTimeoutError(error)) {
+      if (isLook && isNotAttachedError(error)) connected = false
+      else if (isLook && isTimeoutError(error)) {
         const limitMs = Math.min(this.#limits.lookMs, this.#job.remainingMs - LOOK_SPARE_MS)
         // A page that is busy does not answer in this time. Nothing is known about the element then.
         if (limitMs <= 0 || !(await within(ask(), limitMs))) throw error
@@ -743,6 +745,11 @@ function pageChanged(): ApiError {
 
 export function isTimeoutError(error: unknown): boolean {
   return error instanceof Error && error.name === 'TimeoutError'
+}
+
+/** Whether the library found that the element is not in the page. It puts the name of the call before these words. */
+function isNotAttachedError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('Element is not attached to the DOM')
 }
 
 function notReady(state: State): ApiError {

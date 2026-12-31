@@ -205,6 +205,43 @@ for (const [what, path, state] of [
   })
 }
 
+test('an element that is disabled is not found when the page removes it, works, is free for one frame and then blocks', async (t) => {
+  const acting = await startActing(t)
+  // Each request holds the page until its answer. The second one has none.
+  const hold = (path: string): string => `{ const request = new XMLHttpRequest(); request.open('GET', '${path}', false); request.send() }`
+  const page = await acting.open(
+    given(`${button().replace('<button', '<button disabled')}<script>
+      addEventListener('leave', () => setTimeout(() => {
+        document.getElementById('go').remove()
+        ${hold('/slow?ms=1200')}
+        requestAnimationFrame(() => setTimeout(() => ${hold('/silent')}, 0))
+      }, 200))
+    </script>`),
+  )
+  const handles = Object.getPrototypeOf(await page.evaluateHandle('document.body')) as { waitForElementState: (this: unknown, ...args: unknown[]) => Promise<void> }
+  const { waitForElementState } = handles
+  let failure = ''
+  t.mock.method(handles, 'waitForElementState', async function (this: unknown, ...args: unknown[]) {
+    if (args[0] === 'enabled') await page.evaluate(`void dispatchEvent(new Event('leave'))`)
+    try {
+      await waitForElementState.apply(this, args)
+    } catch (error) {
+      failure = String(error)
+      throw error
+    }
+  })
+  // The engine waits some seconds for the page after an action that failed. The call has much more than that.
+  const timeoutMs = 30_000
+  const began = performance.now()
+  await acting.fails(404, 'element_not_found', CLICK, { timeoutMs })
+  const ms = performance.now() - began
+  t.diagnostic(`answered after ${Math.round(ms)} ms`)
+  assert.match(failure, /Element is not attached to the DOM/)
+  assert.ok(acting.site.asked.includes('/silent'), 'the page blocks')
+  assert.ok(ms < timeoutMs / 2, `answered after ${ms} ms`)
+  assert.ok(await isOpen(acting), 'the tab is open')
+})
+
 /** One card of a row, as wide as the part of the row that shows. */
 const card = (content = ''): string => `<div style="flex: 0 0 600px; height: 200px">${content}</div>`
 /** A row of five cards that scrolls smoothly and has no scrollbar. The button is in the last card. */

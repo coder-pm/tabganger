@@ -5,8 +5,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ElementHandle } from 'patchright'
 import { errors } from 'patchright'
 import { ApiError } from '../../src/api/errors.ts'
-import { Hand } from '../../src/hand.ts'
-import { Job } from '../../src/jobs.ts'
+import { Hand, NEWS_MS } from '../../src/hand.ts'
+import type { Step } from '../../src/jobs.ts'
+import { Job, unlessAborted } from '../../src/jobs.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { Pointer } from '../../src/pointer.ts'
 import type { Submits } from '../../src/submits.ts'
@@ -30,12 +31,14 @@ interface Played {
   wait?: (state: string) => Promise<void>
   /** What the page says when it is asked whether the button is still in it. */
   isThere?: () => Promise<boolean>
+  /** Runs each piece of work, as the queue of the tab does. */
+  step?: Step
 }
 
 type Actions = Record<'click' | 'choose' | 'ready', () => Promise<void>>
 
 /** A hand on a page with one button. The browser library is played here and `frame` is when the page is drawn. */
-function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), isThere = says(true) }: Played): Actions {
+function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), isThere = says(true), step = (work) => work() }: Played): Actions {
   const page = {
     evaluate: (expression: string): Promise<unknown> => {
       if (expression.includes('requestAnimationFrame')) return frame
@@ -70,7 +73,7 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
   t.after(() => job.end())
   const hand = new Hand({
     pointer: new Pointer(page),
-    step: (work) => work(),
+    step,
     job,
     limits: { ...DEFAULT_LIMITS, pace: 0, readyMs: 100, spareMs: 1_000, lookMs: LOOK_MS },
     random: () => 0.5,
@@ -194,13 +197,44 @@ test('a wait for an element to stand still that is in vain does not wait for a b
   assert.equal(isThere.mock.callCount(), 1)
 })
 
-test('a wait for an element that fails before its time is up waits until the page says whether the element is still there', async (t) => {
-  const isThere = t.mock.fn(() => sleep(3 * LOOK_MS, false))
-  const wait = (): Promise<void> => Promise.reject(new Error('Element is not attached to the DOM'))
-  const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait, isThere })
+/** As the library says it, with the name of its call. */
+const notAttached = (): Promise<void> => Promise.reject(new Error('elementHandle.waitForElementState: Element is not attached to the DOM'))
+
+test('a wait for an element that the library finds outside of the page does not ask the page about the element', { timeout: 10_000 }, async (t) => {
+  const isThere = t.mock.fn(() => NEVER)
+  const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait: notAttached, isThere })
   await assert.rejects(ready(), { code: 'element_not_found' })
-  assert.equal(isThere.mock.callCount(), 1)
+  assert.equal(isThere.mock.callCount(), 0)
 })
+
+test('a wait for an element that the library finds outside of the page is answered with the closed tab when the tab closes a moment later', async (t) => {
+  const closed = new AbortController()
+  const reason = new ApiError('tab_not_found', 'The tab was closed.')
+  const wait = (): Promise<void> => {
+    setTimeout(() => closed.abort(reason), NEWS_MS / 5)
+    return notAttached()
+  }
+  const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait, step: (work) => unlessAborted(work(), closed.signal) })
+  await assert.rejects(ready(), reason)
+})
+
+for (const message of ['Execution context was destroyed', 'Not attached to an active page']) {
+  test(`a wait for an element that fails with "${message}" waits until the page says whether the element is still there`, async (t) => {
+    const isThere = t.mock.fn(() => sleep(3 * LOOK_MS, false))
+    const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait: () => Promise.reject(new Error(message)), isThere })
+    await assert.rejects(ready(), { code: 'element_not_found' })
+    assert.equal(isThere.mock.callCount(), 1)
+  })
+}
+
+for (const [what, action] of [['press', 'click'], ['choice', 'choose']] as const) {
+  test(`a ${what} that fails because the library finds the element outside of the page waits until the page says whether it is still there`, async (t) => {
+    const isThere = t.mock.fn(() => sleep(3 * LOOK_MS, false))
+    const hand = handOn(t, Promise.resolve(), { timeoutMs: 60_000, press: notAttached, isThere })
+    await assert.rejects(hand[action](), { code: 'element_not_found' })
+    assert.equal(isThere.mock.callCount(), 1)
+  })
+}
 
 for (const [what, action] of [['press', 'click'], ['choice', 'choose']] as const) {
   test(`a ${what} that runs out of time waits until the page says whether the element is still there`, async (t) => {

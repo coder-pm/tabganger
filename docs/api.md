@@ -336,7 +336,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 If the tab is still on its way to another page at the end of the call, the answer also has `"arriving": true`. See [Results](#results).
 
-A call holds 50 actions at most and needs at least one. They run in their order and the first one that fails ends the call. `timeoutMs` is a whole number from 1 to 300000. Without it a list of actions has 60 seconds.
+A call holds 50 actions at most and needs at least one. They run in their order and the first one that fails ends the call. `timeoutMs` is a whole number from 1 to 300000. Without it a list of actions has 60 seconds. When the page is busy at the end of the call, the answer can come some seconds after `timeoutMs`.
 
 A click, a key or another action that sends a form waits until the user allows it. See [Forms that are sent](#forms-that-are-sent).
 
