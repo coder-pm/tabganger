@@ -504,11 +504,14 @@ export class Engine implements ApiHost {
       case 'profiles.update': {
         this.#slot(command.profileId)
         const { profileId, askBeforeSubmit, headless } = command
+        let changing: Promise<void> | null = null
         if (askBeforeSubmit !== undefined) {
           this.#profiles.setAskBeforeSubmit(profileId, askBeforeSubmit)
-          this.tabs.asksChanged(profileId)
+          changing = this.tabs.asksChanged(profileId)
         }
+        // Before the wait, so that a command that comes during it is not undone.
         if (headless !== undefined) this.#profiles.setHeadless(profileId, headless)
+        await changing
         this.sendState()
         return { profile: this.#view(this.#profiles.get(profileId)) }
       }

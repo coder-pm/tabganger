@@ -835,6 +835,15 @@ test('the call says so when a changed form could not be held back', async (t) =>
   })
 })
 
+test('a changed form that the page takes out and puts back later stays where the page has put it when a script reads it', async (t) => {
+  const acting = await start(t)
+  const later = `setTimeout(() => { by('home').append(form); new FormData(form); document.body.dataset.read = 'yes' }, 80)`
+  const page = await acting.openNext(scripted(`<div id="home">${FORM}</div>`, `const form = by('f'); ${onSend(`${KEEPS + CHANGES} form.remove(); ${later}`)}`))
+  await saysYes(acting, { ...NOT_HELD, posts: [] })
+  await waitFor('the reading by the script', () => page.evaluate(`document.body.dataset.read === 'yes'`))
+  assert.equal(await page.evaluate(`document.querySelectorAll('#home > #f').length`), 1)
+})
+
 test('a submit event that a script fires once more while the browser reads the form does not end the look at that form', async (t) => {
   const acting = await start(t)
   const firesAgain = (before = '', after = ''): string =>

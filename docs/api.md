@@ -531,7 +531,7 @@ If a script sends a form while the fields are filled in and the user allows that
 
 What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it, at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt). There is no call for it in this API. A change counts from the next call on.
 
-In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with its next page. A script can still do both in these places:
+In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with the next page that the tab starts to load after the change was answered. A page that the tab was loading at that moment does not have it. A script can still do both in these places:
 
 - a page that was written anew, for example with `document.open()`
 - a frame of another site

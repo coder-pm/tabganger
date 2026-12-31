@@ -12,6 +12,12 @@ export const FIRST_SCRIPT = `(() => {
   ${FIRST_LISTENER}
 })()`
 
+interface Place {
+  session: CDPSession
+  /** The name that the browser gave the script. Null until it has answered. */
+  script: string | null
+}
+
 /**
  * Has the browser put the listener for the reading of a form into every new document of a tab before the first script of
  * that document, also when no call runs. The browser forgets the script with the session, so that one stays open as long
@@ -21,7 +27,8 @@ export class FirstListener {
   readonly #page: Page
   readonly #warn: () => void
   readonly #opening: Promise<void>
-  #place: { session: CDPSession; script: string } | null = null
+  /** Set from the moment the session is open, so that `end` reaches it before the browser has answered. */
+  #place: Place | null = null
   #hasWarned = false
   #over = false
 
@@ -36,7 +43,10 @@ export class FirstListener {
     if (!(await within(this.#opening, LIMIT_MS))) this.#failed()
   }
 
-  /** Takes the script out of the browser. Documents that have the listener keep it. */
+  /**
+   * Ends the session and with it the script, also when the browser has not answered yet. Documents that have the
+   * listener keep it.
+   */
   end(): void {
     this.#over = true
     const place = this.#place
@@ -67,19 +77,26 @@ export class FirstListener {
 
   /** Returns false when the session has ended by then. */
   async #register(session: CDPSession): Promise<boolean> {
+    const place: Place = { session, script: null }
     let isOpen = true
+    let isRegistered = false
+    this.#place = place
     session.on('close', () => {
       isOpen = false
-      // One that has no script yet is opened again above.
-      if (this.#place?.session !== session) return
+      if (this.#place !== place) return
       this.#place = null
-      void this.#open()
+      // One that is not registered yet is opened again above.
+      if (isRegistered) void this.#open()
     })
+    const add = async (): Promise<void> => {
+      const { identifier } = await session.send('Page.addScriptToEvaluateOnNewDocument', { source: FIRST_SCRIPT, worldName: WORLD })
+      place.script = identifier
+      // While the page is on its way to another one, the session does not end at once and the script has to go by itself.
+      if (this.#over) void takeAway(place)
+    }
     // Without the first one the browser takes the script and never runs it.
-    const [, { identifier }] = await Promise.all([session.send('Page.enable'), session.send('Page.addScriptToEvaluateOnNewDocument', { source: FIRST_SCRIPT, worldName: WORLD })])
-    const place = { session, script: identifier }
-    if (this.#over) void takeAway(place)
-    else if (isOpen) this.#place = place
+    await Promise.all([session.send('Page.enable'), add()])
+    isRegistered = isOpen
     return isOpen
   }
 

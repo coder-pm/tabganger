@@ -444,13 +444,26 @@ test('the listener that ends while the browser takes its script is taken out aga
   first.end()
   taking.resolve()
   await setImmediate()
-  assert.deepEqual(log.filter((line) => !line.endsWith('answered')), ['s1 new', 's1 enable', 's1 add', 's1 remove id2', 's1 detach'])
+  // The session ends at once. A browser that has not ended it by the time of the answer takes the script out by its name.
+  assert.deepEqual(log.filter((line) => !line.endsWith('answered')), ['s1 new', 's1 enable', 's1 add', 's1 detach', 's1 remove id2', 's1 detach'])
 })
 
 test('a session for the listener that ends before it has the script is opened again', async () => {
   const { log, listen, warnings } = playedFirst((_method, session) => (session === 's3' ? Promise.resolve() : Promise.reject(new Error(GONE))))
   await listen().ready()
   assert.deepEqual([log.filter((line) => line.endsWith('new')), warnings()], [['s1 new', 's2 new', 's3 new'], 0])
+})
+
+test('a session for the listener that ends while the browser takes its script is opened again once', async () => {
+  const taking = Promise.withResolvers<void>()
+  const { log, sessions, listen, warnings } = playedFirst((_method, session) => (session === 's1' ? taking.promise : Promise.resolve()))
+  const first = listen()
+  await setImmediate()
+  sessions[0]?.emit('close')
+  taking.reject(new Error(GONE))
+  await first.ready()
+  await setImmediate()
+  assert.deepEqual([log.filter((line) => line.endsWith('new')), warnings()], [['s1 new', 's2 new'], 0])
 })
 
 test('there is one warning when the browser does not take the listener', async () => {

@@ -307,8 +307,12 @@ export class Tabs {
         const result = await this.#run(tab, job, async (step) => {
           const passChallenge = this.#passer(tab, step, job, visit.challengeMs)
           this.#listenFirst(tab)
-          // Before the first page, so that its scripts come after the listener.
-          await step(() => tab.first?.ready() ?? Promise.resolve())
+          // Before the first page, so that its scripts come after the listener. When the setting changes during the wait,
+          // the tab has another listener after it.
+          for (let first: FirstListener | null = null; tab.first !== first; ) {
+            first = tab.first
+            await step(() => first?.ready() ?? Promise.resolve())
+          }
           await this.#visit(tab, job, step, visit, passChallenge)
           return work(tab, step, passChallenge)
         })
@@ -715,9 +719,16 @@ export class Tabs {
     )
   }
 
-  /** Called after the setting of the profile has changed. It counts for the next page of each open tab. */
-  asksChanged(profileId: string): void {
-    for (const tab of this.#of(profileId)) this.#listenFirst(tab)
+  /**
+   * Called after the setting of the profile has changed. It counts for the next page of each open tab. Resolves when
+   * the browser has the listener for all of them, so that a page that a tab loads after the answer to the command comes
+   * after the listener. The tabs wait side by side, so a browser that does not answer costs the command at most the
+   * limit of one listener. For a tab that is on its way to a page it answers only when that page is there.
+   */
+  async asksChanged(profileId: string): Promise<void> {
+    const tabs = this.#of(profileId)
+    for (const tab of tabs) this.#listenFirst(tab)
+    await Promise.all(tabs.map(async (tab) => tab.first?.ready()))
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. Returns how many there were. */

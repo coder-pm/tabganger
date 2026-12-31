@@ -5,8 +5,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, Frame } from 'patchright'
 import { FIRST_SCRIPT } from '../../src/first-listener.ts'
 import { FIRST_KEY } from '../../src/page-tools.ts'
+import { within } from '../../src/time.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
+import { onCleanup } from '../helpers/cleanup.ts'
 import { captureLog } from '../helpers/log.ts'
 import { playServices, SERVICES } from '../helpers/services.ts'
 import type { Page } from '../helpers/user.ts'
@@ -41,19 +43,29 @@ const placeOf = (frame: Frame): Promise<string> =>
 interface Registrations {
   /** All sessions that were opened, for whatever. */
   opened: number
+  /** Those of them that have not ended. */
+  open: Set<CDPSession>
   /** The sessions that have the listener for new documents. */
   sessions: CDPSession[]
   removed: number
 }
 
-/** Watches what the engine asks the browser for from here on. `before` runs before each registration of the listener. */
-function watchRegistrations(acting: Acting, before: () => Promise<void> = () => Promise.resolve()): Registrations {
+const REGISTER = 'Page.addScriptToEvaluateOnNewDocument'
+const NEVER = new Promise<void>(() => {})
+
+/**
+ * Watches what the engine asks the browser for from here on. `before` runs before each registration of the listener.
+ * `after` runs when the browser has carried out a command, before the engine gets the answer.
+ */
+function watchRegistrations(acting: Acting, before: () => Promise<void> = () => Promise.resolve(), after: (method: string) => Promise<void> = () => Promise.resolve()): Registrations {
   const context = acting.engine.context(acting.profileId)
   const open = context.newCDPSession.bind(context)
-  const seen: Registrations = { opened: 0, sessions: [], removed: 0 }
+  const seen: Registrations = { opened: 0, open: new Set(), sessions: [], removed: 0 }
   context.newCDPSession = async (target) => {
     seen.opened++
     const session = await open(target)
+    seen.open.add(session)
+    session.on('close', () => seen.open.delete(session))
     const send = session.send.bind(session) as (method: string, params?: { source?: string }) => Promise<unknown>
     const changed = async (method: string, params?: { source?: string }): Promise<unknown> => {
       const isListener = params?.source === FIRST_SCRIPT
@@ -61,6 +73,7 @@ function watchRegistrations(acting: Acting, before: () => Promise<void> = () => 
       const answer = await send(method, params)
       if (isListener) seen.sessions.push(session)
       if (method === 'Page.removeScriptToEvaluateOnNewDocument' && seen.sessions.includes(session)) seen.removed++
+      await after(method)
       return answer
     }
     session.send = changed as CDPSession['send']
@@ -143,6 +156,151 @@ test('the next page of an open tab follows the setting of the profile', async (t
   assert.deepEqual([seen.sessions.length, await placeOf(main)], [2, 'in front'])
   await navigate(acting, hiding())
   assert.equal(await placeOf(main), 'missing')
+})
+
+test('the setting is turned on when the browser has the listener for every open tab', async (t) => {
+  const acting = await start(t)
+  await asks(acting, false)
+  await acting.open('/')
+  const page = await acting.open(hiding())
+  let n = 0
+  // The tab that goes on below is the last one to get it.
+  const seen = watchRegistrations(acting, () => sleep(150 * ++n))
+  await asks(acting, true)
+  assert.equal(seen.sessions.length, 2)
+  await navigate(acting, hiding())
+  assert.equal(await placeOf(page.mainFrame()), 'in front')
+})
+
+test('the setting is turned on with one warning when the browser does not answer about the listener', async (t) => {
+  const log = captureLog(t)
+  const acting = await start(t)
+  await asks(acting, false)
+  const page = await acting.open(hiding())
+  watchRegistrations(acting, () => NEVER)
+  const before = log().length
+  assert.ok(await within(asks(acting, true), 20_000), 'the command is not answered')
+  assert.equal(acting.engine.profile(acting.profileId)?.askBeforeSubmit, true)
+  const lines = log().slice(before).split('\n').filter((line) => line.includes('did not take the listener for forms'))
+  assert.equal(lines.length, 1)
+  assert.ok(!lines[0]?.includes('127.0.0.1'), lines[0])
+  await navigate(acting, hiding())
+  assert.equal(await placeOf(page.mainFrame()), 'missing')
+})
+
+test('the first page of a tab waits for the listener that the tab has after the setting went off and on', async (t) => {
+  const acting = await start(t)
+  await acting.open('/')
+  // The browser goes on without a tab of the agent, so all registrations below are for the new one.
+  assert.equal((await acting.agent.call('DELETE', `/tabs/${acting.tabId}`)).status, 204)
+  const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  let begun = 0
+  watchRegistrations(acting, async () => {
+    await holds[begun++]?.promise
+  })
+  const opening = acting.open(hiding())
+  await waitFor('the first registration', () => begun === 1)
+  await asks(acting, false)
+  const turnedOn = asks(acting, true)
+  await waitFor('the registration after the change', () => begun === 2)
+  holds[0]?.resolve()
+  await sleep(300)
+  assert.ok(!acting.site.asked.includes('/given'), 'the page came before the listener')
+  holds[1]?.resolve()
+  const page = await opening
+  await turnedOn
+  assert.equal(await placeOf(page.mainFrame()), 'in front')
+})
+
+test('nothing of the listener stays in the browser when the setting is turned off before the browser has answered', async (t) => {
+  for (const [what, held] of [['about the script', REGISTER], ['about the events of the page', 'Page.enable']] as const) {
+    await t.test(what, async (t) => {
+      const acting = await start(t)
+      await asks(acting, false)
+      const page = await acting.open(hiding())
+      const seen = watchRegistrations(acting, undefined, (method) => (method === held ? NEVER : Promise.resolve()))
+      const turnedOn = asks(acting, true)
+      await waitFor('the script in the browser', () => seen.sessions.length === 1)
+      assert.equal(seen.open.size, 1)
+      await asks(acting, false)
+      await waitFor('the end of the session', () => seen.open.size === 0)
+      await navigate(acting, hiding())
+      assert.equal(await placeOf(page.mainFrame()), 'missing')
+      await turnedOn
+      assert.deepEqual([seen.opened, seen.open.size], [1, 0])
+    })
+  }
+})
+
+test('a page that is on its way when the setting is turned off has no listener, also when the browser answers about it only then', async (t) => {
+  const acting = await start(t)
+  await asks(acting, false)
+  const page = await acting.open('/')
+  const [answer, arrival] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const seen = watchRegistrations(acting, undefined, (method) => (method === REGISTER ? answer.promise : Promise.resolve()))
+  await page.route(/\/given/, async (route) => {
+    await arrival.promise
+    await route.continue()
+  })
+  const turnedOn = asks(acting, true)
+  await waitFor('the script in the browser', () => seen.sessions.length === 1)
+  const going = page.goto(acting.site.url + hiding())
+  await page.waitForRequest(/\/given/)
+  await asks(acting, false)
+  answer.resolve()
+  // The browser ends nothing before the page is there. The engine has asked for it by then.
+  await sleep(100)
+  arrival.resolve()
+  await going
+  assert.equal(await placeOf(page.mainFrame()), 'missing')
+  await turnedOn
+  await waitFor('the end of the session', () => seen.open.size === 0)
+})
+
+test('each open tab has one session for the listener or none after quick changes of the setting', async (t) => {
+  const thrown: unknown[] = []
+  const note = (error: unknown): void => void thrown.push(error)
+  for (const event of ['uncaughtException', 'unhandledRejection']) {
+    process.on(event, note)
+    onCleanup(t, () => void process.off(event, note))
+  }
+  const acting = await start(t)
+  await asks(acting, false)
+  await acting.open('/')
+  const page = await acting.open('/')
+  const seen = watchRegistrations(acting)
+  for (const pauseMs of [0, 3]) {
+    for (const last of [true, false]) {
+      await t.test(`${last ? 'on' : 'off'} at the end, ${pauseMs} ms apart`, async () => {
+        const changes: Array<Promise<unknown>> = []
+        for (let n = 9; n >= 0; n--) {
+          changes.push(asks(acting, n % 2 === 0 ? last : !last))
+          if (pauseMs > 0) await sleep(pauseMs)
+        }
+        await changes.at(-1)
+        const expected = last ? 2 : 0
+        await waitFor('the end of the other sessions', () => seen.open.size === expected)
+        await Promise.all(changes)
+        await sleep(300)
+        assert.equal(seen.open.size, expected)
+        await navigate(acting, hiding())
+        assert.equal(await placeOf(page.mainFrame()), last ? 'in front' : 'missing')
+      })
+    }
+  }
+  assert.deepEqual(thrown, [])
+})
+
+test('a tab that the engine gave up without the browser closing it has no listener in its next page', async (t) => {
+  const acting = await start(t)
+  await acting.open('/')
+  const seen = watchRegistrations(acting)
+  const page = await acting.open(hiding())
+  page.close = () => Promise.reject(new Error('The tab stays'))
+  await acting.agent.fails(500, 'internal', 'DELETE', `/tabs/${acting.tabId}`)
+  await waitFor('the end of the listener', () => seen.removed === 1)
+  await page.reload()
+  assert.equal(await placeOf(page.mainFrame()), 'missing')
 })
 
 test('a tab that a page opened has the listener from its next page on', async (t) => {
