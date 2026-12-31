@@ -175,12 +175,12 @@ A browser that Tabganger starts sends a few requests to Google, as every Chromiu
 | Request | Host | When |
 |---|---|---|
 | Update check | `update.googleapis.com` | at the start of the browser and about a minute later |
-| Dictionary for spell checking | `redirector.gvt1.com` | once per start, at the first text field |
+| Dictionary for spell checking | `redirector.gvt1.com` | at the first text field of a new profile, and again at each start until the download has worked |
 | Lookup whether a login is known from a leak | `passwordsleakcheck-pa.googleapis.com` | after a form with a password was sent |
 
 The update check keeps parts of the browser current, among them the list of revoked certificates.
 
-One more request is turned off. At a page with fields, a Chromium browser asks `content-autofill.googleapis.com` what each field is for and sends numbers that stand for the form and its fields. Tabganger starts the browser with an address on your own computer for this question, where nothing answers. Autofill of addresses and saved logins still work.
+One more request is turned off. At a page with fields, a Chromium browser asks `content-autofill.googleapis.com` what each field is for and sends numbers that stand for the form and its fields. After some forms are sent it also reports to the same host. Tabganger starts the browser with an address on your own computer for both, at a port that the browser refuses to connect to, so neither leaves the browser. The price: where the browser recognised a form only with the answer of that service, it no longer offers a saved address. In our measurements that was a form with only two address fields and a form whose fields have no labels. Forms with clearly labelled fields were filled as before. Saved logins were not measured.
 
 This was measured on Linux with the browser that Tabganger downloads. Google Chrome as the browser of a profile can send more. That was not measured.
 

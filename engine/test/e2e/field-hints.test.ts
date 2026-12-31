@@ -90,9 +90,8 @@ for (const { what, headless, browser, skip } of [
 
 // The browser that is only asked what it is opens no page with a field, so it asks nothing here. This shows only that it
 // is started with the address too.
-test('the short start that asks a browser what it is gets the address too', async (t) => {
-  const autofillServer = 'http://127.0.0.1:9/named/'
-  const acting = await start(t, { autofillServer }, { headless: true })
+async function addressesAtStarts(t: TestContext, options: DriverOptions): Promise<Array<[string, string[]]>> {
+  const acting = await start(t, options, { headless: true })
   const { chromium } = await loadLibrary()
   type Launch = BrowserType['launchPersistentContext']
   const launch = chromium.launchPersistentContext.bind(chromium)
@@ -103,8 +102,19 @@ test('the short start that asks a browser what it is gets the address too', asyn
     return launch(folder, options)
   })
   await acting.open('/')
+  return starts
+}
+
+test('the short start that asks a browser what it is gets the address too', async (t) => {
+  const autofillServer = 'http://127.0.0.1:9/named/'
   const given = [`--autofill-server-url=${autofillServer}`]
-  assert.deepEqual(starts, [['identity', given], ['profile', given]])
+  assert.deepEqual(await addressesAtStarts(t, { autofillServer }), [['identity', given], ['profile', given]])
+})
+
+// The browser refuses to connect to this port by itself.
+test('a browser that is given no address is started with one on this computer that it does not connect to', async (t) => {
+  const own = ['--autofill-server-url=http://127.0.0.1:9/']
+  assert.deepEqual(await addressesAtStarts(t, {}), [['identity', own], ['profile', own]])
 })
 
 // Nothing listens at the usual address of the engine, so this can only show that a form works while the browser gets no

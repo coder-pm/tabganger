@@ -85,9 +85,11 @@ const MAX_EXTENSION = 32
 const CRASH_FOLDER = 'Crashpad'
 /**
  * Where the browser asks what the fields of a page are for. Without the argument that names it the browser would send
- * numbers that stand for the fields of every page with a form to its maker. This address is on this computer, at a port
- * where nothing listens. The user loses nothing that they see: autofill of what the browser has stored and saved logins
- * still work.
+ * numbers that stand for the fields of every page with a form to its maker, and a report after some forms are sent.
+ * The browser refuses to connect to port 9 by itself, so neither leaves it, also when a program listens there. Another
+ * port would not do. The price: the browser offers a stored address only where it knows the fields by itself. A form
+ * that it understood only with the answer, such as one with two address fields or with fields that have no labels, is
+ * no longer offered one.
  */
 const AUTOFILL_SERVER = 'http://127.0.0.1:9/'
 
