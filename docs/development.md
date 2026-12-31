@@ -168,6 +168,22 @@ Know this before you use it:
 
 The tests of this option run in the Google Chrome of Linux and of macOS.
 
+### What the browser sends by itself
+
+A browser that Tabganger starts sends a few requests to Google, as every Chromium browser does. Tabganger reads none of them.
+
+| Request | Host | When |
+|---|---|---|
+| Update check | `update.googleapis.com` | at the start of the browser and about a minute later |
+| Dictionary for spell checking | `redirector.gvt1.com` | once per start, at the first text field |
+| Lookup whether a login is known from a leak | `passwordsleakcheck-pa.googleapis.com` | after a form with a password was sent |
+
+The update check keeps parts of the browser current, among them the list of revoked certificates.
+
+One more request is turned off. At a page with fields, a Chromium browser asks `content-autofill.googleapis.com` what each field is for and sends numbers that stand for the form and its fields. Tabganger starts the browser with an address on your own computer for this question, where nothing answers. Autofill of addresses and saved logins still work.
+
+This was measured on Linux with the browser that Tabganger downloads. Google Chrome as the browser of a profile can send more. That was not measured.
+
 ### Questions in the terminal
 
 Each question has a number that counts up from 1. One question is on the screen at a time and the others wait. A line names each one that waits, with its profile, its site and the time at which it ends. `allow` is refused in the first second after a question was printed, so that two lines pasted together can't allow a question that nobody has read. `deny` works at once.
@@ -280,7 +296,7 @@ These environment variables change a run:
 - `TABGANGER_TEST_DOWNLOAD=1` also tests the browser download, which is skipped by default.
 - `TABGANGER_TEST_QUIET=1` skips the ten tests that need a browser window with the focus. `npm run test:quiet` sets it, see [Run the tests beside your work on a Mac](#run-the-tests-beside-your-work-on-a-mac).
 - `TABGANGER_TEST_CAPTURE_ARGS` adds arguments to the browser of the capture tests, for example `--force-device-scale-factor=2`.
-- `TABGANGER_TEST_CHROME` also runs a test in the installed Google Chrome. `1` is its usual place, any other value is the path of the file.
+- `TABGANGER_TEST_CHROME` also runs the tests in the installed Google Chrome. `1` is its usual place, any other value is the path of the file.
 - `TABGANGER_TEST_FOCUS=1` also tests on a Mac that the work of an agent leaves the app in front where it is. The test puts Finder in front and ends with the browser in front, so it moves the focus of the computer that it runs on. It is skipped by default and on other systems.
 
 When `test/e2e/capture-size.test.ts` finds a wrong colour in the picture of a whole page, it keeps the picture in the temporary folder of the system and names the file.

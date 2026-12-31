@@ -239,7 +239,11 @@ test('the browser gets exactly these settings', () => {
     forcedColors: null,
     contrast: null,
     downloadsPath: '/tmp/data/tmp/downloads-1',
-    args: ['--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache', '--breakpad-dump-location=/tmp/data/profiles/p_aaaaaaaaaaaa/Crashpad'],
+    args: [
+      '--disk-cache-dir=/tmp/data/profiles/p_aaaaaaaaaaaa/cache',
+      '--breakpad-dump-location=/tmp/data/profiles/p_aaaaaaaaaaaa/Crashpad',
+      '--autofill-server-url=http://127.0.0.1:9/',
+    ],
   })
   assert.deepEqual(launchSettings({ ...options, sandbox: false }, '/tmp/data/tmp/downloads-1').settings, {
     ...settings,

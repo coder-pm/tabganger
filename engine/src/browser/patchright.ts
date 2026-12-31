@@ -83,6 +83,13 @@ const MAX_EXTENSION = 32
  * own Chrome. The dump of a page that crashed would stay there when its profile is deleted.
  */
 const CRASH_FOLDER = 'Crashpad'
+/**
+ * Where the browser asks what the fields of a page are for. Without the argument that names it the browser would send
+ * numbers that stand for the fields of every page with a form to its maker. This address is on this computer, at a port
+ * where nothing listens. The user loses nothing that they see: autofill of what the browser has stored and saved logins
+ * still work.
+ */
+const AUTOFILL_SERVER = 'http://127.0.0.1:9/'
 
 /**
  * What a window asks the user about. The other kinds, such as writing the clipboard, are granted without a
@@ -142,7 +149,7 @@ type ContextOptions = NonNullable<Parameters<BrowserType['launchPersistentContex
  * hints that belong to it. Without that its option would make some up. `startsQuietly` means that the library makes
  * the first tab of a browser that starts without its first window. Without that the start would wait for one.
  * `executablePath` is the file of Google Chrome, for a profile that runs in it. Without that the library starts its own
- * browser.
+ * browser. `autofillServer` is the address that the browser asks what the fields of a page are for.
  */
 export function launchSettings(
   options: LaunchOptions,
@@ -151,6 +158,7 @@ export function launchSettings(
   hasHints = false,
   startsQuietly = false,
   executablePath?: string,
+  autofillServer = AUTOFILL_SERVER,
 ): { userDataDir: string; settings: ContextOptions } {
   const { headless } = options
   const ignoreDefaultArgs = [
@@ -187,6 +195,7 @@ export function launchSettings(
       args: [
         `--disk-cache-dir=${join(options.userDataDir, 'cache')}`,
         `--breakpad-dump-location=${join(options.userDataDir, CRASH_FOLDER)}`,
+        `--autofill-server-url=${autofillServer}`,
         // Without a window the screen would be 800 by 600.
         ...(headless ? ['--screen-info={1440x900}'] : []),
         // On macOS the first window would take the keyboard from what the user is doing.
@@ -214,6 +223,8 @@ interface DriverOptions {
   identityLimitMs?: number
   /** The file of Google Chrome, in place of the usual one. For tests. */
   chromePath?: string
+  /** The address that the browser asks what the fields of a page are for. For tests. */
+  autofillServer?: string
   /** How long Google Chrome may take to answer at its start. For tests. */
   chromeStartLimitMs?: number
   /** Puts the detailed hints into the messages of the library. For tests. */
@@ -248,6 +259,7 @@ export class PatchrightDriver implements BrowserDriver {
   readonly #downloadHost: string | undefined
   readonly #identityLimitMs: number
   readonly #chromePath: string | null
+  readonly #autofillServer: string
   readonly #chromeStartLimitMs: number
   readonly #sendReadHints: (page: Page) => boolean
   readonly #startQuietly: (chromium: BrowserType) => boolean
@@ -264,6 +276,7 @@ export class PatchrightDriver implements BrowserDriver {
     this.#downloadHost = options.downloadHost
     this.#identityLimitMs = options.identityLimitMs ?? IDENTITY_LIMIT_MS
     this.#chromePath = options.chromePath ?? chromePath()
+    this.#autofillServer = options.autofillServer ?? AUTOFILL_SERVER
     this.#chromeStartLimitMs = options.chromeStartLimitMs ?? CHROME_START_LIMIT_MS
     this.#sendReadHints = options.sendReadHints ?? sendReadHints
     this.#startQuietly = options.startQuietly ?? startQuietly
@@ -304,7 +317,7 @@ export class PatchrightDriver implements BrowserDriver {
     if (this.#endedStarts.has(options.userDataDir)) throw new LaunchError('stopped')
     const downloadsPath = await mkdtemp(join(this.#tmpDir, 'downloads-'))
     const startsQuietly = !options.headless && this.#startQuietly(chromium)
-    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, hasHints, startsQuietly, chrome?.path)
+    const { userDataDir, settings } = launchSettings(options, downloadsPath, identity?.userAgent, hasHints, startsQuietly, chrome?.path, this.#autofillServer)
     let context: BrowserContext
     try {
       context = await (chrome === undefined
@@ -396,7 +409,7 @@ export class PatchrightDriver implements BrowserDriver {
     const { browser } = options
     const folder = await mkdtemp(join(this.#tmpDir, 'identity-'))
     // The folder is thrown away, so the keychain of the system stays out of it.
-    const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder, undefined, false, false, chrome)
+    const { settings } = launchSettings({ ...options, userDataDir: folder, keychain: 'mock' }, folder, undefined, false, false, chrome, this.#autofillServer)
     const reading = (async () => {
       const context = await chromium.launchPersistentContext(folder, { ...settings, timeout: this.#identityLimitMs })
       try {
