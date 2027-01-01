@@ -92,22 +92,39 @@ test('a first action works when the browser draws nothing for a moment', {
 test('a click waits for a browser that does not draw the page for longer than the press can wait', {
   skip: process.platform === 'linux' ? false : 'stops a process of the browser with a signal, tried on Linux only',
 }, async (t) => {
-  const acting = await startActing(t, { readyMs: 500 })
+  // With the time that a press waits in a release: a wait that ends after that time would pass with a shorter one.
+  const acting = await startActing(t)
   const page = await acting.open(given(button()))
   await untilDrawn(page)
   const logged = captureLog(t)
   const began = performance.now()
-  stopDrawing(t, acting, 4_000)
+  stopDrawing(t, acting, 6_000)
   await acting.act(CLICK)
   const ms = performance.now() - began
   // A timer can end a moment early.
-  assert.ok(ms > 3_990, `answered after ${ms} ms`)
+  assert.ok(ms > 5_990, `answered after ${ms} ms`)
   assert.equal((await noted(page)).clicks, '1')
   const [line, ...more] = logged().match(/^.* a click waited for the browser to draw the page.*$/gm) ?? []
   // A slow page does not say in time whether it is hidden.
   assert.match(line ?? '', / info a click waited for the browser to draw the page ms=\d+( hidden=false)?$/)
   assert.deepEqual(more, [])
   assert.doesNotMatch(logged(), /did not draw/)
+})
+
+test('a click with little time to spare still clicks when the page is drawn within the time of the press', {
+  skip: process.platform === 'linux' ? false : 'stops a process of the browser with a signal, tried on Linux only',
+}, async (t) => {
+  const acting = await startActing(t)
+  const page = await acting.open(given(button()))
+  await untilDrawn(page)
+  const began = performance.now()
+  stopDrawing(t, acting, 2_000)
+  // Beside the time for the press, the call can spare less than the drawing is stopped.
+  await acting.act(CLICK, { timeoutMs: 6_000 })
+  const ms = performance.now() - began
+  // A timer can end a moment early.
+  assert.ok(ms > 1_990, `answered after ${ms} ms`)
+  assert.equal((await noted(page)).clicks, '1')
 })
 
 test('a click on a page that the browser does not draw in the time of the call is refused and the tab stays open', {

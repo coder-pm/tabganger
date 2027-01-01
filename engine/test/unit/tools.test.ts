@@ -10,7 +10,7 @@ import { failed, ToolError } from '../../src/client/failures.ts'
 import { TIMES } from '../../src/client/times.ts'
 import { Tools } from '../../src/client/tools.ts'
 import { UNREACHABLE } from '../../src/guard.ts'
-import { NOT_DRAWN, TEXT_TOO_LONG, TOO_LITTLE_TIME } from '../../src/hand.ts'
+import { NOT_DRAWN, NOT_DRAWN_AT_ALL, TEXT_TOO_LONG, TOO_LITTLE_TIME } from '../../src/hand.ts'
 import { DEADLINE, FIXED_DEADLINE } from '../../src/jobs.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
 import { setEnvironment } from '../helpers/cleanup.ts'
@@ -113,6 +113,7 @@ test('an error about the time says what to do without a field that the tools do 
     [TEXT_TOO_LONG, text, text + open],
     [WAIT_TOO_LONG, wait, wait + open],
     [NOT_DRAWN, undrawn, undrawn + open],
+    [NOT_DRAWN_AT_ALL, undrawn, undrawn + open],
     [TOO_LITTLE_TIME, unseen, unseen + open],
     ['Nothing was done. Send another timeoutMs. The page has 1.5 MB.', 'Nothing was done. The page has 1.5 MB.', `Nothing was done. The page has 1.5 MB.${open}`],
   ] as const) {

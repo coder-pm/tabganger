@@ -360,6 +360,7 @@ An element is either a `ref` from the content or a `selector`. A selector is pla
 - A click on a file input or its label gets 400 `bad_request`, because it would open a window of the system. Use `upload`. If a script of the page opens that window, it gets no file.
 - A click on a `select` opens its list in the window. An option is chosen with the `select` action.
 - An action waits up to 5 seconds for its element to be visible, enabled and still. After that it gets 400 `bad_request`. The same happens when something covers the element. If the page removes the element during that wait, the call gets 404 `element_not_found`.
+- A click also waits until the browser has drawn the page, for as long as the call can spare and for 30 seconds at most. When the page is not drawn in that time, the call gets 400 `bad_request`, nothing is clicked and the tab stays open. A call with less than about 10 seconds left does not wait this way. Its press waits up to 5 seconds.
 
 ### Typing
 

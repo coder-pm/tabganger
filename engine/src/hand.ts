@@ -40,8 +40,10 @@ const LONG_WAIT_MS = 1_000
 /** How long the page may take to say whether it is hidden. After that the line in the log does not have it. */
 const HIDDEN_LIMIT_MS = 100
 
+/** For a click that has waited as long as a click may. More time for the call would not change that. */
+export const NOT_DRAWN_AT_ALL = 'The browser did not draw the page in this time, so nothing was clicked. Try again.'
 /** The tools of the MCP server leave out the sentence that names timeoutMs. */
-export const NOT_DRAWN = 'The browser did not draw the page in this time, so nothing was clicked. Try again. A larger timeoutMs can help.'
+export const NOT_DRAWN = `${NOT_DRAWN_AT_ALL} A larger timeoutMs can help.`
 
 /** The keys of the browser library for names that differ from ours or from system to system. */
 const KEY_PRESSES: Record<string, string> = {
@@ -428,17 +430,22 @@ export class Hand {
    * `readyMs`. A browser that has just started can take seconds until its first frame. So the engine waits here for the
    * frame, for as long as the call can spare. It keeps the time for the press and for its answer. When the frame does not
    * come in that time, the click ends here: a move of the mouse can hold for seconds on a page that is not drawn, and a
-   * call that runs out of time loses its tab. A call that has no time to spare goes on without a wait.
+   * call that runs out of time loses its tab.
+   *
+   * A call that can spare less than `readyMs` goes on without a wait. A wait shorter than that of the press would refuse
+   * a click that the press would have made. A call with a lot of time waits no longer than `drawnMs`, because a page that
+   * is not drawn for that long is not worth all the time of a long call.
    */
   async #waitForFrame(element: ElementHandle, { came }: DrawnFrame): Promise<void> {
     const spareMs = this.#job.remainingMs - this.#limits.readyMs - this.#limits.spareMs
-    if (spareMs <= 0) return
+    if (spareMs < this.#limits.readyMs) return
+    const { drawnMs } = this.#limits
     const began = performance.now()
-    const isDrawn = await this.with(element, () => within(came, spareMs))
+    const isDrawn = await this.with(element, () => within(came, Math.min(spareMs, drawnMs)))
     const ms = Math.round(performance.now() - began)
     if (!isDrawn) {
       log.warn('the browser did not draw a page before a click', { ms, ...(await this.#hidden()) })
-      throw new ApiError('bad_request', NOT_DRAWN)
+      throw new ApiError('bad_request', spareMs >= drawnMs ? NOT_DRAWN_AT_ALL : NOT_DRAWN)
     }
     if (ms >= LONG_WAIT_MS) log.info('a click waited for the browser to draw the page', { ms, ...(await this.#hidden()) })
   }

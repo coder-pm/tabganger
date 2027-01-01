@@ -16,14 +16,21 @@ import type { Page } from '../helpers/user.ts'
 
 const BOX = { x: 100, y: 100, width: 50, height: 20 }
 const NOT_DRAWN = 'The browser did not draw the page in this time, so nothing was clicked. Try again. A larger timeoutMs can help.'
+const NOT_DRAWN_AT_ALL = 'The browser did not draw the page in this time, so nothing was clicked. Try again.'
 const NOT_THROUGH = 'The click did not get through. Something covers the element or the page is busy. Read the content again before you repeat it.'
 
 const says = <T>(value: T) => (): Promise<T> => Promise.resolve(value)
 const NEVER = new Promise<never>(() => {})
 const LOOK_MS = 200
+const READY_MS = 100
+const SPARE_MS = 1_000
 
 interface Played {
   timeoutMs: number
+  /** How long a click waits at most for the page to be drawn. */
+  drawnMs?: number
+  /** How long the press waits for its element. */
+  readyMs?: number
   press: () => Promise<void>
   /** What the page says when it is asked whether it is hidden. */
   hidden?: Promise<boolean>
@@ -37,10 +44,10 @@ interface Played {
   step?: Step
 }
 
-type Actions = Record<'click' | 'choose' | 'ready', () => Promise<void>>
+type Actions = Record<'click' | 'choose' | 'ready', () => Promise<void>> & { job: Job }
 
 /** A hand on a page with one button. The browser library is played here and `frame` is when the page is drawn. */
-function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), scroll = says(undefined), isThere = says(true), step = (work) => work() }: Played): Actions {
+function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, drawnMs = DEFAULT_LIMITS.drawnMs, readyMs = READY_MS, press, hidden = Promise.resolve(false), wait = says(undefined), scroll = says(undefined), isThere = says(true), step = (work) => work() }: Played): Actions {
   const page = {
     evaluate: (expression: string): Promise<unknown> => {
       if (expression.includes('requestAnimationFrame')) return frame
@@ -77,14 +84,14 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
     pointer: new Pointer(page),
     step,
     job,
-    limits: { ...DEFAULT_LIMITS, pace: 0, readyMs: 100, spareMs: 1_000, lookMs: LOOK_MS },
+    limits: { ...DEFAULT_LIMITS, pace: 0, readyMs, spareMs: SPARE_MS, drawnMs, lookMs: LOOK_MS },
     random: () => 0.5,
     submits,
     passChallenge: says(false),
     isLeaving: () => false,
     navigations: () => 0,
   })
-  return { click: () => hand.click(element), choose: () => hand.choose(element, 0), ready: () => hand.ready(element, 'enabled') }
+  return { click: () => hand.click(element), choose: () => hand.choose(element, 0), ready: () => hand.ready(element, 'enabled'), job }
 }
 
 const refusal = (message: string) => (error: unknown): boolean => {
@@ -105,14 +112,66 @@ test('a click presses the button only after the page has been drawn', async (t) 
     },
   })
   const logged = captureLog(t)
-  // Longer than the press itself waits and long enough for a line in the log.
+  // Long enough for a line in the log, also when the test is held up before the wait begins.
   setTimeout(() => {
     order.push('frame')
     draw()
-  }, 1_200)
+  }, 2_000)
   await click()
   assert.deepEqual(order, ['frame', 'press'])
   assert.match(logged(), / info a click waited for the browser to draw the page ms=\d+ hidden=false\n$/)
+})
+
+test('a click with less time to spare than the press waits goes on without a wait of its own', async (t) => {
+  const { promise: frame, resolve: draw } = Promise.withResolvers<void>()
+  // The press waits for the frame, as that of the library does.
+  const press = t.mock.fn(() => frame)
+  // 50 ms to spare, which is less than READY_MS and less than the frame takes.
+  const { click } = handOn(t, frame, { timeoutMs: SPARE_MS + READY_MS + 50, press })
+  const logged = captureLog(t)
+  setTimeout(draw, 60)
+  await click()
+  assert.equal(press.mock.callCount(), 1)
+  assert.equal(logged(), '')
+})
+
+test('a click waits for a frame that comes later than the press would wait', async (t) => {
+  const { promise: frame, resolve: draw } = Promise.withResolvers<void>()
+  const order: string[] = []
+  const { click } = handOn(t, frame, {
+    timeoutMs: 60_000,
+    press: () => {
+      order.push('press')
+      return Promise.resolve()
+    },
+  })
+  setTimeout(() => {
+    order.push('frame')
+    draw()
+  }, 3 * READY_MS)
+  await click()
+  assert.deepEqual(order, ['frame', 'press'])
+})
+
+test('the wait for a frame leaves the time that the press needs', async (t) => {
+  // A long time for the press, so that a test that is held up for a moment does not look like a wait that took it.
+  const readyMs = 1_000
+  const { click, job } = handOn(t, NEVER, { timeoutMs: SPARE_MS + 2 * readyMs + 300, readyMs, press: says(undefined) })
+  await assert.rejects(click(), refusal(NOT_DRAWN))
+  const { remainingMs } = job
+  assert.ok(remainingMs >= readyMs + SPARE_MS - 500, `${remainingMs} ms left`)
+})
+
+test('a click does not wait longer than the limit for a page that is never drawn', { timeout: 10_000 }, async (t) => {
+  const drawnMs = 300
+  const press = t.mock.fn(says(undefined))
+  const { click } = handOn(t, NEVER, { timeoutMs: 60_000, drawnMs, press })
+  const began = performance.now()
+  await assert.rejects(click(), refusal(NOT_DRAWN_AT_ALL))
+  const ms = performance.now() - began
+  // A timer can be a little early.
+  assert.ok(ms > drawnMs - 10 && ms < 5_000, `${ms} ms`)
+  assert.equal(press.mock.callCount(), 0)
 })
 
 for (const [what, hidden, field] of [

@@ -53,6 +53,8 @@ export interface Limits {
   uploadCheckEntries: number
   /** How long an action waits for its element to be visible, enabled and not covered. */
   readyMs: number
+  /** How long a click waits at most for the browser to draw the page. */
+  drawnMs: number
   /** Kept from the time of a call, so that an action that fails can still say why. */
   spareMs: number
   /**
@@ -121,6 +123,7 @@ export const DEFAULT_LIMITS: Limits = {
   uploadCheckMs: 20_000,
   uploadCheckEntries: 2_000_000,
   readyMs: 5_000,
+  drawnMs: 30_000,
   spareMs: 250,
   lookMs: 500,
   arriveMs: 5_000,
