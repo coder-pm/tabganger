@@ -46,7 +46,7 @@ test('a warning about data that may have gone out keeps the whole message', () =
     assert.equal((errorBody(warned).error as Record<string, unknown>).mayHaveSent, true)
   }
   const cut = new ApiError('page_changed', 'The page has changed. Nothing was sent. Try again.').afterSubmit()
-  assert.equal(cut.message, 'The page has changed. This call had sent a form before that. Read the content of the page before you do anything else.')
+  assert.equal(cut.message, 'The page has changed. This call can have sent a form before that. Read the content of the page before you do anything else.')
   assert.equal(cut.details.mayHaveSent, undefined)
   const told = new ApiError('page_changed', 'The page took the text and may have sent it. The rest was not typed.', { index: 1, mayHaveSent: true })
   const same = told.afterMaybeSending()
@@ -67,7 +67,7 @@ test('after a sent form the error of a changed form says only what happened', ()
   const error = new ApiError('approval_stale', STALE).afterSubmit()
   assert.equal(
     error.message,
-    'The form or the page did not stay the same during this call, or the engine could not check that. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The form or the page did not stay the same during this call, or the engine could not check that. This call can have sent a form before that. Read the content of the page before you do anything else.',
   )
   assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
 })
@@ -80,7 +80,7 @@ test('after a sent form the error of a form that was gone before the question sa
   const error = lost().afterSubmit()
   assert.equal(
     error.message,
-    'The page tried to send a form that did not stay the same or that the engine could not check. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The page tried to send a form that did not stay the same or that the engine could not check. This call can have sent a form before that. Read the content of the page before you do anything else.',
   )
   assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
 })

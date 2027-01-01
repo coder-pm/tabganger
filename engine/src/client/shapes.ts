@@ -48,7 +48,7 @@ export const FAILURE = z.object({
     results: z.array(RESULT).optional(),
     /** What the page did after the last action that was done. */
     happened: z.object(HAPPENED).optional(),
-    /** The call had sent a form before the error. */
+    /** The call had sent a form before the error, or can have: the page did not say in time whether it got the form. */
     submitted: z.boolean().optional(),
     /** The call may have sent data in another way before the error. */
     mayHaveSent: z.boolean().optional(),

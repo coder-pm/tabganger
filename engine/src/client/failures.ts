@@ -103,7 +103,7 @@ function whichFailed({ index, results }: Failure): string {
 function isShown({ code, message, submitted = false }: Failure): boolean {
   // What the server says about these is all that the agent needs. The engine would tell it to do the work of the user.
   if (code === 'login_required' || code === 'browser_missing' || code === 'shutting_down') return false
-  // It names a header. After a form it says that the form was sent.
+  // It names a header. After a form it says that a form can have been sent.
   if (code === 'unauthorized' && !submitted) return false
   return !DEADLINES.includes(message)
 }
@@ -140,7 +140,7 @@ function sentenceFor({ code, submitted = false, headless = false }: Failure, bro
     case 'browser_missing':
       return browser
     case 'shutting_down': {
-      const form = ' A form was sent before that. When Tabganger runs again, open the page and look whether the post is there before you send anything.'
+      const form = ' A form can have been sent before that. When Tabganger runs again, open the page and look whether the post is there before you send anything.'
       return `Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.${submitted ? form : ''}`
     }
     case 'login_required':

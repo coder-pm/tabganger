@@ -296,7 +296,7 @@ test('a read that arrives after a later action is not kept', async (t) => {
   assert.equal(await client.fails('read', { tab: TAB, part: 2 }), STALE_PART)
 })
 
-const SUBMITTED = 'The page could not be read. This call had sent a form before that. Read the content of the page before you do anything else.'
+const SUBMITTED = 'The page could not be read. This call can have sent a form before that. Read the content of the page before you do anything else.'
 const STOPS = 'The engine is shutting down. Start it again, then repeat this.'
 const STOPPED = 'Tabganger is stopping or was stopped. Its tabs are closed. Tell the user. Do not start it yourself.'
 const TIME = 'The call did not finish in time. Try again or send a larger timeoutMs.'
@@ -308,7 +308,7 @@ for (const [what, tool, reply, text] of [
   ['a new token after a form', 'act', failure(401, 'unauthorized', SUBMITTED, { submitted: true }), `${SUBMITTED} Tabganger refused the token. ${DOCTOR} The tab may still be open. When the token works again, look whether the post is there before you send anything.`],
   ['a new token after a form with the tab', 'act', failure(401, 'unauthorized', SUBMITTED, { submitted: true, tabId: TAB }), `${SUBMITTED} Tabganger refused the token. ${DOCTOR} ${OPEN}`],
   ['an engine that stops', 'act', failure(503, 'shutting_down', STOPS, { tabId: TAB, index: 1, results: [{}] }), `Action 1, click: done.\nAction 2 failed. ${STOPPED}`],
-  ['an engine that stops after a form', 'act', failure(503, 'shutting_down', STOPS, { tabId: TAB, submitted: true }), `${STOPPED} A form was sent before that. When Tabganger runs again, open the page and look whether the post is there before you send anything.`],
+  ['an engine that stops after a form', 'act', failure(503, 'shutting_down', STOPS, { tabId: TAB, submitted: true }), `${STOPPED} A form can have been sent before that. When Tabganger runs again, open the page and look whether the post is there before you send anything.`],
   ['an engine that stops while a page loads', 'open', failure(503, 'shutting_down', STOPS), STOPPED],
   ['a refusal at the gate', 'profiles', failure(403, 'forbidden'), STRANGER],
   ['another program with JSON', 'profiles', { status: 200, body: { ok: true } }, STRANGER],

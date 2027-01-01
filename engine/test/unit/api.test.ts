@@ -918,7 +918,7 @@ test('a call that is ended says whether it had sent a form and what the page did
   // A full stop in an address or a number ends no sentence. What comes after the first one could make an agent send the form again.
   assert.equal(
     failure.message,
-    'The token for 127.0.0.1 was changed after 1.5 seconds. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The token for 127.0.0.1 was changed after 1.5 seconds. This call can have sent a form before that. Read the content of the page before you do anything else.',
   )
 })
 

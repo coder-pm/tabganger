@@ -48,7 +48,7 @@ interface ErrorDetails {
   results?: object[]
   /** What the page did after the last action that finished. Only there when it did something. */
   happened?: Happened<object>
-  /** The call had sent a form before the error. */
+  /** The call had sent a form before the error, or can have: the page did not say in time whether it got the form. */
   submitted?: true
   /** The call may have sent data in another way before the error. Not beside `submitted`, which says more. */
   mayHaveSent?: true
@@ -80,13 +80,14 @@ export class ApiError extends Error {
   }
 
   /**
-   * The same error for a call that had sent a form before. What the message says after its first sentence
+   * The same error for a call that had sent a form before, or can have. The engine does not always know which of the
+   * two it is, so the sentence claims the weaker one. What the message says after its first sentence
    * goes: it can say that nothing was sent or to try again and an agent would send the form twice. `submitted` says
    * more than `mayHaveSent`, so that one goes too.
    */
   afterSubmit(): ApiError {
     const [what = this.message] = FIRST_SENTENCE.exec(this.message) ?? []
-    const message = `${what} This call had sent a form before that. Read the content of the page before you do anything else.`
+    const message = `${what} This call can have sent a form before that. Read the content of the page before you do anything else.`
     const details: ErrorDetails = { ...this.details, submitted: true }
     delete details.mayHaveSent
     return this.copy(message, details)

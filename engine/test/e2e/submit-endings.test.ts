@@ -91,7 +91,7 @@ test('an action that fails after a form says only that the form was sent', async
   const { submitted, mayHaveSent, message } = await failed
   assert.equal(acting.site.posts.length, 1)
   assert.deepEqual([submitted, mayHaveSent], [true, undefined])
-  assert.equal(message, 'The page does not have this element, or no longer. This call had sent a form before that. Read the content of the page before you do anything else.')
+  assert.equal(message, 'The page does not have this element, or no longer. This call can have sent a form before that. Read the content of the page before you do anything else.')
 })
 
 const leads = (to: string): string => given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => { location = '${to}' }</script>`)

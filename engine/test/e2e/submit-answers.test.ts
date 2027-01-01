@@ -238,7 +238,7 @@ test('an error says that the allowed form was sent when its frame does not answe
   const { message, submitted } = await failure
   assert.equal(
     message,
-    'The form or the page did not stay the same during this call, or the engine could not check that. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The form or the page did not stay the same during this call, or the engine could not check that. This call can have sent a form before that. Read the content of the page before you do anything else.',
   )
   assert.equal(submitted, true)
   await waitFor('the post', () => acting.site.posts.length > 0)

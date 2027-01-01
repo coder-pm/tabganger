@@ -185,7 +185,7 @@ test('an agent reads once that a call may have sent data, whatever becomes of th
     assert.equal(tell('shutting_down', `It stops. ${MAY_HAVE_SENT}`, { mayHaveSent: true, ...tab }), `${stopped} ${sent} ${later}`)
   }
 
-  const form = 'It stops. This call had sent a form before that. Read the content of the page before you do anything else.'
+  const form = 'It stops. This call can have sent a form before that. Read the content of the page before you do anything else.'
   for (const code of ['timeout', 'unauthorized', 'shutting_down']) {
     for (const tab of [{}, { tabId: TAB }]) assert.equal(tell(code, form, { submitted: true, mayHaveSent: true, ...tab }), tell(code, form, { submitted: true, ...tab }))
   }
