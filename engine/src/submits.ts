@@ -1168,7 +1168,8 @@ async function frameOf(element: ElementHandle): Promise<Frame> {
   return frame
 }
 
-const STALE = 'The form or the page changed after the user was asked. Nothing was sent. Read the content again, then try again.'
+const STALE =
+  'The form or the page changed after the user was asked. The engine did not send the form. A script of the page can still send it. Read the content again before you try again.'
 
 const ESCAPED =
   'The page changed the form after the user was asked and the engine could not hold it back, so the changed form can have been sent. Read the content before you do anything else.'
@@ -1182,6 +1183,6 @@ const UNSURE =
 function lost(): ApiError {
   return new ApiError(
     'approval_stale',
-    'The page tried to send a form and changed it before the user could be asked, so this form was not sent. Read the content, then decide how to go on.',
+    'The page tried to send a form and changed it before the user could be asked. The engine did not let that form go. A script of the page can still send it. Read the content, then decide how to go on.',
   )
 }

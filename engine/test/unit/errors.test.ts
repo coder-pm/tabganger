@@ -57,6 +57,28 @@ test('a warning about data that may have gone out keeps the whole message', () =
   assert.equal(ended.reason, 'client_gone')
 })
 
+// The next two texts are written out because `submits.ts` does not export them.
+test('after a sent form the error of a changed form says only what happened', () => {
+  const stale = 'The form or the page changed after the user was asked. The engine did not send the form. A script of the page can still send it. Read the content again before you try again.'
+  const error = new ApiError('approval_stale', stale).afterSubmit()
+  assert.equal(
+    error.message,
+    'The form or the page changed after the user was asked. This call had sent a form before that. Read the content of the page before you do anything else.',
+  )
+  assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
+})
+
+test('after a sent form the error of a form that was gone before the question says only what happened', () => {
+  const lost =
+    'The page tried to send a form and changed it before the user could be asked. The engine did not let that form go. A script of the page can still send it. Read the content, then decide how to go on.'
+  const error = new ApiError('approval_stale', lost).afterSubmit()
+  assert.equal(
+    error.message,
+    'The page tried to send a form and changed it before the user could be asked. This call had sent a form before that. Read the content of the page before you do anything else.',
+  )
+  assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
+})
+
 test('an error of an action that gave up by itself stays one with more details and other words', () => {
   const error = new GaveUpError('The page is still loading. Wait again.')
   for (const one of [error, error.with({ index: 1 }), error.afterSubmit(), error.afterMaybeSending(), error.afterClose()]) {

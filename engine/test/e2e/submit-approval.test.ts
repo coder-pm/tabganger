@@ -100,7 +100,7 @@ test('an answer is worth nothing when something changed while the user was asked
       const question = await acting.question(acting.questions.length)
       await change(page)
       await acting.answer(question, true)
-      assert.match((await call).message, /Nothing was sent/)
+      assert.match((await call).message, /The engine did not send the form\. A script of the page can still send it\./)
     })
   }
   await t.test('a frame that is gone', async () => {

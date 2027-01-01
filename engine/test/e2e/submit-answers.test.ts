@@ -202,7 +202,7 @@ test('a held form that the page takes away before the question is an error', asy
     await t.test(what, async () => {
       await acting.open(scripted(`${FORM}<iframe></iframe>${GO}`, onGo(`by('f').requestSubmit(by('s')); ${script}`)))
       const { message, submitted } = await acting.fails(409, 'approval_stale', [click('#go')])
-      assert.match(message, /^The page tried to send a form and changed it before the user could be asked, so this form was not sent\./)
+      assert.match(message, /^The page tried to send a form and changed it before the user could be asked\. The engine did not let that form go\. A script of the page can still send it\./)
       assert.equal(submitted, undefined)
     })
   }

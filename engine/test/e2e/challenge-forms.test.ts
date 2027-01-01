@@ -197,7 +197,7 @@ for (const [what, action] of [['a click', click('#save')], ['a key', { type: 'pr
     await page.click('#save')
     const { message, submitted } = await failed
     assert.match(message, /was with the user.*does not know.*Read the content/)
-    assert.doesNotMatch(message, /Nothing was sent|try again/)
+    assert.doesNotMatch(message, /Nothing was sent|did not send the form|did not let that form go|try again/)
     assert.deepEqual([submitted, acting.questions.length, paths(acting)], [undefined, 1, ['/posted']])
   })
 
@@ -402,7 +402,7 @@ test('nobody is told that the user had the page when a challenge has passed by i
   await page.evaluate(`document.getElementById('order').remove(); ${UNSIGN}`)
   const { message, submitted } = await failed
   assert.match(message, /does not know.*Read the content/)
-  assert.doesNotMatch(message, /with the user|Nothing was sent/)
+  assert.doesNotMatch(message, /with the user|Nothing was sent|did not send the form|did not let that form go/)
   assert.deepEqual([submitted, acting.questions.length, acting.site.posts, wasHanded(acting)], [undefined, 1, [], false])
 })
 
