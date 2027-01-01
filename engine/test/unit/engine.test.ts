@@ -120,6 +120,8 @@ interface SilentTabs {
   said: string[]
   change: (...values: boolean[]) => void
   popUp: () => void
+  /** Opens a tab of the same kind in a profile and resolves to its id. */
+  open: (profileId: string) => Promise<string>
   /** How many listeners have come so far. */
   listeners: () => number
   /** Has the browser take the listener with this number now. */
@@ -170,13 +172,13 @@ async function silentTabs(t: TestContext, answers: number[] = []): Promise<Silen
   }
   // On the played clock too, so that a tab that closes in the test ends its own timer.
   const visit = { url: 'http://127.0.0.1/', allowLogin: false, timeoutMs: 20_000, challengeMs: 0 }
-  const tabIds: string[] = []
-  for (let n = 0; n < 2; n++) {
+  const open = async (inProfile: string): Promise<string> => {
     let isOver = false
-    const opening = engine.engine.tabs.open(profileId, visit, new AbortController().signal).finally(() => (isOver = true))
+    const opening = engine.engine.tabs.open(inProfile, visit, new AbortController().signal).finally(() => (isOver = true))
     while (!isOver) await pass(10)
-    tabIds.push((await opening).id)
+    return (await opening).id
   }
+  const tabIds = [await open(profileId), await open(profileId)]
   /** Each change adds what its answer says to the list when the answer comes. */
   const said: string[] = []
   const change = (...values: boolean[]): void => {
@@ -189,7 +191,7 @@ async function silentTabs(t: TestContext, answers: number[] = []): Promise<Silen
     assert.ok(session)
     engine.engine.tabs.adopt(profileId, { session, page: newPage() }, null)
   }
-  return { engine, profileId, tabIds, pass, said, change, popUp, listeners: () => taken.length, answer }
+  return { engine, profileId, tabIds, pass, said, change, popUp, open, listeners: () => taken.length, answer }
 }
 
 test('a change of the setting is answered after one limit when two tabs do not answer, and the state comes with the answer', async (t) => {
@@ -405,6 +407,107 @@ test('a tab that does not answer costs a change of the setting one limit beside 
   assert.deepEqual(said, [])
   await pass(1)
   assert.deepEqual(said, ['asks'])
+})
+
+test('a change of the setting that comes again waits for the listener of a tab that came since the answer', async (t) => {
+  const { pass, said, change, popUp, answer } = await silentTabs(t, [0, 1])
+  change(true)
+  await pass(0)
+  assert.deepEqual(said, ['asks'])
+  await pass(1_900)
+  popUp()
+  await pass(50)
+  change(true)
+  await pass(249)
+  assert.deepEqual(said, ['asks'])
+  answer(2)
+  await pass(0)
+  assert.deepEqual(said, ['asks', 'asks'])
+})
+
+test('a change of the setting that comes again before the limit of the one before is over gets a whole limit', async (t) => {
+  const { pass, said, change, popUp } = await silentTabs(t, [0, 1])
+  change(true)
+  await pass(0)
+  assert.deepEqual(said, ['asks'])
+  await pass(1_900)
+  popUp()
+  await pass(50)
+  change(true)
+  await pass(1_999)
+  assert.deepEqual(said, ['asks'])
+  await pass(1)
+  assert.deepEqual(said, ['asks', 'asks'])
+})
+
+test('an older limit does not end the wait of a later change', async (t) => {
+  const { pass, said, change, popUp, listeners, answer } = await silentTabs(t)
+  change(true)
+  await pass(800)
+  assert.equal(listeners(), 2)
+  change(false, true)
+  await pass(1_500)
+  assert.equal(listeners(), 4)
+  popUp()
+  await pass(100)
+  // Those of the last change. The tab that the page opened holds the answers from here on.
+  answer(2)
+  answer(3)
+  await pass(399)
+  assert.deepEqual(said, [])
+  await pass(1)
+  assert.deepEqual(said, ['asks', 'asks', 'asks'])
+})
+
+test('a command that still waits is answered with the last change of its profile', async (t) => {
+  const { pass, said, change } = await silentTabs(t)
+  change(true)
+  await pass(1_500)
+  change(true)
+  await pass(1_500)
+  change(true)
+  await pass(1_999)
+  assert.deepEqual(said, [])
+  await pass(1)
+  assert.deepEqual(said, ['asks', 'asks', 'asks'])
+})
+
+test('a change of the setting in one profile does not move the limit of another', async (t) => {
+  const { engine, pass, said, change, open } = await silentTabs(t)
+  const other = await engine.create('lab-a')
+  await engine.ok({ type: 'profiles.update', profileId: other, askBeforeSubmit: false })
+  await open(other)
+  change(true)
+  await pass(1_500)
+  let isAnswered = false
+  void engine.ok({ type: 'profiles.update', profileId: other, askBeforeSubmit: true }).then(() => (isAnswered = true))
+  await pass(499)
+  assert.deepEqual([said, isAnswered], [[], false])
+  await pass(1)
+  assert.deepEqual([said, isAnswered], [['asks'], false])
+  await pass(1_499)
+  assert.equal(isAnswered, false)
+  await pass(1)
+  assert.equal(isAnswered, true)
+})
+
+test('changes of the setting of one profile are answered in the order in which they came', async (t) => {
+  const { engine, profileId, pass } = await silentTabs(t)
+  const order: number[] = []
+  const change = (inProfile: string, askBeforeSubmit: boolean, n: number): Promise<unknown> =>
+    engine.ok({ type: 'profiles.update', profileId: inProfile, askBeforeSubmit }).then(() => order.push(n))
+  const withoutTabs = await engine.create('lab-a')
+  for (const values of [[true, false], [false, true], [true, false, true], [true, true]]) {
+    await Promise.all(values.map((value, n) => change(withoutTabs, value, n)))
+    assert.deepEqual(order.splice(0), [...values.keys()])
+  }
+  void change(profileId, true, 0)
+  await pass(1_500)
+  void change(profileId, true, 1)
+  await pass(1_999)
+  assert.deepEqual(order, [])
+  await pass(1)
+  assert.deepEqual(order, [0, 1])
 })
 
 test('two opens at once start one browser', async (t) => {

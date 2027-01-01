@@ -264,6 +264,30 @@ test('the answer to a change comes after the listener of a tab that a busy page 
   assert.equal(await placeOf(popup.mainFrame()), 'in front')
 })
 
+test('a change that comes again after a page opened a busy tab is answered after the listener of that tab', async (t) => {
+  const acting = await start(t)
+  // The first start of the browser writes the file.
+  await acting.open('/')
+  await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+  allowPopups(acting)
+  await asks(acting, false)
+  const opener = await acting.open('/')
+  const arrived = acting.engine.context(acting.profileId).waitForEvent('page')
+  const seen = watchRegistrations(acting)
+  await asks(acting, true)
+  const { opened } = seen
+  await sleep(1_500)
+  // Another host, so that the new tab has a process of its own and the engine learns of it while it is busy.
+  const busy = acting.site.url.replace('127.0.0.1', 'localhost') + given(`<script>const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=700', false); request.send()</script>`)
+  await opener.evaluate(`setTimeout(() => open(${JSON.stringify(busy).replaceAll('</', '<\\/')}, '_blank', 'noopener'), 0), 1`)
+  const popup = await arrived
+  await waitFor('the new tab in the engine', () => seen.opened > opened)
+  await sleep(100)
+  await asks(acting, true)
+  await popup.goto(acting.site.url + hiding())
+  assert.equal(await placeOf(popup.mainFrame()), 'in front')
+})
+
 test('the setting is turned on with one warning when the browser does not answer about the listener', async (t) => {
   const log = captureLog(t)
   const acting = await start(t)
