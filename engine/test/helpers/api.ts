@@ -130,7 +130,7 @@ export function assertError(answer: Pick<Answer, 'status' | 'body'>, status: num
   for (const list of happened === undefined ? [] : [happened, ...(Object.values(happened as object) as unknown[])]) assert.ok(Object.keys(list as object).length > 0, 'nothing is there without an entry')
   if (submitted) {
     assert.match(message, / This call had sent a form before that\. Read the content of the page before you do anything else\.$/)
-    assert.doesNotMatch(message, /[Nn]othing was|again/)
+    assert.doesNotMatch(message, /[Nn]othing was|sent nothing|did not send|did not let|again/)
   }
   // Its own words stay in front. It says it once.
   if (mayHaveSent) assert.ok(message.endsWith(`. ${MAY_HAVE_SENT}`) !== message.includes('may have sent it.'), message)

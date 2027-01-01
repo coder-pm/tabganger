@@ -14,6 +14,7 @@ import { captureLog } from '../helpers/log.ts'
 import { swapping } from '../helpers/swap.ts'
 import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
+import { given } from '../site/server.ts'
 
 interface Setup {
   acting: Acting
@@ -42,6 +43,9 @@ async function waitForInput(acting: Acting): Promise<string> {
   })
   return ref ?? ''
 }
+
+/** The error when the answer of the user is worth nothing. */
+const STALE = 'The file or the page did not stay the same during this call, or the engine could not check that. This action uploaded nothing. Read the content again, then try again.'
 
 const attached = (page: Page): Promise<number> => page.evaluate<number>(`document.getElementById('file').files.length`)
 
@@ -192,12 +196,26 @@ test('an answer is worth nothing when the input changed', async (t) => {
       const question = await acting.question(acting.questions.length)
       await page.evaluate(`{ const file = document.getElementById('file'); window.file = file; ${change} }`)
       await acting.answer(question, true)
-      assert.match((await call).message, /Nothing was uploaded/)
+      assert.equal((await call).message, STALE)
       assert.equal(await page.evaluate(`window.file.files?.length ?? 0`), 0)
       assert.equal(await page.evaluate(`document.getElementById('file')?.files?.length ?? 0`), 0)
     })
   }
   assert.deepEqual(copiesOf(acting), [])
+})
+
+test('an upload that fails after the same file went to another input speaks only of its own action', async (t) => {
+  const { acting, path } = await setup(t)
+  const sends = `document.getElementById('a').onchange = (event) => fetch('/posted', { method: 'POST', body: event.target.files[0] })`
+  const page = await acting.open(given(`<input id="a" type="file"><input id="b" type="file"><script>${sends}</script>`))
+  const call = acting.fails(409, 'approval_stale', [{ type: 'upload', selector: '#a', path }, { type: 'upload', selector: '#b', path }])
+  await acting.answer(await acting.question(), true)
+  const question = await acting.question(1)
+  await page.evaluate(`document.getElementById('b').remove()`)
+  await acting.answer(question, true)
+  const { message, index, mayHaveSent } = await call
+  assert.equal(message, `${STALE} This call may have sent data to the site before that. Read the content of the page before you repeat anything.`)
+  assert.deepEqual([index, mayHaveSent, acting.site.posts.map(({ body }) => body)], [1, true, ['hello world']])
 })
 
 /** Makes the page read the file as soon as it has one and then do something with the input. */

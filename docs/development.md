@@ -194,7 +194,7 @@ Text from a page or an agent stands behind `  | `. The terminal's own words neve
 
 Fields that the page shows and fields that the agent wrote are printed in full, as far as the engine sent them. A hidden field that the agent did not write is cut after 300 characters. `show <n>` prints all of it. When something is missing, the line above the answer says so.
 
-After `allow` the engine checks the page once more. The form or the post is not sent if the page has changed. Then the agent is told and this window shows nothing.
+After `allow` the engine checks the page once more. The engine does not send the form or the post if the page has changed. Then the agent is told and this window shows nothing.
 
 The first answer to a question counts. A second line for it changes nothing and the terminal says so.
 

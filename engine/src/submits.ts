@@ -1168,8 +1168,11 @@ async function frameOf(element: ElementHandle): Promise<Frame> {
   return frame
 }
 
-const STALE =
-  'The form or the page changed after the user was asked. The engine did not send the form. A script of the page can still send it. Read the content again before you try again.'
+// The places that use the next two texts know different things: something differs, something is gone, no answer came in
+// time or another call has the tab. So neither text names one cause. The first sentence says nothing about sending,
+// because the error of a call that had sent a form before keeps only that one.
+export const STALE =
+  'The form or the page did not stay the same during this call, or the engine could not check that. This call sent nothing after that. A script of the page can have sent the data or can still send it. Read the content again before you try again.'
 
 const ESCAPED =
   'The page changed the form after the user was asked and the engine could not hold it back, so the changed form can have been sent. Read the content before you do anything else.'
@@ -1180,9 +1183,10 @@ const UNKNOWN =
 const UNSURE =
   'A check came up after the user had allowed the form, so the engine does not know whether the form was sent. Read the content before you do anything else.'
 
-function lost(): ApiError {
+/** The user can have been asked about that form and have allowed it, when a challenge came after the answer. */
+export function lost(): ApiError {
   return new ApiError(
     'approval_stale',
-    'The page tried to send a form and changed it before the user could be asked. The engine did not let that form go. A script of the page can still send it. Read the content, then decide how to go on.',
+    'The page tried to send a form that did not stay the same or that the engine could not check. The engine did not let that form go. A script of the page can have sent the data or can still send it. Read the content, then decide how to go on.',
   )
 }

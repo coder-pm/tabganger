@@ -721,10 +721,11 @@ export function hasLineBreak(): ApiError {
   )
 }
 
+/** An earlier action of the same call can have uploaded the same file, so the text speaks only of this one. */
 function stale(): ApiError {
   return new ApiError(
     'approval_stale',
-    'The file or the page changed while the user was asked. Nothing was uploaded. Read the content again, then try again.',
+    'The file or the page did not stay the same during this call, or the engine could not check that. This action uploaded nothing. Read the content again, then try again.',
   )
 }
 

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Frame, Page } from 'patchright'
 import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
+import { lost } from '../../src/submits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
@@ -197,7 +198,7 @@ for (const [what, action] of [['a click', click('#save')], ['a key', { type: 'pr
     await page.click('#save')
     const { message, submitted } = await failed
     assert.match(message, /was with the user.*does not know.*Read the content/)
-    assert.doesNotMatch(message, /Nothing was sent|did not send the form|did not let that form go|try again/)
+    assert.doesNotMatch(message, /Nothing was sent|sent nothing after that|did not let that form go|try again/)
     assert.deepEqual([submitted, acting.questions.length, paths(acting)], [undefined, 1, ['/posted']])
   })
 
@@ -402,8 +403,35 @@ test('nobody is told that the user had the page when a challenge has passed by i
   await page.evaluate(`document.getElementById('order').remove(); ${UNSIGN}`)
   const { message, submitted } = await failed
   assert.match(message, /does not know.*Read the content/)
-  assert.doesNotMatch(message, /with the user|Nothing was sent|did not send the form|did not let that form go/)
+  assert.doesNotMatch(message, /with the user|Nothing was sent|sent nothing after that|did not let that form go/)
   assert.deepEqual([submitted, acting.questions.length, acting.site.posts, wasHanded(acting)], [undefined, 1, [], false])
+})
+
+test('an allowed form that is held again after a challenge and then goes away is an error', async (t) => {
+  const acting = await start(t, { challengeGraceMs: 3_000 })
+  const page = await acting.open(scripted(ORDER + GO, onGo(`by('order').requestSubmit()`)))
+  const failed = acting.fails(409, 'approval_stale', [click('#go')])
+  const question = await acting.question()
+  await page.evaluate(SIGN)
+  await acting.answer(question, true)
+  await seen(acting)
+  const frame = page.mainFrame()
+  const evaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>
+  let isGone = false
+  frame.evaluate = (async (work: unknown, argument?: unknown) => {
+    const answer = await evaluate(work, argument)
+    // The engine holds the form again and has not asked about it yet.
+    if (!isGone && (argument as unknown[] | undefined)?.[1] === 'unpark') {
+      isGone = true
+      await evaluate(`document.getElementById('order').remove()`)
+    }
+    return answer
+  }) as Frame['evaluate']
+  await page.evaluate(UNSIGN)
+  const { message, submitted } = await failed
+  assert.equal(message, lost().message)
+  await sleep(300)
+  assert.deepEqual([isGone, submitted, acting.questions.length, acting.site.posts, wasHanded(acting)], [true, undefined, 1, [], false])
 })
 
 for (const [what, onClick, second] of [

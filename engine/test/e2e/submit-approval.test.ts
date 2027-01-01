@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { callPage, install } from '../../src/page-call.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import type { SummaryField } from '../../src/submit-summary.ts'
+import { STALE } from '../../src/submits.ts'
 import { startActing } from '../helpers/acting.ts'
 import { captureLog } from '../helpers/log.ts'
 import type { Page } from '../helpers/user.ts'
@@ -100,7 +101,7 @@ test('an answer is worth nothing when something changed while the user was asked
       const question = await acting.question(acting.questions.length)
       await change(page)
       await acting.answer(question, true)
-      assert.match((await call).message, /The engine did not send the form\. A script of the page can still send it\./)
+      assert.equal((await call).message, STALE)
     })
   }
   await t.test('a frame that is gone', async () => {

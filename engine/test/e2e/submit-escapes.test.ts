@@ -193,7 +193,7 @@ test('a page can not change a form after the user allowed it', async (t) => {
         await acting.page.reload()
         const stale = acting.fails(409, 'approval_stale', [click(selector)])
         await acting.answer(await acting.question(asked), true)
-        assert.match((await stale).message, /The engine did not send the form\./)
+        assert.match((await stale).message, /This call sent nothing after that\./)
         assert.equal(acting.questions.length, asked + 1)
       }
     })
@@ -675,7 +675,7 @@ interface Outcome {
   submitted?: boolean
   posts: string[]
 }
-const NOT_SENT: Outcome = { status: 409, code: 'approval_stale', says: 'The engine did not send the form.', posts: [] }
+const NOT_SENT: Outcome = { status: 409, code: 'approval_stale', says: 'This call sent nothing after that.', posts: [] }
 const NOT_HELD: Outcome = { status: 409, code: 'approval_stale', says: 'can have been sent', submitted: true, posts: ['/posted t=mallory&act=save'] }
 const GOES_OUT: Outcome = { status: 200, submitted: true, posts: ['/posted t=1&act=save'] }
 
@@ -697,7 +697,7 @@ async function saysYes(acting: Acting, expected: Outcome, actions?: object[], wh
   const submitted = error ? error.submitted : results.find((result) => result.submitted !== undefined)?.submitted
   const outcome: Outcome = {
     status,
-    ...(error && { code: error.code, says: /The engine did not send the form\.|can have been sent/.exec(error.message)?.[0] ?? error.message }),
+    ...(error && { code: error.code, says: /This call sent nothing after that\.|can have been sent/.exec(error.message)?.[0] ?? error.message }),
     ...(submitted !== undefined && { submitted }),
     // Two windows can send in any order. The replaced numbers are the place on an image that was clicked.
     posts: acting.site.posts.slice(before).map((post) => `${post.path} ${post.body.replace(/\.([xy])=\d+/g, '.$1=N')}`).sort(),
@@ -1240,7 +1240,7 @@ test('the look of an open question stays when the user allows a form in another 
   await acting.answer(await acting.question(2), true)
   const { status, body } = await call
   const { error } = body as { error?: { code: string; message: string } }
-  assert.deepEqual([status, error?.code, /The engine did not send the form\.|can have been sent/.exec(error?.message ?? '')?.[0]], [409, 'approval_stale', 'can have been sent'])
+  assert.deepEqual([status, error?.code, /This call sent nothing after that\.|can have been sent/.exec(error?.message ?? '')?.[0]], [409, 'approval_stale', 'can have been sent'])
   assert.ok(acting.site.posts.some((post) => post.body === 'u=two'))
 })
 

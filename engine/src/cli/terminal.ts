@@ -364,9 +364,9 @@ export class Terminal {
       question.answer = null
       return this.#printBehind(visible(reply.error.message))
     }
-    const what = request.summary.post === true ? 'The post' : 'The form'
+    const what = request.summary.post === true ? 'the post' : 'the form'
     const after =
-      allow && request.kind === 'submit' ? ` ${what} is not sent if the page has changed. Then the agent is told and this window shows nothing.` : ''
+      allow && request.kind === 'submit' ? ` The engine does not send ${what} if the page has changed. Then the agent is told and this window shows nothing.` : ''
     this.#printBehind(`Question ${number} ${allow ? 'allowed' : 'denied'}.${after}`)
     this.#remove(question)
   }

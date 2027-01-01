@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ApiError, codeOf, EndedError, errorBody, GaveUpError } from '../../src/api/errors.ts'
 import { errorFields } from '../../src/errors.ts'
+import { lost, STALE } from '../../src/submits.ts'
 
 test('only the class and the system code of an error may be logged', () => {
   const secret = 'https://example.com/?key=secret'
@@ -57,24 +58,29 @@ test('a warning about data that may have gone out keeps the whole message', () =
   assert.equal(ended.reason, 'client_gone')
 })
 
-// The next two texts are written out because `submits.ts` does not export them.
+// The next two tests write the texts out, so that whoever changes one also sees what its short form says then.
 test('after a sent form the error of a changed form says only what happened', () => {
-  const stale = 'The form or the page changed after the user was asked. The engine did not send the form. A script of the page can still send it. Read the content again before you try again.'
-  const error = new ApiError('approval_stale', stale).afterSubmit()
+  assert.equal(
+    STALE,
+    'The form or the page did not stay the same during this call, or the engine could not check that. This call sent nothing after that. A script of the page can have sent the data or can still send it. Read the content again before you try again.',
+  )
+  const error = new ApiError('approval_stale', STALE).afterSubmit()
   assert.equal(
     error.message,
-    'The form or the page changed after the user was asked. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The form or the page did not stay the same during this call, or the engine could not check that. This call had sent a form before that. Read the content of the page before you do anything else.',
   )
   assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
 })
 
 test('after a sent form the error of a form that was gone before the question says only what happened', () => {
-  const lost =
-    'The page tried to send a form and changed it before the user could be asked. The engine did not let that form go. A script of the page can still send it. Read the content, then decide how to go on.'
-  const error = new ApiError('approval_stale', lost).afterSubmit()
+  assert.equal(
+    lost().message,
+    'The page tried to send a form that did not stay the same or that the engine could not check. The engine did not let that form go. A script of the page can have sent the data or can still send it. Read the content, then decide how to go on.',
+  )
+  const error = lost().afterSubmit()
   assert.equal(
     error.message,
-    'The page tried to send a form and changed it before the user could be asked. This call had sent a form before that. Read the content of the page before you do anything else.',
+    'The page tried to send a form that did not stay the same or that the engine could not check. This call had sent a form before that. Read the content of the page before you do anything else.',
   )
   assert.deepEqual([error.code, error.details], ['approval_stale', { submitted: true }])
 })

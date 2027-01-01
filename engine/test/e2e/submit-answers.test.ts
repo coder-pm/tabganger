@@ -7,7 +7,7 @@ import type { Limits } from '../../src/limits.ts'
 import { callPage, install } from '../../src/page-call.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import { Presses } from '../../src/presses.ts'
-import { Submits } from '../../src/submits.ts'
+import { lost, STALE, Submits } from '../../src/submits.ts'
 import type { Acting } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { waitFor } from '../helpers/wait.ts'
@@ -113,7 +113,7 @@ test('a question is over when its call has to let go of the page', async (t) => 
   })
   await submits.arm()
   await page.evaluate(`document.getElementById('f').requestSubmit()`)
-  const finished = assert.rejects(submits.finish(() => Promise.resolve()), { code: 'approval_stale' })
+  const finished = assert.rejects(submits.finish(() => Promise.resolve()), { code: 'approval_stale', message: STALE })
   await waitFor('the question', () => asked === 1)
   await submits.letGo(page)
   await finished
@@ -183,6 +183,24 @@ test('an error says when a form had been sent before it', async (t) => {
   })
 })
 
+test('an error says that the allowed form was sent when its frame does not answer in time after that', async (t) => {
+  const acting = await start(t)
+  // The engine waits 2 seconds for the frame. The request holds it up for longer.
+  const slow = `by('f').onsubmit = () => { const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=3000', false); request.send() };`
+  const inner = acting.site.url.replace('127.0.0.1', 'localhost') + scripted(FORM + GO, slow + onGo(`by('f').requestSubmit(by('s'))`))
+  await acting.open(given(`<iframe src="${inner.replaceAll('&', '&amp;')}"></iframe>`))
+  const failure = acting.fails(409, 'approval_stale', [{ type: 'click', ref: await acting.ref('button', 'Go') }])
+  await acting.answer(await acting.question(), true)
+  const { message, submitted } = await failure
+  assert.equal(
+    message,
+    'The form or the page did not stay the same during this call, or the engine could not check that. This call had sent a form before that. Read the content of the page before you do anything else.',
+  )
+  assert.equal(submitted, true)
+  await waitFor('the post', () => acting.site.posts.length > 0)
+  assert.deepEqual([bodies(acting), acting.questions.length], [['t=1&act=save'], 1])
+})
+
 test('a call that ends while a slow site answers a form says that it was sent', async (t) => {
   const acting = await start(t)
   await acting.open(given(`<form action="/slow"><input name="ms" value="20000"><button id="s">Save</button></form>`))
@@ -202,7 +220,7 @@ test('a held form that the page takes away before the question is an error', asy
     await t.test(what, async () => {
       await acting.open(scripted(`${FORM}<iframe></iframe>${GO}`, onGo(`by('f').requestSubmit(by('s')); ${script}`)))
       const { message, submitted } = await acting.fails(409, 'approval_stale', [click('#go')])
-      assert.match(message, /^The page tried to send a form and changed it before the user could be asked\. The engine did not let that form go\. A script of the page can still send it\./)
+      assert.equal(message, lost().message)
       assert.equal(submitted, undefined)
     })
   }

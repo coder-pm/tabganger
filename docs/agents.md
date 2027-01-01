@@ -103,7 +103,7 @@ The tools can't upload a file, take a capture, create a profile or get past a pa
 
 ## What you see and answer
 
-Before a form or a post is sent, the question appears in the terminal window of the engine. It shows the profile, the site, where the data goes and the texts that the agent wrote. Read it and type `allow` or `deny` with its number, for example `allow 3`. The call of the agent waits until then. When you deny it or do not answer in time, nothing is sent and the agent is told to ask you. In a profile whose question is turned off, the form or the post goes out at once. `profiles` tells the agent which profiles do not ask.
+Before a form or a post is sent, the question appears in the terminal window of the engine. It shows the profile, the site, where the data goes and the texts that the agent wrote. Read it and type `allow` or `deny` with its number, for example `allow 3`. The call of the agent waits until then. When you deny it or do not answer in time, the engine sends nothing and the agent is told to ask you. A script of the page can still send a form by itself, see [API](api.md#what-is-not-caught). In a profile whose question is turned off, the form or the post goes out at once. `profiles` tells the agent which profiles do not ask.
 
 After you deny a press that sends a text without a form, the same press is refused for one minute and you see no new question.
 
