@@ -511,6 +511,8 @@ export class Engine implements ApiHost {
         }
         // Before the wait, so that a command that comes during it is not undone.
         if (headless !== undefined) this.#profiles.setHeadless(profileId, headless)
+        // Only a change of the question waits. Another command for the profile that comes meanwhile is answered at
+        // once, and its reply shows the setting as it is stored, so before the listeners are there.
         await changing
         this.sendState()
         return { profile: this.#view(this.#profiles.get(profileId)) }
