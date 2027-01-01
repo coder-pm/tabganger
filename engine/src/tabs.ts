@@ -675,7 +675,7 @@ export class Tabs {
     const job = new Job(caller, timeoutMs, deadlineText)
     try {
       // A question whose client has just gone away is over in a moment.
-      if (tab.asking && !(await within(tab.asking, CLOSED_SIGN_MS))) throw tabPending()
+      if (tab.asking && !(await within(tab.asking, this.#limits.pendingMs))) throw tabPending()
       const result = await this.#run(tab, job, (step, signal, later) => work(tab, step, job, signal, later))
       if (action) this.#noteTab(tab, action)
       return result

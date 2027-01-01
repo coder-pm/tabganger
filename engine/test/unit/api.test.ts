@@ -219,6 +219,8 @@ test('the limits are the ones in the documentation', () => {
       capturesAtOnce: number(/most (\d+) captures/g),
       maxCaptureWidth: number(/wider than ([\d,]+) CSS pixels/g),
       maxCaptureHeight: number(/PNG ends at ([\d,]+) CSS pixels/g),
+      // The page says this one in words.
+      pendingMs: DEFAULT_LIMITS.pendingMs,
       // These are inner workings and not on the page.
       challengeLookMs: DEFAULT_LIMITS.challengeLookMs,
       quietMs: DEFAULT_LIMITS.quietMs,

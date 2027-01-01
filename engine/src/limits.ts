@@ -12,6 +12,11 @@ export interface Limits {
   approvalMs: number
   /** The longest time a call may ask to wait for the answers to its questions. */
   maxApprovalMs: number
+  /**
+   * How long a call waits for an open question on its tab to end before it gets `approval_pending`. A question whose
+   * client has just gone away is over in a moment.
+   */
+  pendingMs: number
   /** How long the engine does not ask again about a press that the user did not allow. */
   denialMs: number
   /** The deadline of a navigation when the call names none. */
@@ -101,6 +106,7 @@ export const DEFAULT_LIMITS: Limits = {
   idleTabMs: 30 * 60_000,
   approvalMs: 120_000,
   maxApprovalMs: 1_500_000,
+  pendingMs: 250,
   denialMs: 60_000,
   navigationMs: 30_000,
   captureMs: 60_000,

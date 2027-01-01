@@ -8,7 +8,7 @@ import { callPage, install } from '../../src/page-call.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import { Presses } from '../../src/presses.ts'
 import { lost, STALE, Submits } from '../../src/submits.ts'
-import type { Acting } from '../helpers/acting.ts'
+import type { Acting, ActionsAnswer } from '../helpers/acting.ts'
 import { startActing } from '../helpers/acting.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
@@ -57,6 +57,50 @@ test('a tab whose page the user is asked about refuses other calls, also one tha
   assert.deepEqual([bodies(acting), acting.questions.length], [['what=harmless'], 1])
   // After the answer the tab is free again.
   assert.equal((await acting.agent.call('GET', `/tabs/${other.id}/content`)).status, 200)
+})
+
+/**
+ * A call whose question is about the page of a tab that it has opened. Another call on that tab waits 5 seconds for the
+ * answer, so that a test does not have to hit a fraction of a second.
+ */
+async function askedAboutOpened(t: TestContext) {
+  const acting = await start(t, { pendingMs: 5_000 })
+  const popup = scripted(FORM, `setTimeout(() => by('f').requestSubmit(), 500)`)
+  await acting.open(given(`<a id="link" href="${popup.replaceAll('&', '&amp;')}" target="_blank">Open</a>`))
+  const opener = acting.tabId
+  const first = acting.agent.call('POST', `/tabs/${opener}/actions`, { body: { actions: [click('#link'), wait(6_000)] } })
+  const question = await acting.question()
+  const other = (await acting.agent.tabs('work')).find(({ id }) => id !== opener)
+  assert.ok(other)
+  return { acting, first, question, path: `/tabs/${other.id}` }
+}
+
+test('a call sends nothing when another call takes the tab that it asks about', async (t) => {
+  const { acting, first, question, path } = await askedAboutOpened(t)
+  const second = acting.agent.call('POST', `${path}/actions`, { body: { actions: [wait(300)] } })
+  // The second call has to be waiting when the answer comes, also on a computer that stands still for a second.
+  await sleep(1_500)
+  await acting.answer(question, true)
+  const { status, body } = await first
+  assert.equal(status, 409, JSON.stringify(body))
+  const { code, message, submitted } = (body as { error: { code: string; message: string; submitted?: true } }).error
+  assert.deepEqual([code, message, submitted], ['approval_stale', STALE, undefined])
+  assert.equal((await second).status, 200)
+  await sleep(300)
+  assert.deepEqual([acting.site.posts, acting.questions.length], [[], 1])
+})
+
+test('a call that only reads a tab with an open question takes nothing from the call that asked', async (t) => {
+  const { acting, first, question, path } = await askedAboutOpened(t)
+  const second = acting.agent.call('GET', `${path}/content`)
+  // The second call has to be waiting when the answer comes, also on a computer that stands still for a second.
+  await sleep(1_500)
+  await acting.answer(question, true)
+  const { status, body } = await first
+  assert.equal(status, 200, JSON.stringify(body))
+  assert.equal((body as ActionsAnswer).results.at(-1)?.submitted, true)
+  assert.equal((await second).status, 200)
+  assert.deepEqual([bodies(acting), acting.questions.length], [['t=1'], 1])
 })
 
 test('an answer is only for the question it was given to', async (t) => {
