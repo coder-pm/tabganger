@@ -194,7 +194,12 @@ test('a tab that a page of the user opens meanwhile is not given to an agent', a
   // The engine would lead a tab that it took elsewhere.
   const check = async (n: number): Promise<void> => {
     const popup = await waitFor(`the tab ${n} of the page`, () => popups[n])
-    await popup.waitForURL(`${site.url}/?popup=${n}`)
+    // A failure says where the tab is: one that the engine took has the address of an agent, one that did not load has none.
+    await popup.waitForURL(`${site.url}/?popup=${n}`).catch(async (error: Error) => {
+      const state = await Promise.race([popup.evaluate<string>('document.readyState'), sleep(2_000, 'no answer')]).catch(() => 'no answer')
+      const urls = context.pages().map((page) => page.url().replace(site.url, ''))
+      throw new Error(`the tab ${n} of the page is at "${popup.url().replace(site.url, '')}" (${popup.isClosed() ? 'closed' : state}), all tabs: ${urls.join(' ')}`, { cause: error })
+    })
     await popup.close()
   }
   let count = 0
