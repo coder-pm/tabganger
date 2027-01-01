@@ -26,6 +26,8 @@ const NO_FIRST_WINDOW = ' --no-startup-window'
 const NOT_IN_BACKGROUND = / warn a new tab was not made in the background, it comes to the front /g
 
 const openWindow = ({ engine, profileId }: CaptureSetup): Promise<unknown> => engine.ok({ type: 'profile.open', profileId })
+/** The status of an answer that made a tab. Of any other answer the whole of it, so that a red run says which error it was. */
+const made = ({ status, body }: { status: number; body: unknown }): unknown => (status === 201 ? status : { status, body })
 
 /** What a driver needs to start a browser with a window. */
 function launchOptions(t: TestContext): LaunchOptions {
@@ -431,8 +433,7 @@ test('a browser that reports its end some time after it closed its tabs is start
   browser.on('Target.targetCreated', ({ targetInfo: { targetId, type } }) => {
     if (type === 'page') quit(targetId).catch(() => {})
   })
-  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
-  assert.equal(status, 201)
+  assert.equal(made(await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })), 201)
   assert.equal(engine.driver.launches, 2)
 })
 
@@ -455,8 +456,8 @@ test('a browser whose other tab closes a moment after the new one and that repor
     await sleep(400)
     await browser.send('Browser.close').catch(() => {})
   }
-  const [{ status }] = await Promise.all([agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } }), quit()])
-  assert.equal(status, 201)
+  const [answer] = await Promise.all([agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } }), quit()])
+  assert.equal(made(answer), 201)
   assert.equal(engine.driver.launches, 2)
 })
 
@@ -541,8 +542,7 @@ test('a browser that the user quits while another page stands still is started a
   const context = engine.context(profileId)
   await blockPage(firstTab(context), site)
   await quitAtNextTab(context, 100)
-  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
-  assert.equal(status, 201)
+  assert.equal(made(await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })), 201)
   assert.equal(engine.driver.launches, 2)
 })
 
@@ -554,8 +554,7 @@ test('a browser that the user quits with twenty tabs is started again', async (t
   while (context.pages().length < 19) await context.newPage()
   await Promise.all(context.pages().map((page) => page.goto(`${site.url}/`)))
   await quitAtNextTab(context, 100)
-  const { status } = await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
-  assert.equal(status, 201)
+  assert.equal(made(await agent.call('POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })), 201)
   assert.equal(engine.driver.launches, 2)
 })
 
