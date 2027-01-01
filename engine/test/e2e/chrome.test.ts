@@ -338,7 +338,8 @@ test('without a window Google Chrome is asked once more when its file changes wh
   // This test is about the second question and not about that time.
   const acting = await start(t, { chromePath: file, identityLimitMs: 60_000, chromeStartLimitMs: 60_000 })
   await setHeadless(acting, acting.profileId)
-  await acting.open('/')
+  // The limits above do not count beyond the time of the call, which is 30 s when nothing else is said.
+  await acting.agent.openTab(acting.profileId, `${acting.site.url}/`, { timeoutMs: 150_000 })
   assert.deepEqual(starts.splice(0), ['identity chrome', 'identity chrome', 'profile chrome'])
   if (TABGANGER_TEST_CHROME) {
     const protocol = await acting.engine.context(acting.profileId).newCDPSession(acting.page)

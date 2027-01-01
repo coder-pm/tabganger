@@ -13,6 +13,7 @@ import { onCleanup, tempDir } from '../helpers/cleanup.ts'
 import { BROWSERS_DIR } from '../helpers/environment.ts'
 import { loadLibrary } from '../helpers/library.ts'
 import { captureLog } from '../helpers/log.ts'
+import { waitFor } from '../helpers/wait.ts'
 
 function progressOf(chunks: string[]): number[] {
   const values: number[] = []
@@ -398,13 +399,17 @@ interface Played {
  * A driver whose library starts no process. A browser that is asked what it is names the version of its file, after
  * `whileAsked` is done. A profile gets no browser, so its start always fails.
  */
-async function playLibrary(t: TestContext, whileAsked: (version: string, played: Played) => unknown = () => {}): Promise<Played> {
+async function playLibrary(
+  t: TestContext,
+  whileAsked: (version: string, played: Played) => unknown = () => {},
+  options: { identityLimitMs?: number } = {},
+): Promise<Played> {
   const dataDir = tempDir(t)
   const file = join(dataDir, 'chrome')
   writeFileSync(file, '1', { mode: 0o755 })
   // The library takes one folder of browsers for the whole process. An earlier test can have named it.
   const browsersDir = process.env.PLAYWRIGHT_BROWSERS_PATH ?? BROWSERS_DIR
-  const driver = new PatchrightDriver({ browsersDir, tmpDir: join(dataDir, 'tmp'), chromePath: file, sendReadHints: () => true })
+  const driver = new PatchrightDriver({ browsersDir, tmpDir: join(dataDir, 'tmp'), chromePath: file, sendReadHints: () => true, ...options })
   const folderOf = (name: string): string => join(dataDir, 'profiles', name)
   const open = async (name: string, browser: BrowserKind = 'chrome'): Promise<string> => {
     const userDataDir = folderOf(name)
@@ -445,6 +450,43 @@ test('a Google Chrome whose file changes while it is asked what it is starts wit
   })
   assert.equal(await open('work'), 'unknown')
   assert.deepEqual(starts, ['identity 1', 'identity 22', 'profile 22 as Chrome/22'])
+})
+
+test('a Google Chrome whose new file fails to say what it is starts without the answer of the old file', async (t) => {
+  const log = captureLog(t)
+  let hasFailed = false
+  const { starts, open } = await playLibrary(t, (version, { file }) => {
+    if (version === '1') writeFileSync(file, '22')
+    else if (!hasFailed) {
+      hasFailed = true
+      throw new Error('no answer')
+    }
+  })
+  assert.equal(await open('work'), 'unknown')
+  // Without a user agent of its own the profile says HeadlessChrome, with the version that really runs.
+  assert.deepEqual(starts.splice(0), ['identity 1', 'identity 22', 'profile 22 as undefined'])
+  assert.deepEqual(log().match(/ warn .*/g), [' warn the user agent of a browser with a window was not read, pages see HeadlessChrome error=Error'])
+
+  // The failed reading is not kept, so the next start asks again.
+  assert.equal(await open('work'), 'unknown')
+  assert.deepEqual(starts, ['identity 22', 'profile 22 as Chrome/22'])
+})
+
+test('a Google Chrome whose new file stays silent when it is asked ends the start', async (t) => {
+  const log = captureLog(t)
+  const { starts, askedIn, open } = await playLibrary(
+    t,
+    async (version, { file, askedIn }) => {
+      if (version === '1') return writeFileSync(file, '22')
+      // No process runs here. The silent browser ends when the driver looks for it to end it, as a real one does.
+      await waitFor('the end of the silent browser', () => lookedFor(log()).includes(askedIn.get(version) ?? ''))
+      throw new Error('the browser has ended')
+    },
+    { identityLimitMs: 1_000 },
+  )
+  assert.equal(await open('work'), 'chrome_no_answer')
+  assert.deepEqual(starts, ['identity 1', 'identity 22'])
+  assert.deepEqual(lookedFor(log()), [askedIn.get('22')])
 })
 
 test('a Google Chrome whose file changes each time it is asked is asked twice for one start', async (t) => {
