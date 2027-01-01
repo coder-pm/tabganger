@@ -1112,10 +1112,41 @@ test('a form that a script sent in a frame after the first yes does not count af
 test('an event of a reading that a script makes in a frame does not count', async (t) => {
   const acting = await start(t)
   // Without a form FormData reads nothing.
-  const makes = `const [form] = frames[0].document.forms; form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: new FormData() })); document.body.dataset.made = 'yes'`
+  const makes = `const [form] = frames[0].document.forms; form.dispatchEvent(new FormDataEvent('formdata', { bubbles: true, formData: new FormData() })); document.body.dataset.made = 'yes';`
   const page = await acting.openNext(scripted(goingTo('_blank') + OTHER_IN_FRAME, `by('s').addEventListener('click', () => { ${makes} }); ${onSend(KEEPS + CHANGES)}`))
   await saysYes(acting, NOT_SENT)
   assert.equal(await page.evaluate('document.body.dataset.made'), 'yes')
+  // The submit that is under way then has a look of its own.
+  await t.test('when it is made in the submit handler', async () => {
+    const page = await acting.openNext(scripted(goingTo('_blank') + OTHER_IN_FRAME, onSend(makes + KEEPS + CHANGES)))
+    await saysYes(acting, NOT_SENT)
+    assert.equal(await page.evaluate('document.body.dataset.made'), 'yes')
+  })
+})
+
+test('a look of a submit under way does nothing when it is called without an event', async (t) => {
+  const acting = await start(t)
+  // The engine calls the looks like this at a yes, and a submit can be under way in another window then. The scripts of
+  // the page can't reach the looks, so the test adds this. The document gets the event after the guard and before the form.
+  const calls = `document.addEventListener('submit', () => { const { more } = globalThis[Symbol.for('${FIRST_KEY}')].highest(), { dataset } = document.body; dataset.looks = more.size; dataset.threw = 'no'; try { for (const look of [...more]) look() } catch { dataset.threw = 'yes' } }, true)`
+  const rows: Array<[string, string, Outcome]> = [
+    ['for a form that changes', KEEPS + CHANGES, NOT_SENT],
+    ['for a form that stays the same', KEEPS, GOES_OUT],
+  ]
+  for (const [what, handler, expected] of rows) {
+    await t.test(what, async () => {
+      const path = scripted(goingTo('_blank'), onSend(handler))
+      // The answer is the one that the same page gets without these calls.
+      await acting.openNext(path)
+      await saysYes(acting, expected)
+      const page = await acting.openNext(path)
+      await page.evaluate(calls)
+      await saysYes(acting, expected)
+      const [looks, threw] = await page.evaluate<[number, string]>('[Number(document.body.dataset.looks), document.body.dataset.threw]')
+      // The look of the yes is there too.
+      assert.deepEqual([looks, threw], [2, 'no'])
+    })
+  }
 })
 
 /** How many looks at the forms of other windows the page has. */
@@ -1154,6 +1185,29 @@ test('no look of a frame that went away and kept that to itself stays in the pag
       assert.equal(await looksIn(page), 0)
     })
   }
+})
+
+test('the next yes clears the looks of all frames that went away and kept that to themselves', async (t) => {
+  const acting = await start(t)
+  // A yes clears what earlier frames have left, so both frames have to be there until the second one. A picture task
+  // holds the click in the first frame up after its yes, so the user is asked about the form of the second frame
+  // meanwhile. The handler of that form then takes all frames away.
+  const own = `<form><button id="own">Own</button></form>`
+  const page = await acting.openNext(scripted(`<iframe src="${leaving('')}"></iframe>`.repeat(2) + own, `by('own').onclick = (event) => event.preventDefault();`))
+  await page.evaluate(`frames[1].document.forms[0].addEventListener('submit', (event) => { event.preventDefault(); for (const frame of document.querySelectorAll('iframe')) frame.remove() })`)
+  const save = { type: 'click', ref: await acting.ref('button', 'Save') }
+  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/actions`, { body: { actions: [save], approvalTimeoutMs: 10_000 } })
+  const question = await acting.question()
+  await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe id="task" src="/recaptcha/api2/bframe" style="width:400px;height:580px"></iframe>')`)
+  await waitFor('the frame of the picture task', () => page.frames().some((frame) => frame.url().endsWith('/recaptcha/api2/bframe')))
+  await page.evaluate('frames[1].document.forms[0].requestSubmit()')
+  await acting.answer(question, true)
+  await acting.answer(await acting.question(1), true)
+  await call
+  // One for each yes and one for the submit in whose middle the frames went.
+  assert.equal(await looksIn(page), 3)
+  await saysYes(acting, { status: 200, posts: [] }, [click('#own')])
+  assert.equal(await looksIn(page), 0)
 })
 
 test('a form that a script sent in a frame counts also after another frame went to another site and kept that to itself', async (t) => {
