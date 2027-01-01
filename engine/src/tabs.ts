@@ -14,7 +14,7 @@ import { isOfService, takesWholePage } from './challenge.ts'
 import type { GivenRefs, LinkForm, PageContent } from './content.ts'
 import { readContent } from './content.ts'
 import { errorFields } from './errors.ts'
-import { FirstListener } from './first-listener.ts'
+import { FirstListener, LIMIT_MS as LISTENER_LIMIT_MS } from './first-listener.ts'
 import { watchMoves } from './frame-moves.ts'
 import type { FormCall, FormResult } from './form.ts'
 import { runForm } from './form.ts'
@@ -208,6 +208,8 @@ export class Tabs {
   readonly #closedPages = new WeakSet<Page>()
   /** Profile ids, one entry for each tab that is on its way. */
   #opening: string[] = []
+  /** For each profile that was told to ask a short time ago: resolves to false when no answer waits for its tabs any longer. */
+  readonly #listenerLimits = new Map<string, Promise<false>>()
 
   constructor({ limits, dataDir, tmpDir, uploadsDir, openPage, asksBeforeSubmit, askUser, changed, note, now = Date.now }: Options) {
     this.#limits = limits
@@ -724,28 +726,45 @@ export class Tabs {
 
   /**
    * Called after the setting of the profile has changed. It counts for the next page of each open tab. Resolves when
-   * the browser has the listener of each tab that the profile has now, also when a later change brought it during the
-   * wait. A page that such a tab loads after the answer to the command then comes after the listener. The caller has to
-   * answer without another wait. A tab that comes later is not waited for, so a page that opens one tab after the other
-   * does not hold the answer. Such a tab gets its listener when it is added. A tab whose page does not answer within the
-   * limit is not waited for any longer. Its next page can come before the listener. The tabs wait side by side, so a
-   * browser that does not answer costs the command the limit of one listener, counted again when a later change brings
-   * another one during the wait. For a tab that is on its way to a page it answers only when that page is there. A
-   * listener that has ended is not waited for, so nothing holds the answer when the profile does not ask any more.
+   * the browser has the listener of every tab of the profile, so a page that such a tab loads after the answer to the
+   * command comes after the listener. The caller has to answer without another wait. The tabs are read anew after each
+   * wait, so a tab that comes meanwhile is waited for too, and so is a listener that a later change has brought.
+   *
+   * The whole wait ends at the latest one limit after the last change of the setting, so neither a tab that does not
+   * answer nor a page that opens one tab after the other holds the command for longer. The next page of a tab that is
+   * still open then can come before the listener. The engine asks the browser for the listener when a tab is added, but
+   * the browser takes it only when the page of the tab answers. For a tab that is on its way to a page that is when the
+   * page is there. A listener that has ended is not waited for, so nothing holds the answer when the profile does not
+   * ask any more.
    */
   async asksChanged(profileId: string): Promise<void> {
     for (const tab of this.#of(profileId)) this.#listenFirst(tab)
+    // The next change to a profile that asks gets a new limit.
+    if (!this.#asksBeforeSubmit(profileId)) this.#listenerLimits.delete(profileId)
     // The commands of one write all change the setting before any of them goes on after this line, so each looks at the
     // listeners that the last of them left.
     await Promise.resolve()
-    const tabs = this.#of(profileId)
     const waited = new Set<FirstListener>()
     for (;;) {
-      const next = tabs.flatMap(({ first }) => (first && !waited.has(first) ? [first] : []))
+      const next = this.#of(profileId).flatMap(({ first }) => (first && !waited.has(first) ? [first] : []))
       if (next.length === 0) return
       for (const first of next) waited.add(first)
-      await Promise.all(next.map((first) => first.ready()))
+      const ready = Promise.all(next.map((first) => first.ready())).then(() => true)
+      // Its timer starts after those of the listeners, so a listener that took too long has warned before the answer.
+      if (!(await Promise.race([ready, this.#listenerLimit(profileId)]))) return
     }
+  }
+
+  /** The limit that runs since the last change of the setting. Starts it when there is none. */
+  #listenerLimit(profileId: string): Promise<false> {
+    const running = this.#listenerLimits.get(profileId)
+    if (running) return running
+    const limit = sleep(LISTENER_LIMIT_MS, false as const, { ref: false }).finally(() => {
+      // A later change may have put its own there.
+      if (this.#listenerLimits.get(profileId) === limit) this.#listenerLimits.delete(profileId)
+    })
+    this.#listenerLimits.set(profileId, limit)
+    return limit
   }
 
   /** Forgets the tabs of a profile whose browser is closing or gone, and ends their jobs. Returns how many there were. */

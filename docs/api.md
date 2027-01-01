@@ -531,14 +531,14 @@ If a script sends a form while the fields are filled in and the user allows that
 
 What a form sends to a site often can't be taken back. That is why the engine asks the user before it lets a form go out. This is a setting of the profile. It is on in a new profile and `askBeforeSubmit` in the profile shows it. Only the user can change it, at the [prompt of the terminal](development.md#run-the-engine-in-a-terminal-with-a-prompt). There is no call for it in this API. A change counts from the next call on.
 
-In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with the next page that the tab starts to load after the change was answered. A page that the tab was loading at that moment does not have it. When the open page does not answer for 2 seconds, the command is answered then and the next page of that tab can be without it too. The log of the engine says so. A script can still do both in these places:
+In the pages of a profile that asks, the engine keeps one listener that does nothing between calls. It hears when the browser reads a form to send it. In a tab that an agent opened it comes before the scripts of the page. A script can then not keep that moment from the engine or set old values back for it. For a tab that was open when the setting was turned on this begins with the next page that the tab starts to load after the change was answered. A page that the tab was loading at that moment does not have it. When the open page does not answer for 2 seconds, the command is answered then and the next page of that tab can be without it too. The log of the engine says so. The next page of a tab that a page opens while the command waits can be without it as well. A script can still do both in these places:
 
 - a page that was written anew, for example with `document.open()`
 - a page from before the setting was turned on that the browser kept and shows again when the tab goes back or forward
 - a frame of another site
 - the frame of a [check of a service](#check-boxes-and-picture-tasks-in-a-page)
 - a frame with the `sandbox` attribute and without `allow-same-origin`
-- a tab that a page opened, until that tab loads its next page
+- a tab that a page opened, until that tab loads its next page. When the first page of such a tab is busy for long, the next one can be without the listener too
 - a form inside a shadow root
 - a form that a script moves into another tab or another window while it is sent
 - a form that a script moves into another frame or page of the tab while it is sent, when the two differ in scheme, host or port, or when a page that differs from them in one of these lies between them. Two frames with nothing but their common page around them have that page between them

@@ -7,7 +7,7 @@ import { within } from './time.ts'
  * The longest that the first page of a new tab waits for the browser to take the script. A change of the setting waits
  * as long for a tab that is open.
  */
-const LIMIT_MS = 2_000
+export const LIMIT_MS = 2_000
 
 /** What puts the listener into a new document. It runs in every document of the tab, so it is short. */
 export const FIRST_SCRIPT = `(() => {

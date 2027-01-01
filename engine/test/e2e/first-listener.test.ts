@@ -236,6 +236,34 @@ test('the setting is turned on while a page opens one busy tab after the other, 
   await waitFor('the next busy tab', () => opened() > before)
 })
 
+test('the answer to a change comes after the listener of a tab that a busy page had opened before it', async (t) => {
+  const acting = await start(t)
+  // The first start of the browser writes the file.
+  await acting.open('/')
+  await acting.engine.ok({ type: 'profile.close', profileId: acting.profileId })
+  allowPopups(acting)
+  await asks(acting, false)
+  const opener = await acting.open('/')
+  const arrived = Promise.withResolvers<Page>()
+  let hasCome = false
+  acting.engine.context(acting.profileId).on('page', (page) => {
+    hasCome = true
+    arrived.resolve(page)
+  })
+  let n = 0
+  // The new tab comes a moment before the page has its listener. It gets its own late enough for an answer that does not wait for it.
+  watchRegistrations(acting, () => (++n === 2 ? sleep(100) : Promise.resolve()))
+  // The new tab shares the process of the page, so the browser tells of it only when the page answers again.
+  await opener.evaluate(`setTimeout(() => { open('/', '_blank'); const request = new XMLHttpRequest(); request.open('GET', '/slow?ms=1000', false); request.send() }, 0), 1`)
+  await waitFor('the busy page', () => acting.site.asked.some((path) => path.startsWith('/slow')))
+  await sleep(200)
+  assert.equal(hasCome, false)
+  await asks(acting, true)
+  const popup = await arrived.promise
+  await popup.goto(acting.site.url + hiding())
+  assert.equal(await placeOf(popup.mainFrame()), 'in front')
+})
+
 test('the setting is turned on with one warning when the browser does not answer about the listener', async (t) => {
   const log = captureLog(t)
   const acting = await start(t)
