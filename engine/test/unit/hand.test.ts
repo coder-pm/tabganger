@@ -29,6 +29,8 @@ interface Played {
   hidden?: Promise<boolean>
   /** A wait for a state of the button. */
   wait?: (state: string) => Promise<void>
+  /** The scroll that brings the button into view. */
+  scroll?: () => Promise<void>
   /** What the page says when it is asked whether the button is still in it. */
   isThere?: () => Promise<boolean>
   /** Runs each piece of work, as the queue of the tab does. */
@@ -38,7 +40,7 @@ interface Played {
 type Actions = Record<'click' | 'choose' | 'ready', () => Promise<void>>
 
 /** A hand on a page with one button. The browser library is played here and `frame` is when the page is drawn. */
-function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), isThere = says(true), step = (work) => work() }: Played): Actions {
+function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden = Promise.resolve(false), wait = says(undefined), scroll = says(undefined), isThere = says(true), step = (work) => work() }: Played): Actions {
   const page = {
     evaluate: (expression: string): Promise<unknown> => {
       if (expression.includes('requestAnimationFrame')) return frame
@@ -52,7 +54,7 @@ function handOn(t: TestContext, frame: Promise<void>, { timeoutMs, press, hidden
     waitForElementState: wait,
     ownerFrame: says({}),
     boundingBox: says(BOX),
-    scrollIntoViewIfNeeded: says(undefined),
+    scrollIntoViewIfNeeded: scroll,
     // It has what each of the looks at the button in the page asks for.
     evaluate: (work: unknown): Promise<unknown> =>
       String(work).includes('isConnected') ? isThere() : Promise.resolve({ ...BOX, border: { x: 0, y: 0 }, parts: [{ ...BOX, x: 0, y: 0 }] }),
@@ -204,6 +206,15 @@ test('a wait for an element that the library finds outside of the page does not 
   const isThere = t.mock.fn(() => NEVER)
   const { ready } = handOn(t, NEVER, { timeoutMs: 60_000, press: runsOut, wait: notAttached, isThere })
   await assert.rejects(ready(), { code: 'element_not_found' })
+  assert.equal(isThere.mock.callCount(), 0)
+})
+
+test('a scroll to an element that the library finds outside of the page does not ask the page about the element', { timeout: 10_000 }, async (t) => {
+  const isThere = t.mock.fn(() => NEVER)
+  const scroll = (): Promise<void> => Promise.reject(new Error('elementHandle.scrollIntoViewIfNeeded: Element is not attached to the DOM'))
+  // A test that runs out of time ends the work too, or the engine would look at the button for ever.
+  const { click } = handOn(t, Promise.resolve(), { timeoutMs: 60_000, press: runsOut, scroll, isThere, step: (work) => unlessAborted(work(), t.signal) })
+  await assert.rejects(click(), { code: 'element_not_found' })
   assert.equal(isThere.mock.callCount(), 0)
 })
 
