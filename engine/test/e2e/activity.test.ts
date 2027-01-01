@@ -22,6 +22,15 @@ function linesOf({ dataDir }: Acting): Line[] {
   return readFileSync(file, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line) as Line)
 }
 
+/** The text of the log, and nothing while it is put aside. */
+function newest({ dataDir }: Acting): string {
+  try {
+    return readFileSync(join(dataDir, 'activity.log'), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
 /** The lines without the time and the site, after this many of them have come. */
 async function lines(acting: Acting, count: number): Promise<Line[]> {
   await waitFor(`${count} lines`, () => linesOf(acting).length >= count, 10_000).catch(() => {})
@@ -263,6 +272,9 @@ test('the activity log can not be uploaded', async (t) => {
   const acting = await startActing(t, { activityMaxBytes: 1 })
   await acting.open('/upload')
   await acting.content()
+  // With a limit of one byte the log is put aside at every line, and until the next line is written no file has its
+  // name. So the lines of the calls above have to be written before the files are asked for.
+  await waitFor('the line of the reading', () => newest(acting).includes('"action":"content"'))
   for (const name of ['activity.log', 'activity.log.1']) {
     const path = join(acting.dataDir, name)
     await waitFor(name, () => existsSync(path))
