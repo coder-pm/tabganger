@@ -61,6 +61,11 @@ async function onBrowserCall(t: TestContext, hook: BrowserHook): Promise<void> {
   })
 }
 
+/** Lets no tab that is open now answer when it is asked to come to the front. */
+function silenceTabs(context: BrowserContext): void {
+  for (const page of context.pages()) page.bringToFront = () => new Promise(() => {})
+}
+
 /**
  * Closes the next tab, or this many of them, as soon as the browser reports it. Returns the time at which it has asked
  * for the last close so far.
@@ -398,8 +403,11 @@ test('a browser that the user quits while a tab is made is started again', async
   browser.on('Target.targetCreated', ({ targetInfo: { type } }) => {
     if (type === 'page') browser.send('Browser.close').catch(() => {})
   })
+  const log = captureLog(t)
   await agent.openTab('work', `${site.url}/`)
   assert.equal(engine.driver.launches, 2)
+  // A browser that has ended did answer, so the log does not say that it did not.
+  assert.doesNotMatch(log(), /did not answer/)
 })
 
 test('a browser that reports its end some time after it closed its tabs is started again', async (t) => {
@@ -672,6 +680,54 @@ test('the close of the last tab fails when the browser does not answer about the
   await agent.fails(500, 'internal', 'DELETE', `/tabs/${id}`)
   assert.ok(Date.now() - started > 4_900, `${Date.now() - started} ms`)
   assert.match(log(), / warn a tab was not closed error=Error code=browser_no_answer\n/)
+})
+
+const NO_ANSWER = 'The browser of this profile does not answer. Close it and try again.'
+
+test('a tab for an agent fails when the running browser does not answer and the log says so', async (t) => {
+  let isSilent = false
+  await onBrowserCall(t, (method, send) => (isSilent && method === 'Target.createTarget' ? new Promise(() => {}) : send()))
+  const all = await setupCaptures(t)
+  const { agent, site, profileId } = all
+  await openWindow(all)
+  isSilent = true
+  const log = captureLog(t)
+  const { message } = await agent.fails(500, 'internal', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.equal(message, NO_ANSWER)
+  assert.match(log(), new RegExp(` warn the browser of a profile did not answer profileId=${profileId} error=Error code=browser_no_answer\n`))
+})
+
+test('Open Browser fails when the running browser does not answer and the log says so', async (t) => {
+  let isSilent = false
+  await onBrowserCall(t, (method, send) => (isSilent && method === 'Target.createTarget' ? new Promise(() => {}) : send()))
+  const all = await setupCaptures(t)
+  const { engine, profileId } = all
+  await openWindow(all)
+  isSilent = true
+  silenceTabs(engine.context(profileId))
+  const log = captureLog(t)
+  assert.equal(await engine.fails({ type: 'profile.open', profileId }, 'internal'), NO_ANSWER)
+  assert.match(log(), new RegExp(` warn the browser of a profile did not answer profileId=${profileId} error=Error code=browser_no_answer\n`))
+})
+
+test('a tab for an agent fails when the browser does not answer right after its start and the log says so', async (t) => {
+  await onBrowserCall(t, (method, send) => (method === 'Target.createTarget' ? new Promise(() => {}) : send()))
+  const { agent, site, profileId } = await setupCaptures(t)
+  const log = captureLog(t)
+  await agent.fails(502, 'browser_launch_failed', 'POST', '/profiles/work/tabs', { body: { url: `${site.url}/` } })
+  assert.match(log(), new RegExp(` warn the browser ended or hung right after its start profileId=${profileId} error=Error code=browser_no_answer\n`))
+})
+
+test('Open Browser fails when the browser does not answer right after its start and the log says so', async (t) => {
+  await onBrowserCall(t, (method, send, _session, context) => {
+    // The first call to a browser comes before the engine shows its window.
+    silenceTabs(context)
+    return method === 'Target.createTarget' ? new Promise(() => {}) : send()
+  })
+  const { engine, profileId } = await setupCaptures(t)
+  const log = captureLog(t)
+  await engine.fails({ type: 'profile.open', profileId }, 'browser_launch_failed')
+  assert.match(log(), new RegExp(` warn the browser ended or hung right after its start profileId=${profileId} error=Error code=browser_no_answer\n`))
 })
 
 test('the close of a tab that does not close fails and the log says so', async (t) => {

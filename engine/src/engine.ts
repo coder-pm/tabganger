@@ -689,9 +689,10 @@ export class Engine implements ApiHost {
     if (slot.session) {
       try {
         return await work(slot.session)
-      } catch {
+      } catch (error) {
         // The user can end the browser at any moment, for example by closing the last tab.
         if (!(await within(slot.ended, ENDING_LIMIT_MS))) {
+          log.warn('the browser of a profile did not answer', { profileId: slot.profileId, ...errorFields(error) })
           throw new EngineError('internal', 'The browser of this profile does not answer. Close it and try again.')
         }
         if (this.#stopping) throw shuttingDown()
