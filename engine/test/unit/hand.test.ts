@@ -126,10 +126,11 @@ test('a click with less time to spare than the press waits goes on without a wai
   const { promise: frame, resolve: draw } = Promise.withResolvers<void>()
   // The press waits for the frame, as that of the library does.
   const press = t.mock.fn(() => frame)
-  // 50 ms to spare, which is less than READY_MS and less than the frame takes.
-  const { click } = handOn(t, frame, { timeoutMs: SPARE_MS + READY_MS + 50, press })
+  // 90 ms to spare, which is just less than READY_MS. The frame comes later than a wait of that length would last, so a
+  // hand that waits with less to spare than READY_MS ends the click here.
+  const { click } = handOn(t, frame, { timeoutMs: SPARE_MS + READY_MS + 90, press })
   const logged = captureLog(t)
-  setTimeout(draw, 60)
+  setTimeout(draw, 300)
   await click()
   assert.equal(press.mock.callCount(), 1)
   assert.equal(logged(), '')

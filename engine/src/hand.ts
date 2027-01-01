@@ -433,8 +433,10 @@ export class Hand {
    * call that runs out of time loses its tab.
    *
    * A call that can spare less than `readyMs` goes on without a wait. A wait shorter than that of the press would refuse
-   * a click that the press would have made. A call with a lot of time waits no longer than `drawnMs`, because a page that
-   * is not drawn for that long is not worth all the time of a long call.
+   * a click that the press would have made. That can still happen a little above this border: without this wait a move
+   * of the mouse holds for some seconds on a page that is not drawn, and the press waits after that. A call with a lot of
+   * time waits no longer than `drawnMs`, because a page that is not drawn for that long is not worth all the time of a
+   * long call.
    */
   async #waitForFrame(element: ElementHandle, { came }: DrawnFrame): Promise<void> {
     const spareMs = this.#job.remainingMs - this.#limits.readyMs - this.#limits.spareMs
