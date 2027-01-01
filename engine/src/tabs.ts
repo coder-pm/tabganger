@@ -770,8 +770,9 @@ export class Tabs {
 
   /** The wait of one change. Its limit is its own, so nothing that comes later moves it. Never rejects. */
   async #listeners(profileId: string): Promise<void> {
-    // The commands of one write all change the setting before any of them goes on after this line, so each looks at the
-    // listeners that the last of them left.
+    // The commands of one write all change the setting before any of them goes on after this line, so none starts a
+    // wait for a listener that the same write has ended. The answer does not depend on it: it goes by the wait of the
+    // last change.
     await Promise.resolve()
     const waited = new Set<FirstListener>()
     let limit: Promise<false> | null = null
