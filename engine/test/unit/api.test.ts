@@ -203,6 +203,7 @@ test('the limits are the ones in the documentation', () => {
       uploadCheckMs: number(/looks through its data folder for up to (\d+) seconds/g) * 1_000,
       uploadCheckEntries: number(/seconds and ([\d,]+) entries/g),
       readyMs: number(/waits up to (\d+) seconds for its element/g) * 1_000,
+      drawnMs: number(/and for (\d+) seconds at most/g) * 1_000,
       arriveMs: number(/waits up to (\d+) seconds for a page or a tab/g) * 1_000,
       stayMs: number(/arrives more than (\d+) seconds after the call has ended/g) * 1_000,
       maxJobMs: number(/`timeoutMs` is a whole number from 1 to (\d+)/g),
