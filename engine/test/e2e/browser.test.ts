@@ -419,11 +419,54 @@ function freeze(t: TestContext, { processes }: Watched, type: string): () => str
   return left
 }
 
+/** A close that takes this long gets a look at what the browser is doing. */
+const SLOW_CLOSE_MS = 6_000
+
+/** The text of a file of a process in /proc, or `?` when it can't be read. */
+function procText(pid: number, name: string): string {
+  try {
+    return readFileSync(`/proc/${pid}/${name}`, 'utf8').trim()
+  } catch {
+    return '?'
+  }
+}
+
+/** One line for each process of the profile with its state. For the main process also what its main thread waits for. */
+function statesOf({ processes }: Watched): string[] {
+  let lines: string[]
+  try {
+    lines = processes()
+  } catch {
+    return ['the process list was not read']
+  }
+  return lines.map((line) => {
+    const pid = Number.parseInt(line, 10)
+    // The helper for crash reports has no type in its command and is not the main process.
+    const type = / --type=(\S+)/.exec(line)?.[1] ?? (line.includes('crashpad_handler') ? 'crashpad' : 'main')
+    const state = /^State:\s*(.*)$/m.exec(procText(pid, 'status'))?.[1] ?? '?'
+    const waits = type === 'main' ? ` syscall=${procText(pid, 'syscall')} wchan=${procText(pid, 'wchan')}` : ''
+    return `pid=${pid} type=${type} State: ${state}${waits}`
+  })
+}
+
 /** Closes the profile and returns how long that took. */
-async function closeTimed({ engine, profileId }: Watched): Promise<number> {
+async function closeTimed(watched: Watched): Promise<number> {
   const started = Date.now()
-  await engine.ok({ type: 'profile.close', profileId })
-  return Date.now() - started
+  let states: string[] = []
+  // A close that runs into the kill fails its test with no more than a number. This shows what the browser was waiting for.
+  const timer = setTimeout(() => {
+    if (process.platform === 'linux') states = statesOf(watched)
+  }, SLOW_CLOSE_MS).unref()
+  try {
+    await watched.engine.ok({ type: 'profile.close', profileId: watched.profileId })
+  } finally {
+    clearTimeout(timer)
+  }
+  const took = Date.now() - started
+  if (took >= SLOW_CLOSE_MS) {
+    for (const [index, line] of states.entries()) console.log(`SLOW CLOSE ${index === 0 ? `after ${took} ms ` : ''}${line}`)
+  }
+  return took
 }
 
 const linesWith = (log: string, text: string): string[] => log.split('\n').filter((line) => line.includes(text))
