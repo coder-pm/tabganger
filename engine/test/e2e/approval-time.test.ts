@@ -119,7 +119,8 @@ test('the guard in a page that waits for the next one stays for what is left of 
   await acting.answer(question, true)
   await call
   assert.deepEqual(acting.site.posts, [])
-  await waitFor('the post', () => acting.site.posts.length === 1, 6_000)
+  // The answer comes about 10.5 seconds after the second click, so the page sends about 6 seconds after it.
+  await waitFor('the post', () => acting.site.posts.length === 1, 9_000)
 })
 
 test('an Allow after the end of the question sends nothing and a Deny is a Deny', async (t) => {

@@ -386,7 +386,8 @@ export class Tabs {
       const { step } = tools
       try {
         const results = await runActions(actions, tools)
-        await this.#look(tab, step)
+        // A page that is on its way to the next one does not answer.
+        if (!tools.happenings.leaving) await this.#look(tab, step)
         return { results: await this.#viewResults(results, step), url: tab.page.url(), title: tab.title, ...arriving(tools) }
       } catch (error) {
         if (!(error instanceof ApiError) || !error.details.results) throw error
@@ -402,7 +403,7 @@ export class Tabs {
     return this.#work('form.fill', tabId, times, caller, record, async (tab, tools) => {
       const { step } = tools
       const result = await runForm(call, tools)
-      await this.#look(tab, step)
+      if (!tools.happenings.leaving) await this.#look(tab, step)
       const [shown = { submitted: result.submitted }] = await this.#viewResults([result], step)
       const { submitted, ...happened } = shown
       return { submitted, url: tab.page.url(), title: tab.title, ...arriving(tools), ...happened }
@@ -488,7 +489,7 @@ export class Tabs {
           }
           tab.submits = submits
           tab.wasGuarded = true
-          return this.#awake(tab, step, () =>
+          return this.#awake(tab, step, () => happenings.leaving, () =>
             work(tab, {
               pointer: tab.pointer,
               step,
@@ -605,14 +606,22 @@ export class Tabs {
   }
 
   /** Keeps the tab drawing while the work goes on. */
-  async #awake<T>({ page }: Tab, step: Step, work: () => Promise<T>): Promise<T> {
+  async #awake<T>({ page }: Tab, step: Step, isLeaving: () => boolean, work: () => Promise<T>): Promise<T> {
     const awake = keepDrawing(page)
     try {
       await step(() => awake)
       return await work()
     } finally {
       // Also when the call ended before the recording had started.
-      await restore(page, awake.then((letSleep) => letSleep()))
+      const asleep = awake.then((letSleep) => letSleep())
+      if (isLeaving()) {
+        // Such a page answers only when the next one is there, so the recording ends by itself after the call.
+        asleep.catch((error: unknown) => {
+          if (!page.isClosed()) log.warn('a page was not restored', errorFields(error))
+        })
+      } else {
+        await restore(page, asleep)
+      }
     }
   }
 

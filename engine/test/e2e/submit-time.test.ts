@@ -145,7 +145,8 @@ test('the guard in a page that waits for the next one stops with the time of the
   await acting.open(scripted(FORM + GO, onGo(`location = '/silent'; setTimeout(() => by('f').requestSubmit(by('s')), 15500)`)))
   await acting.act([click('#go')], { timeoutMs: 14_000, challengeTimeoutMs: 0 })
   assert.deepEqual(acting.site.posts, [])
-  await waitFor('the post', () => acting.site.posts.length === 1, 5_000)
+  // The answer comes about 10.5 seconds after the click, so the page sends about 5 seconds after it.
+  await waitFor('the post', () => acting.site.posts.length === 1, 8_000)
 })
 
 test('the guard in a page that waits for the next one also stays for the time that a challenge may take to pass', async (t) => {
@@ -164,6 +165,36 @@ test('a call with little time left does not wait for a second page after its las
   // for a look at the tab, which leaves the rest for the click itself.
   await acting.act([click('#go')], { timeoutMs: 4_000 })
   assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
+})
+
+for (const [what, call] of [
+  ['a call', (acting: Acting) => acting.act([click('#go')], { timeoutMs: 4_000 })],
+  ['a form call', (acting: Acting) => acting.form({ fields: [{ selector: '#t', value: '2' }], submit: false, timeoutMs: 4_000 })],
+] as const) {
+  test(`${what} whose tab is on its way at its end does not ask the page for its status`, async (t) => {
+    const acting = await start(t)
+    const page = await acting.open(scripted(FORM + GO, `by('go').onclick = by('t').oninput = () => { setTimeout(() => { location = '/slow?ms=20000' }, 300) };`))
+    const evaluate = page.evaluate.bind(page) as (work: unknown, argument?: unknown) => Promise<unknown>
+    let looks = 0
+    page.evaluate = (async (work: unknown, argument?: unknown) => {
+      // Only the look at the end of a call reads the status of the page.
+      if (typeof work === 'string' && work.includes('responseStatus')) looks++
+      return evaluate(work, argument)
+    }) as Page['evaluate']
+    const { url, arriving }: Pick<ActionsAnswer, 'url' | 'arriving'> = await call(acting)
+    assert.deepEqual([looks, new URL(url).pathname, arriving], [0, '/given', true])
+  })
+}
+
+test('a call whose tab is on its way at its end does not wait for the end of the recording that keeps the tab drawing', async (t) => {
+  const log = captureLog(t)
+  const acting = await start(t)
+  await acting.open(leads('/slow?ms=20000', 300))
+  const { arriving }: Partial<ActionsAnswer> = await acting.act([click('#go')], { timeoutMs: 4_000 })
+  assert.equal(arriving, true)
+  // A wait that goes on beside the answer would write its line after a second.
+  await sleep(1_500)
+  assert.ok(!log().includes('a page was not restored in time'), log())
 })
 
 test('a page that goes on to itself all the time is waited for only once after the last action', async (t) => {
@@ -638,7 +669,7 @@ for (const [what, move, call] of [
 ] as const) {
   test(`the address in the answer fits to what it says about the way of a tab that ${what} in the last look of the call`, async (t) => {
     const acting = await start(t, SHORT)
-    const page = await acting.open(scripted(FORM + GO, onGo(move === 'comes' ? `location = '/late'` : '')))
+    const page = await acting.open(scripted(FORM + GO, onGo('')))
     const { promise: released, resolve: release } = Promise.withResolvers<void>()
     await page.route('**/late', async (route) => {
       await released
@@ -651,6 +682,8 @@ for (const [what, move, call] of [
       if (hasMoved || typeof work !== 'string' || !work.includes('responseStatus')) return evaluate(work, argument)
       hasMoved = true
       if (move === 'comes') {
+        // The way begins in the look, because a call does not look at a tab that is on its way already.
+        await evaluate(`void setTimeout(() => { location = '/late' })`)
         release()
         await isAt(page, '/late')
         return evaluate(work, argument)
