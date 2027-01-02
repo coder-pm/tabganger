@@ -14,6 +14,8 @@ export interface Times {
   questionMs: number
   /** For a call that the engine answers at once. */
   shortMs: number
+  /** What a capture asks the engine for. */
+  captureMs: number
   /** Added to the time of the engine, so that its own answer comes first. */
   spareMs: number
 }
@@ -28,6 +30,8 @@ export const TIMES: Times = {
   challengeMs: 120_000,
   questionMs: 2 * MINUTE,
   shortMs: 30_000,
+  // More than the engine gives by itself. A long page is scrolled first and can wait for other captures.
+  captureMs: 180_000,
   spareMs: 30_000,
 }
 
@@ -44,6 +48,8 @@ export function answerTime(tool: ToolName, times: Times, questionMinutes: number
       return times.openMs + rest
     case 'read':
       return times.readMs + rest
+    case 'capture':
+      return times.captureMs + rest
     case 'act':
       return times.actMs + (questionMinutes === null ? actions * times.questionMs : questionTime(questionMinutes)) + rest
     default:

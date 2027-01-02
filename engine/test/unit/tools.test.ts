@@ -1,5 +1,6 @@
 // The tools without the protocol around them, with times that a test can wait for.
 import assert from 'node:assert/strict'
+import { readdirSync } from 'node:fs'
 import type { ServerResponse } from 'node:http'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
@@ -13,7 +14,7 @@ import { UNREACHABLE } from '../../src/guard.ts'
 import { NOT_DRAWN, NOT_DRAWN_AT_ALL, TEXT_TOO_LONG, TOO_LITTLE_TIME } from '../../src/hand.ts'
 import { DEADLINE, FIXED_DEADLINE } from '../../src/jobs.ts'
 import { MAY_HAVE_SENT } from '../helpers/api.ts'
-import { setEnvironment } from '../helpers/cleanup.ts'
+import { setEnvironment, tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import type { Played } from '../helpers/played-engine.ts'
 import { failure, hold, play } from '../helpers/played-engine.ts'
@@ -44,7 +45,7 @@ const problem = async (work: Promise<string>): Promise<string> => {
 
 test('a call that gets no answer ends after its time', async (t) => {
   const played = await play(t, hold)
-  const none = { openMs: 0, readMs: 0, actMs: 0, challengeGraceMs: 0, challengeMs: 0, questionMs: 0, shortMs: 0, spareMs: 0 }
+  const none = { openMs: 0, readMs: 0, actMs: 0, challengeGraceMs: 0, challengeMs: 0, questionMs: 0, shortMs: 0, spareMs: 0, captureMs: 0 }
   // Only the time that belongs to the tool is set. A tool that waited for another one would hang up at once.
   const tools = (times: Partial<typeof TIMES>): Tools => toolsFor(t, played, { times: { ...none, ...times } })
   for (const [call, form] of [
@@ -52,6 +53,7 @@ test('a call that gets no answer ends after its time', async (t) => {
     [() => tools({ shortMs: 600 }).close({ tab: TAB }, never), false],
     [() => tools({ openMs: 300, challengeGraceMs: 100, challengeMs: 100, spareMs: 100 }).open({ url: PAGE.url, profile: 'work' }, never), false],
     [() => tools({ readMs: 300, challengeGraceMs: 100, challengeMs: 100, spareMs: 100 }).read({ tab: TAB }, never), false],
+    [() => tools({ captureMs: 300, challengeGraceMs: 100, challengeMs: 100, spareMs: 100 }).capture({ tab: TAB, format: 'pdf' }, '/captures', never), false],
     [() => tools({ actMs: 200, questionMs: 100, challengeMs: 100, spareMs: 100 }).act({ tab: TAB, actions: [CLICK, CLICK] }, never), true],
   ] as const) {
     const before = played.asked.length
@@ -60,6 +62,38 @@ test('a call that gets no answer ends after its time', async (t) => {
     const ms = performance.now() - started
     assert.ok(ms > 590 && ms < 5_000, String(ms))
     assert.equal(played.asked.length, before + 1)
+  }
+})
+
+test('a capture asks for its time and never for a copy of the engine', async (t) => {
+  const played = await play(t, (response) => void response.writeHead(200, { 'content-type': 'image/png' }).end('png'))
+  const tools = toolsFor(t, played)
+  const folder = tempDir(t)
+  await tools.capture({ tab: TAB, format: 'png', fullPage: false }, folder, never)
+  played.replies = [(response) => void response.writeHead(200, { 'content-type': 'application/pdf' }).end('pdf')]
+  await tools.capture({ tab: TAB, format: 'pdf', paper: 'letter', media: 'print' }, folder, never)
+  await tools.capture({ tab: TAB, format: 'pdf' }, folder, never)
+  assert.deepEqual(played.asked.map(({ method, path, body }) => [`${method} ${path}`, body]), [
+    [`POST /v1/tabs/${TAB}/capture`, { format: 'png', fullPage: false, timeoutMs: 180_000 }],
+    [`POST /v1/tabs/${TAB}/capture`, { format: 'pdf', paper: 'letter', media: 'print', timeoutMs: 180_000 }],
+    [`POST /v1/tabs/${TAB}/capture`, { format: 'pdf', timeoutMs: 180_000 }],
+  ])
+  assert.equal(readdirSync(folder).length, 3)
+})
+
+test('a capture drops the later parts of a read, because it scrolls through the page', async (t) => {
+  const long = { status: 200, body: { ...PAGE, snapshot: 'x\n'.repeat(20_000) } }
+  const pdf = (response: ServerResponse): void => void response.writeHead(200, { 'content-type': 'application/pdf' }).end('pdf')
+  const played = await play(t, long, pdf, long, { status: 409, body: { error: { code: 'page_changed', message: 'The page went away.' } } })
+  const tools = toolsFor(t, played)
+  const folder = tempDir(t)
+  for (const works of [true, false]) {
+    await tools.read({ tab: TAB }, never)
+    assert.match(await tools.read({ tab: TAB, part: 2 }, never), /, part 2 of 3, /)
+    const capture = tools.capture({ tab: TAB, format: 'pdf' }, folder, never)
+    if (works) await capture
+    else assert.match(await problem(capture), /The page went away\./)
+    assert.equal(await problem(tools.read({ tab: TAB, part: 2 }, never)), STALE_PART)
   }
 })
 

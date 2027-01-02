@@ -26,11 +26,20 @@ export interface Call {
   signal?: AbortSignal
   /** How long the whole answer may take once the connection is made. Without it there is no limit. */
   answerMs?: number
+  /** The answer with status 200 is a file. Its bytes are not read as JSON. */
+  isFile?: boolean
+}
+
+export interface ReceivedFile {
+  bytes: Buffer
+  type: string | undefined
+  /** The engine says that the file does not hold the whole page. */
+  isTruncated: boolean
 }
 
 export type Answer =
   /** `body` is undefined when it is not JSON. */
-  | { isConnected: true; status: number; body: unknown }
+  | { isConnected: true; status: number; body: unknown; file?: ReceivedFile }
   /** No whole answer came. Without a connection nothing reached the engine. With one it may have worked. */
   | NoAnswer
 
@@ -43,7 +52,7 @@ export interface NoAnswer {
 /** Calls the engine. A redirect is an answer like any other: following it would carry the token elsewhere. */
 export function call(
   { address, token }: Connection,
-  { method, path, body, signal, answerMs }: Call,
+  { method, path, body, signal, answerMs, isFile = false }: Call,
   connectMs = CONNECT_MS,
   maxBytes = MAX_BYTES,
 ): Promise<Answer> {
@@ -98,7 +107,16 @@ export function call(
         else chunks.push(chunk)
       })
       response.on('error', fail)
-      response.once('end', () => finish({ isConnected: true, status: response.statusCode ?? 0, body: parse(Buffer.concat(chunks).toString('utf8')) }))
+      response.once('end', () => {
+        const { statusCode: status = 0, headers } = response
+        const bytes = Buffer.concat(chunks)
+        if (isFile && status === 200) {
+          const file = { bytes, type: headers['content-type'], isTruncated: headers['x-tabganger-truncated'] === 'true' }
+          finish({ isConnected: true, status, body: undefined, file })
+        } else {
+          finish({ isConnected: true, status, body: parse(bytes.toString('utf8')) })
+        }
+      })
     })
     sent.on('error', fail)
     // The last event of every request. It counts only when none of the others came.

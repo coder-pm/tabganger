@@ -14,7 +14,7 @@ What works today from the source code. The tests of everything in this list run 
 - The command `tabganger`, which starts the engine and checks with `tabganger doctor` why an agent can't reach it.
 - A profile can run without a window as an option.
 - A profile can run in the installed Google Chrome as an option.
-- An MCP server, `tabganger mcp`, with five tools for an agent program.
+- An MCP server, `tabganger mcp`, with five tools for an agent program and a sixth one that saves a page as a PDF or PNG file when you give it a folder.
 
 [Connect an agent](docs/agents.md) says how to give an agent the tools. [Development](docs/development.md) says how to start the engine and [API](docs/api.md) describes the calls.
 

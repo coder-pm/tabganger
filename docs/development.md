@@ -206,7 +206,7 @@ A program that can type into this terminal can do everything that this prompt ca
 
 ## Run the MCP server
 
-`tabganger mcp` serves five tools for an agent on stdin and stdout. An agent program starts it. After `npm run build` the command is `node bin/tabganger.js mcp`. From the sources it is `node src/cli/main.ts mcp`. Do not use `npm run` for it, because npm prints lines on stdout. It needs Node.js 20.3 or later, or 24 or later from the sources. [Connect an agent](agents.md) describes its option, its variables and the tools.
+`tabganger mcp` serves five tools for an agent on stdin and stdout. With `--capture-dir` it serves a sixth one, `capture`. An agent program starts it. After `npm run build` the command is `node bin/tabganger.js mcp`. From the sources it is `node src/cli/main.ts mcp`. Do not use `npm run` for it, because npm prints lines on stdout. It needs Node.js 20.3 or later, or 24 or later from the sources. [Connect an agent](agents.md) describes its options, its variables and the tools.
 
 `npm run site` starts the test site on port 7727 with a small forum to try an agent on. The forum is at `http://127.0.0.1:7727/forum`.
 

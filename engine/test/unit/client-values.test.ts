@@ -45,13 +45,15 @@ test('the client and the engine take the same ids of a profile', () => {
 })
 
 test('the client waits longer than the engine takes', () => {
-  const { shortMs, spareMs, ...engine } = TIMES
+  const { shortMs, spareMs, captureMs, ...engine } = TIMES
   const { navigationMs: openMs, actionMs: readMs, maxJobMs: actMs, challengeGraceMs, challengeMs, approvalMs: questionMs } = DEFAULT_LIMITS
   assert.deepEqual(engine, { openMs, readMs, actMs, challengeGraceMs, challengeMs, questionMs })
   const seconds = (...call: [Parameters<typeof answerTime>[0], number | null, number]): number => answerTime(call[0], TIMES, call[1], call[2]) / 1000
   assert.deepEqual([seconds('profiles', null, 0), seconds('close', null, 0), seconds('open', 20, 0), seconds('read', 20, 0)], [30, 30, 188, 218])
   assert.deepEqual([seconds('act', null, 1), seconds('act', null, 20), seconds('act', 20, 3)], [578, 2_858, 1_658])
   assert.deepEqual([shortMs, spareMs], [30_000, 30_000])
+  assert.deepEqual([captureMs, seconds('capture', 20, 0)], [180_000, 338])
+  assert.ok(captureMs <= DEFAULT_LIMITS.maxJobMs, 'the engine takes this time')
 })
 
 interface Schema {

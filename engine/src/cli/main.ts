@@ -19,6 +19,8 @@ Options for start:
 Options for mcp:
   --question-wait <minutes>   how long a call may wait for your answers, 1 to 20,
                               2 minutes for each question if not given
+  --capture-dir <folder>      full path of the folder for the files of the tool
+                              capture, which is there only with this option
 
 Variables for mcp and doctor:
   TABGANGER_URL         address of the API, http://127.0.0.1:7717 if not set

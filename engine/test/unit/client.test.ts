@@ -71,6 +71,19 @@ test('a call sends its body as JSON', async (t) => {
   assert.equal(requests[0]?.headers['content-type'], 'application/json')
 })
 
+test('a call for a file gets its bytes with 200 and JSON with an error', async (t) => {
+  const bytes = Buffer.from([0x89, 0x50, 0x00, 0xff])
+  const { port } = await serve(t, ({ url }, response) => {
+    if (url === '/error') response.writeHead(409).end('{"a":1}')
+    else response.writeHead(200, { 'content-type': 'image/png', ...(url === '/long' ? { 'x-tabganger-truncated': 'true' } : {}) }).end(bytes)
+  })
+  const ask = (path: string): Promise<Answer> => call(connection(port), { method: 'POST', path, isFile: true })
+  const answer = { isConnected: true, status: 200, body: undefined }
+  assert.deepEqual(await ask('/'), { ...answer, file: { bytes, type: 'image/png', isTruncated: false } })
+  assert.deepEqual(await ask('/long'), { ...answer, file: { bytes, type: 'image/png', isTruncated: true } })
+  assert.deepEqual(await ask('/error'), { isConnected: true, status: 409, body: { a: 1 } })
+})
+
 test('a long answer arrives whole and one that is not JSON has no body', async (t) => {
   const long = JSON.stringify('x'.repeat(5_000_000))
   const { port } = await serve(t, ({ url }, response) => response.end(url === '/long' ? long : '<html>'))

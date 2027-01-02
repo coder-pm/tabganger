@@ -7,7 +7,7 @@ import type { Visible } from './page-text.ts'
 import { fitted, oneLine, result } from './page-text.ts'
 import type { Failure } from './shapes.ts'
 
-export type ToolName = 'profiles' | 'open' | 'read' | 'act' | 'close'
+export type ToolName = 'profiles' | 'open' | 'read' | 'act' | 'close' | 'capture'
 
 /** The end of a call that did not work, in words for the agent. */
 export class ToolError extends Error {}
@@ -23,6 +23,9 @@ export const STILL_ACTING = 'A call of act on this tab is not over. It may be wa
 const PENDING = 'The user has not answered the question on this tab yet. Wait for that call to end.'
 const HELD = 'If it runs in a terminal window, its output may be held. Tell the user to run `tabganger doctor` here.'
 const PAGE_TOO_LARGE = "The content of this page is larger than 64 MB. These tools can't read it."
+const FILE_TOO_LARGE = 'The file is larger than 64 MB. This tool can\'t save it and no file was written. For a PNG of less, send `fullPage` false.'
+/** The tools whose answer can be so large. */
+const TOO_LARGE: Partial<Record<ToolName, string>> = { read: PAGE_TOO_LARGE, capture: FILE_TOO_LARGE }
 
 /** What the engine says when the time of a call is over. The second is for a call that takes no `timeoutMs`. */
 const DEADLINES = ['The call did not finish in time. Try again or send a larger timeoutMs.', 'The call did not finish in time. Try again.']
@@ -45,6 +48,7 @@ const BROKEN: Record<ToolName, string> = {
   read: TRY_AGAIN,
   act: 'The connection broke while Tabganger worked. A form may have been sent. Read the tab before you do anything else. Do not repeat the call.',
   close: TRY_AGAIN,
+  capture: 'The connection broke. No file was written. Try again.',
 }
 
 /** For the call without the token that got no answer in its time. */
@@ -55,7 +59,7 @@ export function silent(ms: number): ToolError {
 /** For a call that got no whole answer in its time. Without a connection nothing has reached the engine. */
 export function noAnswer(tool: ToolName, { isConnected, code }: NoAnswer, ms: number): ToolError {
   if (!isConnected) return new ToolError(NOT_RUNNING)
-  if (code === ANSWER_TOO_LARGE) return new ToolError(tool === 'read' ? PAGE_TOO_LARGE : NOT_TABGANGER)
+  if (code === ANSWER_TOO_LARGE) return new ToolError(TOO_LARGE[tool] ?? NOT_TABGANGER)
   if (code !== ANSWER_TIMEOUT) return new ToolError(BROKEN[tool])
   const form = tool === 'act' ? ' A form may have been sent. Read the tab before you act again.' : ''
   return new ToolError(`Tabganger gave no answer in ${seconds(ms)}. ${HELD}${form}`)
@@ -182,6 +186,6 @@ function aboutTab(failure: Failure, isTold: boolean): string {
   return DEADLINES.includes(message) || (message.endsWith(CLOSED) && isShown(failure)) ? look : `The tab was closed. ${look}`
 }
 
-function seconds(ms: number): string {
+export function seconds(ms: number): string {
   return `${Math.round(ms / 1000)} seconds`
 }
