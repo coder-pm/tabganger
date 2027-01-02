@@ -1011,7 +1011,12 @@ export class Tabs {
     }
     tab.page.on('framenavigated', arrived)
     try {
-      let isHandedOver = (await passedOn(load(tab, step, url), () => hasArrived)) || (await passChallenge())
+      // The library knows of this navigation only when its request goes out, so the count begins before the load. It
+      // ends when the visit stops waiting for that load: the load ended, the client went away, the time ran out or a
+      // challenge ended the call or was passed. A load that nobody waits for any more can stay open for as long as the
+      // page loads.
+      const first = await whileNavigating(tab.page, () => passedOn(load(tab, step, url), () => hasArrived))
+      let isHandedOver = first || (await passChallenge())
       while (isHandedOver) {
         const loading = step(() => tab.page.waitForLoadState('load', { timeout: 0 })).then(() => readSettled(tab, step))
         isHandedOver = await passedOn(loading, () => true)
@@ -1071,7 +1076,7 @@ async function load(tab: Tab, step: Step, url: string): Promise<void> {
   const { errorPages } = tab
   try {
     // The job has the deadline.
-    await step(() => whileNavigating(page, () => page.goto(url, { waitUntil: 'load', timeout: 0 })))
+    await step(() => page.goto(url, { waitUntil: 'load', timeout: 0 }))
   } catch (error) {
     if (error instanceof ApiError) throw error
     const { name, message } = navigationFailure(error)

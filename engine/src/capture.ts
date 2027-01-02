@@ -134,7 +134,7 @@ async function documentOf(protocol: CDPSession, step: Step): Promise<string | nu
 function pageChanged(): ApiError {
   return new ApiError(
     'page_changed',
-    'The page went to another address during the capture. Read the address of the tab, then try again.',
+    'The page went to another address or loaded a new document during the capture. Read the address of the tab, then try again.',
   )
 }
 

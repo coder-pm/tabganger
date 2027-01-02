@@ -141,6 +141,64 @@ test('the call after a page has replaced itself on a way that ends without a pag
   assert.match((await acting.content()).snapshot, /: Zebra/)
 })
 
+/** Sends the tab to a page with an image that never answers. The client goes away while the page still loads. */
+async function leaveDuringLoad(acting: Acting, html: string): Promise<void> {
+  await acting.openNext(given('<p>Start</p>'))
+  const client = new AbortController()
+  // The image comes last, so the refs of what is before it have the numbers that they have in a page without it.
+  const body = { url: acting.site.url + given(`${html}<img src="/silent">`) }
+  const before = acting.site.asked.length
+  const call = acting.agent.call('POST', `/tabs/${acting.tabId}/navigate`, { body, signal: client.signal })
+  const left = assert.rejects(call, { name: 'AbortError' })
+  await waitFor('the page that still loads', () => acting.site.asked.slice(before).includes('/silent'), 5_000)
+  client.abort()
+  await left
+}
+
+test('an old ref fails after a page has replaced itself in a load that the client of the navigate has left', async (t) => {
+  const acting = await start(t)
+  await leaveDuringLoad(acting, '<button type="button">Cancel</button>')
+  const ref = await acting.ref('button', 'Cancel')
+  const { page } = acting
+  const before = replacedDocuments()
+  await replace(page, `<button type="button" onclick="document.title = 'Deleted'">Delete</button>`)
+  await acting.ref('button', 'Delete')
+  await acting.fails(404, 'element_not_found', [{ type: 'click', ref }])
+  assert.equal(await page.title(), 'New')
+  assert.equal(replacedDocuments().told - before.told, 1)
+})
+
+test('an old ref fails after a page has replaced itself in a load that a navigate left because of a challenge', async (t) => {
+  const acting = await start(t)
+  await acting.openNext(given('<p>Start</p>'))
+  const url = acting.site.url + given('<button type="button">Cancel</button><div id="px-captcha" style="width:300px;height:100px">Press and hold</div><img src="/silent">')
+  await acting.agent.fails(409, 'challenge_required', 'POST', `/tabs/${acting.tabId}/navigate`, { body: { url, challengeTimeoutMs: 0 } })
+  const { page } = acting
+  await page.evaluate(`document.getElementById('px-captcha').remove()`)
+  const ref = await acting.ref('button', 'Cancel')
+  const before = replacedDocuments()
+  await replace(page, `<button type="button" onclick="document.title = 'Deleted'">Delete</button>`)
+  await acting.ref('button', 'Delete')
+  await acting.fails(404, 'element_not_found', [{ type: 'click', ref }])
+  assert.equal(await page.title(), 'New')
+  assert.equal(replacedDocuments().told - before.told, 1)
+})
+
+test('a navigate waits for the content of a document that replaced a challenge page after it had loaded', async (t) => {
+  // The next look at the page comes while the script of the new document is still on its way. The first look comes
+  // late, so that the challenge page has loaded before it.
+  const acting = await start(t, { challengeGraceMs: 50, challengeLookMs: 5_000 })
+  const page = await acting.open(given('<p>Start</p>'))
+  const url = acting.site.url + given('<div id="px-captcha" style="width:300px;height:100px">Press and hold</div>')
+  const call = acting.agent.navigate(acting.tabId, url, { challengeTimeoutMs: 40_000 })
+  await waitFor('the wait for the user', () => acting.engine.state.attention.length > 0, 5_000)
+  const before = replacedDocuments()
+  await replace(page, '<p>Zebra</p><script src="/slow?ms=7000"></script><p>Last</p>')
+  await call
+  assert.match((await acting.content()).snapshot, /: Last/)
+  assert.equal(replacedDocuments().told - before.told, 1)
+})
+
 test('a frame that replaces its document while it loads again is in the content', async (t) => {
   const acting = await start(t)
   const page = await acting.open(inFrame('<p>Old</p>'))
@@ -181,6 +239,17 @@ test('the user is asked about a form that a replaced document sends at once', as
   assert.equal((await allowed).results[0]?.submitted, true)
   await waitFor('the post', () => acting.site.posts.length === 1)
   assert.equal(acting.questions.length, 2)
+})
+
+test('the user is asked about a form of a document that replaced the page in a load that the client of the navigate has left', async (t) => {
+  const acting = await start(t)
+  // The form is sent long after the document has come, because its content is slow.
+  const next = `<script src="/slow?ms=900"></script>${sending(250)}`
+  await leaveDuringLoad(acting, scripted('<button id="go" type="button">Go</button>', `by('go').onclick = () => { ${becomes(next)} }`))
+  const refused = async (): Promise<void> => acting.answer(await acting.question(), false)
+  await Promise.all([acting.fails(403, 'approval_denied', [click('#go')]), refused()])
+  await sleep(300)
+  assert.deepEqual(acting.site.posts, [])
 })
 
 test('a replaced document that comes late in a call sends no form without an answer of the user', async (t) => {

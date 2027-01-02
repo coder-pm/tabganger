@@ -119,6 +119,9 @@ export function onReplacedDocument(page: Page, listener: ReplacedListener): () =
 /**
  * Runs a navigation that the engine starts. The library knows of it only when its request goes out. A document that
  * replaces the page before that must not be taken for the end of it.
+ *
+ * It counts for as long as the work of the caller runs, and the library is not told of a document that replaces the
+ * page in that time. So the work has to end when the caller stops waiting for the load, also when the load goes on.
  */
 export async function whileNavigating<T>(page: Page, work: () => Promise<T>): Promise<T> {
   const own = libraryPage(page)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { replacedDocuments } from '../../src/browser/replaced-documents.ts'
 import { BLOCK, given, MARKS, SECTION, sectionColour } from '../site/server.ts'
 import type { CaptureSetup } from '../helpers/capture.ts'
 import { setEnvironment, tempDir } from '../helpers/cleanup.ts'
@@ -222,6 +223,23 @@ test('a new fragment in the address of the page does not end a capture', async (
     await agent.capture(`/tabs/${id}/capture`, { format })
     assert.match(newest().url(), /#part$/)
   }
+})
+
+test('a capture goes on when a frame replaces its document', async (t) => {
+  const { agent, site, newest } = await setupCaptures(t)
+  const { id } = await agent.openTab('work', site.url + given(`<iframe src="${given('<p>Old</p>')}"></iframe>`))
+  const page = newest()
+  const frame = page.frames()[1]
+  assert.ok(frame)
+  const before = replacedDocuments()
+  onPicture(page, async (request, take) => {
+    await frame.evaluate(`void setTimeout(() => { location.href = 'javascript:"<p>New</p>"' })`)
+    await waitFor('the new document', () => replacedDocuments().told > before.told, 5_000)
+    return take(request)
+  })
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png', fullPage: false })
+  assert.equal(replacedDocuments().told - before.told, 1)
+  assert.equal(await frame.innerText('p'), 'New')
 })
 
 // What is put back
