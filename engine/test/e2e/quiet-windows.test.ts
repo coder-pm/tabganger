@@ -195,13 +195,15 @@ test('a tab that a page of the user opens meanwhile is not given to an agent', a
   user.on('popup', (popup) => popups.push(popup))
   // The engine would lead a tab that it took elsewhere.
   const check = async (n: number): Promise<void> => {
-    const popup = await waitFor(`the tab ${n} of the page`, () => popups[n])
-    // A failure says where the tab is: one that the engine took has the address of an agent, one that did not load has none.
-    await popup.waitForURL(`${site.url}/?popup=${n}`).catch(async (error: Error) => {
-      const state = await Promise.race([popup.evaluate<string>('document.readyState'), sleep(2_000, 'no answer')]).catch(() => 'no answer')
+    const url = `${site.url}/?popup=${n}`
+    // The tabs of the page do not always come in the order in which the page asked for them, so each is known by its
+    // address. A failure says where the tabs are: one that the engine took has the address of an agent, one that did
+    // not load has none.
+    const popup = await waitFor(`the tab ${n} of the page`, () => popups.find((one) => one.url() === url), 30_000).catch((error: Error) => {
       const urls = context.pages().map((page) => page.url().replace(site.url, ''))
-      throw new Error(`the tab ${n} of the page is at "${popup.url().replace(site.url, '')}" (${popup.isClosed() ? 'closed' : state}), all tabs: ${urls.join(' ')}`, { cause: error })
+      throw new Error(`the tab ${n} of the page did not come to its address, all tabs: ${urls.join(' ')}`, { cause: error })
     })
+    await popup.waitForLoadState('load')
     await popup.close()
   }
   let count = 0
