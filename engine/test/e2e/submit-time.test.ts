@@ -158,8 +158,11 @@ test('the guard in a page that waits for the next one also stays for the time th
 
 test('a call with little time left does not wait for a second page after its last action', async (t) => {
   const acting = await start(t)
-  await acting.open(scripted(GO, onGo(`setTimeout(() => { location = '/slow?ms=3000' }, 300)`)))
-  await acting.act([click('#go')], { timeoutMs: 3_000 })
+  // The page comes long after the call has ended, so a call that waits for it runs out of time.
+  await acting.open(scripted(GO, onGo(`setTimeout(() => { location = '/slow?ms=20000' }, 300)`)))
+  // Below 4,100 ms the engine keeps no time for a second wait. After the click it still needs 600 ms and one second
+  // for a look at the tab, which leaves the rest for the click itself.
+  await acting.act([click('#go')], { timeoutMs: 4_000 })
   assert.ok((await acting.agent.tabs('work')).some(({ id }) => id === acting.tabId))
 })
 

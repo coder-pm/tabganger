@@ -53,7 +53,8 @@ test('a tab whose page the user is asked about refuses other calls, also one tha
     }
   }
   await acting.answer(question, true)
-  assert.equal((await first).results.at(-1)?.submitted, true)
+  // On a slow computer the click is still waiting for the new tab when that tab asks. Then the click says it.
+  assert.equal((await first).results.filter(({ submitted }) => submitted).length, 1)
   assert.deepEqual([bodies(acting), acting.questions.length], [['what=harmless'], 1])
   // After the answer the tab is free again.
   assert.equal((await acting.agent.call('GET', `/tabs/${other.id}/content`)).status, 200)
