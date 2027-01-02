@@ -136,6 +136,59 @@ test('a frame that goes to a page that sends its form in its first script is ask
   }
 })
 
+/** A text with tags in a script of a page. */
+const inScript = (text: string): string => JSON.stringify(text).replaceAll('<', '\\u003c')
+/** Adds a frame with an address that is a script. The browser makes the document of the frame from its value. */
+const addsScripted = (html: string): string => `const frame = document.createElement('iframe'); frame.src = 'javascript:' + encodeURIComponent(${inScript(JSON.stringify(html))}); document.body.append(frame);`
+const POSTS = (url: string, form = ''): string => `<form method="post" action="${url}/posted" ${form}><input name="t" value="1"></form>`
+const SENDS_FIRST = `<script>document.forms[0].requestSubmit()</script>`
+
+/** Says no and then yes to the question about the form that a page sends after a click. It belongs to the last action. */
+async function isAskedAbout(t: TestContext, acting: Acting, script: string, more: object[] = []): Promise<void> {
+  const path = given(`<button id="go">Go</button><script>document.getElementById('go').onclick = () => { ${script} }</script>`)
+  const target = `${acting.site.url}/posted`
+  await t.test('no', async () => {
+    await acting.open(path)
+    await isHeld(acting, '#go', target, more)
+  })
+  await t.test('yes', async () => {
+    await acting.open(path)
+    const [asked, posts] = [acting.questions.length, acting.site.posts.length]
+    const calling = acting.act([click('#go'), ...more])
+    // It is awaited below. Until then its failure belongs to nobody.
+    calling.catch(() => {})
+    const question = await acting.question(asked)
+    await sleep(100)
+    assert.deepEqual([question.summary.target, acting.site.posts.length], [target, posts])
+    await acting.answer(question, true)
+    const { results } = await calling
+    await waitFor('the post', () => acting.site.posts.length > posts)
+    await sleep(200)
+    assert.deepEqual([results.at(-1)?.submitted, acting.questions.length, acting.site.posts.length], [true, asked + 1, posts + 1])
+  })
+}
+
+test('the user is asked about a form that the first script of a frame sends when the frame has a javascript address', async (t) => {
+  const acting = await start(t)
+  const adds = addsScripted(POSTS(acting.site.url) + SENDS_FIRST)
+  // Late enough for the wait to have begun.
+  await t.test('during a wait', (t) => isAskedAbout(t, acting, `setTimeout(() => { ${adds} }, 1500)`, [{ type: 'wait', ms: 3_000 }]))
+  await t.test('after a click', (t) => isAskedAbout(t, acting, adds))
+})
+
+test('the user is asked about a form that the first script of a frame sends when the page has read the window of the frame', async (t) => {
+  const acting = await start(t)
+  const address = given(POSTS(acting.site.url) + SENDS_FIRST)
+  await isAskedAbout(t, acting, `const frame = document.createElement('iframe'); frame.src = '${address}'; document.body.append(frame); window.inside = frame.contentWindow`)
+})
+
+test('the user is asked about a form that keeps its submit event to itself and that a frame sends while its document still loads', async (t) => {
+  const acting = await start(t)
+  const { url } = acting.site
+  const later = `<script>setTimeout(() => document.forms[0].requestSubmit(), 300)</script><script src="${url}/slow?ms=1000"></script>`
+  await isAskedAbout(t, acting, addsScripted(POSTS(url, 'onsubmit="event.stopPropagation()"') + later))
+})
+
 test('pages that follow each other quickly in one call and each send a form are all held', async (t) => {
   const acting = await start(t)
   for (const [what, url, more] of [['in the tab', null, ''], ['in the tab from site to site', null, '&sites'], ['in a frame of another site', otherSite(acting), '']] as const) {

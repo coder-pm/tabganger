@@ -1288,7 +1288,15 @@ ${PAGE_PRESSES}
   }
   /** Repeated all the time, because frames are written anew and shadow roots come and go. */
   const arm = (forms) => {
+    // The first document of a frame is empty. The one that takes its place can keep the window with its listeners. In a
+    // document to which no capture listener was added the browser runs no capture phase. A listener that is there
+    // already does not count, so this adds a new one.
+    const wake = () => {}
+    listen(window, 'submit', wake)
+    ignore(window, 'submit', wake)
     listen(window, 'submit', onSubmit)
+    // For the time before that: the browser runs the bubble phase in every document.
+    listen(window, 'submit', onSubmit, false)
     listen(window, 'pagehide', onHide)
     // It is not there in a document that is older than the script for new ones.
     ;${FIRST_LISTENER}
@@ -1304,11 +1312,13 @@ ${PAGE_PRESSES}
       if (tree !== document) {
         if (!isConnected(tree)) {
           ignore(tree, 'submit', onSubmit)
+          ignore(tree, 'submit', onSubmit, false)
           ignore(tree, 'formdata', onRead)
           roots.delete(tree)
           continue
         }
         listen(tree, 'submit', onSubmit)
+        listen(tree, 'submit', onSubmit, false)
         // This event does not come out of a shadow root either.
         listen(tree, 'formdata', onRead)
         roots.add(tree)
@@ -1349,12 +1359,14 @@ ${PAGE_PRESSES}
    */
   const takeOut = (comesBack) => {
     ignore(window, 'submit', onSubmit)
+    ignore(window, 'submit', onSubmit, false)
     ignore(window, 'pagehide', onHide)
     // The listener stays, because one that is added later would come after those of the page.
     const first = globalThis[Symbol.for('${FIRST_KEY}')]
     if (first) first.look = null
     for (const root of roots) {
       ignore(root, 'submit', onSubmit)
+      ignore(root, 'submit', onSubmit, false)
       ignore(root, 'formdata', onRead)
     }
     roots.clear()
