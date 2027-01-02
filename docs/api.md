@@ -778,7 +778,7 @@ If the site asks for a login, `POST /capture` gets 409 `login_required` and keep
 
 ### Pages that change
 
-If the tab goes to another page during a capture, the call ends at once with 409 `page_changed`, because the file would show parts of two pages. This also happens when the page loads itself again or gives itself a new document. The tab stays open and the error has its `tabId`. Read its address in the list of tabs and capture it again if it is the page you want. A change of the address without a new page, such as another fragment, does not end a capture.
+If the tab goes to another page during a capture, the call ends at once with 409 `page_changed`, because the file would show parts of two pages. This also happens when the page loads itself again or gives itself a new document with a `javascript:` address. The tab stays open and the error has its `tabId`. Read its address in the list of tabs and capture it again if it is the page you want. A change of the address without a new page, such as another fragment, does not end a capture.
 
 ### Content that loads late
 

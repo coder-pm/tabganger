@@ -181,6 +181,27 @@ test('the content of a replaced document does not count for the one that replace
   assert.ok(happenings.loadedAt < Infinity)
 })
 
+test('the content of a frame that came without a navigation does not count as the content of the page', async () => {
+  const { main, inner, event, happenings } = replaceable()
+  main.state.pending = {}
+  event('init')
+  await turn()
+  inner.state.pending = {}
+  event('init', inner)
+  event('DOMContentLoaded', inner)
+  await turn()
+  assert.equal(happenings.loadedAt, Infinity)
+})
+
+test('a page that is on its way stays on its way when a document comes without a navigation', async () => {
+  const { main, client, event, happenings } = replaceable()
+  client.emit('request', { isNavigationRequest: () => true, frame: () => client.mainFrame(), existingResponse: () => null })
+  main.state.pending = {}
+  event('init')
+  await turn()
+  assert.deepEqual([happenings.leaving, happenings.arrived], [true, true])
+})
+
 test('the end of the notes is also the end of the news of replaced documents', async () => {
   const { main, event, happenings, state } = replaceable()
   main.state.pending = {}
