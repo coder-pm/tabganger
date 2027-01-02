@@ -305,6 +305,54 @@ const ROUTES: Record<string, Handler> = {
       </script>`,
     )
   },
+  // 24 sections, four on a page of A4, with elements that stay in place while the page scrolls: a bar at the top, a box
+  // at the lower right, one in an open shadow root and one in a block halfway down. The box is a form whose field
+  // has the name of a property. With `back` the page takes every inline position away at once. Each `parked`
+  // adds a panel. `right`, `moved`, `left`, `moved-left`, `above` and `below` lie outside of the window, `half-out`
+  // reaches out of it and `menu` is a bar with a closed menu beside the window.
+  'GET /in-place': ({ query }, response) => {
+    const section = (n: number): string => `<section><h2>Section ${n}</h2><p>${'Words of the section. '.repeat(20)}</p></section>`
+    const parked = query.getAll('parked').map((id) => `<div id="${id}" class="parked">PARKMARK${id === 'menu' ? '<div id="closed"></div>' : id === 'bar-out' ? '<div id="out"></div>' : ''}</div>`).join('')
+    const sections = (from: number, to: number): string => Array.from({ length: to - from }, (_, n) => section(from + n)).join('')
+    page(
+      response,
+      'In place',
+      `<style>
+        body { margin: 0; font: 16px sans-serif }
+        section { height: 74.25mm; overflow: hidden }
+        h2 { margin: 0; font-size: 20px }
+        #bar { position: fixed; top: 0; right: 0; left: 0; height: 40px; background: ${MARKS.fixed} }
+        #box { position: fixed; right: 20px; bottom: 20px; width: 200px; height: 60px; background: ${MARKS.sticky} }
+        #around { position: relative }
+        #half { position: fixed; top: 100px; left: 300px; background: ${MARKS.image} }
+        .parked { position: fixed; width: 400px; height: 150px; background: ${MARKS.image} }
+        #right { top: 0; right: -400px }
+        #moved { top: 0; right: 0; transform: translateX(100%) }
+        #left { top: 0; left: -400px }
+        #moved-left { top: 0; left: 0; transform: translateX(-100%) }
+        #half-out { top: 0; right: -200px }
+        #above { top: -200px; left: 0 }
+        #below { top: 100%; left: 0 }
+        #thin { top: 0; left: 0; width: 0 }
+        #menu { top: 300px; right: 0; left: 0; width: auto; height: 50px }
+        #closed { position: absolute; left: 100%; width: 400px; height: 50px }
+        #bar-out { top: 400px; right: 0; left: 0; width: auto; height: 50px }
+        #out { position: absolute; left: 100%; width: 8px; height: 50px }
+      </style>
+      <div id="bar" style="position: fixed !important;">BARMARK</div>
+      <form id="box" style="color: rgb(0, 0, 255);"><input type="hidden" name="style">BOXMARK</form>
+      <div id="host"></div>${parked}
+      ${sections(0, 12)}<div id="around"><div id="half">HALFMARK</div>${sections(12, 13)}</div>${sections(13, 24)}
+      <script>
+        const root = document.getElementById('host').attachShadow({ mode: 'open' })
+        root.innerHTML = '<p id="root" style="">ROOTMARK</p><style>p { position: fixed; top: 200px; left: 500px; margin: 0 }</style>'
+        if (${query.has('back')}) {
+          const observer = new MutationObserver((records) => { for (const { target } of records) target.attributeStyleMap.delete('position') })
+          for (const tree of [document, root]) observer.observe(tree, { subtree: true, attributes: true, attributeFilter: ['style'] })
+        }
+      </script>`,
+    )
+  },
   // Answers late, so a picture that does not wait misses it.
   'GET /late.svg': (_request, response) => {
     response.setHeader('Content-Type', 'image/svg+xml')

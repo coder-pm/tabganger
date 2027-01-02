@@ -2,7 +2,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { link, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { CDPSession, Page } from 'patchright'
+import type { CDPSession, JSHandle, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
 import { onReplacedDocument } from './browser/replaced-documents.ts'
 import { errorFields } from './errors.ts'
@@ -222,12 +222,90 @@ export function wholeSlice(devicePixels: number, scale: number): number {
   return most
 }
 
+/** How much wider the elements that are taken from their place may make a page, as a part of its width. */
+const WIDER_AT_MOST = 0.05
+
+/** Lives in the page while it is printed, apart from the scripts of the page. */
+interface InPlace {
+  /** Gives every element its own inline position back. */
+  putBack(): void
+}
+
+/**
+ * Takes the elements that stay in place while the page scrolls out of their place, or the browser would print them on
+ * every page. An element can be a form, whose fields take the place of its own properties, so those are read from the
+ * prototypes.
+ *
+ * One that would make the page much wider that way, or that lies beside the window such as a closed menu, is put back
+ * at once. The browser would print the whole page smaller. The width alone does not show it at the side to which the
+ * page can not scroll.
+ */
+const TAKE_FROM_PLACE = `(() => {
+  const all = (tree) => [...(tree === document ? Document : DocumentFragment).prototype.querySelectorAll.call(tree, '*')]
+  const page = Reflect.get(Document.prototype, 'documentElement', document)
+  const pageWidth = () => Reflect.get(Element.prototype, 'scrollWidth', page)
+  const isBeside = (element) => {
+    const { left, right, width, height } = Element.prototype.getBoundingClientRect.call(element)
+    // One without a width or without a height can have content that shows.
+    return width > 0 && height > 0 && (right <= 0 || left >= Reflect.get(Element.prototype, 'clientWidth', page))
+  }
+  // The document and every open shadow root in it.
+  const trees = [document]
+  const found = []
+  for (const tree of trees) for (const element of all(tree)) {
+    const root = Reflect.get(Element.prototype, 'shadowRoot', element)
+    if (root) trees.push(root)
+    const kind = [HTMLElement, SVGElement, MathMLElement].find((kind) => element instanceof kind)
+    if (!kind || getComputedStyle(element).position !== 'fixed') continue
+    const style = Reflect.get(kind.prototype, 'style', element)
+    const hadStyle = Element.prototype.hasAttribute.call(element, 'style')
+    found.push({ element, style, hadStyle, value: style.getPropertyValue('position'), priority: style.getPropertyPriority('position') })
+  }
+  const putBack = ({ element, style, hadStyle, value, priority }) => {
+    if (value === '') style.removeProperty('position')
+    else style.setProperty('position', value, priority)
+    // Read before it is removed. The browser writes the attribute only when it is read, and would leave an empty one.
+    if (!hadStyle && Element.prototype.getAttribute.call(element, 'style') === '') Element.prototype.removeAttribute.call(element, 'style')
+  }
+  const changed = []
+  // A bar often has content that sticks out of it by a few pixels. The print is smaller by as much, which is hard to see.
+  const widest = pageWidth() * ${1 + WIDER_AT_MOST}
+  for (const one of found) {
+    one.style.setProperty('position', 'absolute', 'important')
+    if (pageWidth() > widest || isBeside(one.element)) {
+      putBack(one)
+      continue
+    }
+    changed.push(one)
+  }
+  return { putBack: () => changed.forEach(putBack) }
+})()`
+
 async function printPdf(page: Page, step: Step, { paper, media }: Extract<CaptureOptions, { format: 'pdf' }>): Promise<Buffer> {
+  // Kept from the moment it is asked for. The call can end before the page has answered.
+  let taking: Promise<JSHandle<InPlace>> | undefined
   try {
-    if (media === 'screen') await step(() => page.emulateMedia({ media }))
+    if (media === 'screen') {
+      await step(() => page.emulateMedia({ media }))
+      await step(() => (taking = page.evaluateHandle<InPlace>(TAKE_FROM_PLACE)))
+    }
     return await step(() => page.pdf({ format: paper, printBackground: true }))
   } finally {
-    if (media === 'screen') await restore(page, page.emulateMedia({ media: null }))
+    if (media === 'screen') {
+      // At the same time, so that a page that does not answer is waited for once.
+      await Promise.all([
+        taking && restore(page, taking.then((inPlace) => putBack(inPlace))),
+        restore(page, page.emulateMedia({ media: null })),
+      ])
+    }
+  }
+}
+
+async function putBack(inPlace: JSHandle<InPlace>): Promise<void> {
+  try {
+    await inPlace.evaluate((inPlace) => inPlace.putBack())
+  } finally {
+    inPlace.dispose().catch(() => {})
   }
 }
 

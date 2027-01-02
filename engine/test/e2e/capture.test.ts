@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { constants, inflateSync } from 'node:zlib'
@@ -12,6 +13,7 @@ import { assertNothingLeft, installed, onPicture, setupCaptures } from '../helpe
 import { tempDir } from '../helpers/cleanup.ts'
 import { TOKEN } from '../helpers/environment.ts'
 import { decodePng } from '../helpers/png.ts'
+import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 
 // PDF
@@ -92,6 +94,162 @@ test('the page gets its media type back after a PDF, also when printing fails', 
   page.pdf = pdf
   await agent.capture(`/tabs/${id}/capture`, { format: 'pdf', media: 'print' })
   assert.deepEqual(calls, [])
+})
+
+/** The computed position and the style attribute of each element of /in-place that stays in place. */
+const placesOf = (page: Page): Promise<Record<string, [string, string | null]>> =>
+  page.evaluate(`{
+    const elements = [...document.querySelectorAll('#bar, #box, #half'), document.getElementById('host').shadowRoot.getElementById('root')]
+    Object.fromEntries(elements.map((element) => [element.getAttribute('id'), [getComputedStyle(element).position, element.getAttribute('style')]]))
+  }`)
+
+/** What the elements of /in-place are before a capture, and after it. */
+const IN_PLACE = {
+  bar: ['fixed', 'position: fixed !important;'],
+  box: ['fixed', 'color: rgb(0, 0, 255);'],
+  half: ['fixed', null],
+  root: ['fixed', ''],
+}
+
+/** Opens /in-place. Each print adds what the elements are at that moment to `atPrint`, then does what `print` says. */
+async function openInPlace(t: TestContext, print?: (page: Page) => Promise<void>, query = '') {
+  const all = await setupCaptures(t)
+  const { id } = await all.agent.openTab('work', `${all.site.url}/in-place${query}`)
+  const page = all.newest()
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+  const pdf = page.pdf.bind(page)
+  const atPrint: string[][] = []
+  page.pdf = async (options) => {
+    atPrint.push(Object.values(await placesOf(page)).map(([position]) => position))
+    await print?.(page)
+    return pdf(options)
+  }
+  return { ...all, id, page, atPrint }
+}
+
+test('a PDF prints an element that stays in place once', async (t) => {
+  const { agent, id, page, atPrint } = await openInPlace(t)
+  const { bytes } = await agent.capture(`/tabs/${id}/capture`, { format: 'pdf' })
+  assert.deepEqual(atPrint, [['absolute', 'absolute', 'absolute', 'absolute']])
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+
+  if (!installed('pdftotext', '-v')) return t.diagnostic('pdftotext is not installed, so the text was not read')
+  const text = execFileSync('pdftotext', ['-', '-'], { input: bytes, encoding: 'utf8' })
+  assert.ok(pdfFacts(bytes).pages > 1)
+  for (const mark of ['BARMARK', 'BOXMARK', 'HALFMARK', 'ROOTMARK']) assert.equal(text.split(mark).length - 1, 1, mark)
+})
+
+/** Opens /in-place with these panels. Each print adds what their position is at that moment to `parked`. */
+async function openParked(t: TestContext, ids: string[]) {
+  const parked: unknown[] = []
+  const look = async (page: Page): Promise<void> => {
+    parked.push(await page.evaluate(`[...document.querySelectorAll('.parked')].map((element) => [element.id, getComputedStyle(element).position])`))
+  }
+  const all = await openInPlace(t, look, `?${ids.map((id) => `parked=${id}`).join('&')}`)
+  const stylesOf = (): Promise<unknown> => all.page.evaluate(`[...document.querySelectorAll('.parked')].map((element) => element.getAttribute('style'))`)
+  return { ...all, parked, stylesOf }
+}
+
+/** These panels are not changed for a PDF, and the PDF has the pages of one without any element that stays in place. */
+async function assertKept(t: TestContext, ids: string[], direction: 'ltr' | 'rtl'): Promise<void> {
+  const { agent, id, page, atPrint, parked, stylesOf } = await openParked(t, ids)
+  await page.evaluate(`document.documentElement.dir = '${direction}'`)
+  const pagesOf = async (): Promise<number> => pdfFacts((await agent.capture(`/tabs/${id}/capture`, { format: 'pdf' })).bytes).pages
+  const pages = await pagesOf()
+  assert.deepEqual(parked, [ids.map((id) => [id, 'fixed'])])
+  assert.deepEqual(atPrint, [['absolute', 'absolute', 'absolute', 'absolute']])
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+  assert.deepEqual(await stylesOf(), ids.map(() => null))
+
+  // A page that is wider than the paper is printed smaller, on fewer pages.
+  await page.evaluate(`document.head.insertAdjacentHTML('beforeend', '<style>#bar, #box, #half, #host, .parked { display: none !important }</style>')`)
+  assert.equal(pages, await pagesOf())
+}
+
+test('an element that would make the document wider keeps its place for a PDF', (t) => assertKept(t, ['right', 'moved', 'half-out', 'menu'], 'ltr'))
+
+// The page can not scroll to these sides, so its width does not show them.
+test('an element at the left of the window keeps its place for a PDF', (t) => assertKept(t, ['left', 'moved-left'], 'ltr'))
+
+test('an element at the right of the window of a page written from right to left keeps its place for a PDF', (t) => assertKept(t, ['right', 'moved'], 'rtl'))
+
+test('an element above or below the window is taken out of its place for a PDF', async (t) => {
+  // The third has no width and stands at the left edge. Its text shows, so it is no element beside the window.
+  const { agent, id, parked, stylesOf } = await openParked(t, ['above', 'below', 'thin'])
+  await agent.capture(`/tabs/${id}/capture`, { format: 'pdf' })
+  assert.deepEqual(parked, [[['above', 'absolute'], ['below', 'absolute'], ['thin', 'absolute']]])
+  // Nothing has read the attribute since the change, unlike in the other tests.
+  assert.deepEqual(await stylesOf(), [null, null, null])
+})
+
+test('a bar whose content sticks out of the window by a few pixels is taken out of its place for a PDF', async (t) => {
+  const { agent, id, parked, stylesOf } = await openParked(t, ['bar-out'])
+  const { bytes } = await agent.capture(`/tabs/${id}/capture`, { format: 'pdf' })
+  assert.deepEqual(parked, [[['bar-out', 'absolute']]])
+  assert.deepEqual(await stylesOf(), [null])
+
+  if (!installed('pdftotext', '-v')) return t.diagnostic('pdftotext is not installed, so the text was not read')
+  const text = execFileSync('pdftotext', ['-', '-'], { input: bytes, encoding: 'utf8' })
+  assert.ok(pdfFacts(bytes).pages > 1)
+  assert.equal(text.split('PARKMARK').length - 1, 1)
+})
+
+test('a PDF with print media leaves the elements that stay in place as they are', async (t) => {
+  const { agent, id, page, atPrint } = await openInPlace(t)
+  await agent.capture(`/tabs/${id}/capture`, { format: 'pdf', media: 'print' })
+  assert.deepEqual(atPrint, [['fixed', 'fixed', 'fixed', 'fixed']])
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+})
+
+test('the elements that stay in place get their styles back when printing fails', async (t) => {
+  const { agent, id, page, atPrint } = await openInPlace(t, () => Promise.reject(new Error('secret-marker')))
+  const { message } = await agent.fails(500, 'internal', 'POST', `/tabs/${id}/capture`, { body: { format: 'pdf' } })
+  assert.ok(!message.includes('secret-marker'))
+  assert.deepEqual(atPrint, [['absolute', 'absolute', 'absolute', 'absolute']])
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+})
+
+test('a PDF is given out when the styles of its page can not be put back', async (t) => {
+  const { agent, id, page, atPrint } = await openInPlace(t)
+  const evaluate = page.evaluateHandle.bind(page) as (script: string) => Promise<{ evaluate: unknown }>
+  page.evaluateHandle = (async (script: string) => {
+    const handle = await evaluate(script)
+    if ((await placesOf(page)).bar?.[0] === 'absolute') handle.evaluate = () => Promise.reject(new Error('secret-marker'))
+    return handle
+  }) as typeof page.evaluateHandle
+  const { bytes } = await agent.capture(`/tabs/${id}/capture`, { format: 'pdf' })
+  assert.ok(pdfFacts(bytes).pages > 1)
+  assert.equal(atPrint.length, 1)
+  assert.equal((await placesOf(page)).bar?.[0], 'absolute', 'the styles were not put back')
+})
+
+test('the elements that stay in place get their styles back when the client disconnects before the print', async (t) => {
+  const { agent, id, page, atPrint } = await openInPlace(t)
+  const client = new AbortController()
+  const evaluate = page.evaluateHandle.bind(page) as (script: string) => Promise<never>
+  // The page has changed its elements, and the engine does not have the answer yet.
+  page.evaluateHandle = (async (script: string) => {
+    const handle = await evaluate(script)
+    if ((await placesOf(page)).bar?.[0] === 'absolute') {
+      client.abort()
+      await sleep(200)
+    }
+    return handle
+  }) as typeof page.evaluateHandle
+  await assert.rejects(agent.call('POST', `/tabs/${id}/capture`, { body: { format: 'pdf' }, signal: client.signal }), { name: 'AbortError' })
+  await waitFor('the styles', async () => (await placesOf(page)).bar?.[0] === 'fixed')
+  assert.deepEqual(await placesOf(page), IN_PLACE)
+  assert.deepEqual(atPrint, [])
+})
+
+test('a page with elements that stay in place that leaves during the print gives page_changed', async (t) => {
+  const { agent, site, id, page, atPrint, tmpDir } = await openInPlace(t, async (page) => void (await page.goto(new URL('/', page.url()).href)))
+  const { tabId } = await agent.fails(409, 'page_changed', 'POST', `/tabs/${id}/capture`, { body: { format: 'pdf' } })
+  assert.equal(tabId, id)
+  assert.equal(atPrint.length, 1)
+  assert.equal(page.url(), `${site.url}/`)
+  await agent.capture(`/tabs/${id}/capture`, { format: 'png' })
+  await assertNothingLeft(tmpDir)
 })
 
 // Files

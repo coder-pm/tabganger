@@ -788,6 +788,28 @@ The page is scrolled with the wheel of the mouse. The engine keeps the mouse awa
 
 Only the page itself is scrolled. A box with its own scrollbar is not scrolled through, so content in it that loads late can be missing. If the scrolling moves such a box, the engine puts it back before the capture. The tab does not have to be the one in front.
 
+### Elements that stay in place
+
+Some pages keep an element in place while they scroll, such as a bar at the top or a dialog in a corner (`position: fixed`). The browser prints such an element on every page of a PDF. With `"media": "screen"` the engine gives these elements `position: absolute` for the time of the print and then puts them back, so each is printed once. A page can see that change and can undo it. The element is then printed on every page. With `"media": "print"` nothing is changed.
+
+Where an element is printed follows from the layout of the page. Mostly that is where it stands when the page is at its top. An element inside a block that has a `position` of its own is printed in that block, which can be further down. If the block cuts off what is outside of it, the element can be missing. One that lies above the top of the page is not printed.
+
+Two kinds of elements are left as they are:
+
+- An element that would make the page more than 5 percent wider that way. That is one that reaches far past the side of the window to which the page can scroll, or a bar with a closed menu beside the window at that side. With an element that makes the page wider by less, such as a bar whose content sticks out by a few pixels, the whole PDF is printed smaller by as much.
+- An element that lies completely beside the window at the left or the right, such as a closed menu.
+
+What the window shows of such an element is printed on every page, as without the change.
+
+The browser prints the whole PDF smaller when an element that was changed reaches past the right side of the paper. This still happens in two cases:
+
+- The element lies in the window but reaches further right than the paper is wide.
+- The page is written from right to left, and the element lies partly in the window and reaches past its right side. The same is true for a bar with a closed menu beside the window at the right.
+
+With `"media": "print"` the engine does not change these elements, so they do not have this effect.
+
+A `::before` or `::after` that stays in place is not reached. The same is true for an element in a closed shadow root or in a frame.
+
 ### Large pages
 
 A PNG ends at 50,000 CSS pixels. A page that is wider than 16,384 CSS pixels is cut at its right side. In both cases the answer has the header `X-Tabganger-Truncated: true`. The height is measured once before the picture is taken. If the page grows after that, the new part is missing. If it gets shorter, so does the picture. A bar that is fixed to the window appears once, where it is when the page is at its top.
