@@ -4,10 +4,12 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, Script } from 'node:vm'
 import type { Frame, Page } from 'patchright'
+import { noticeReplacedDocuments } from '../../src/browser/replaced-documents.ts'
 import { addressFacts, isServiceFrame } from '../../src/challenge.ts'
 import { EarlyGuard, earlyScript } from '../../src/early-guard.ts'
 import { FIRST_SCRIPT, FirstListener } from '../../src/first-listener.ts'
 import { FIRST_KEY } from '../../src/page-tools.ts'
+import { playedLibrary } from '../helpers/played-library.ts'
 
 const SERVICES: Array<[string, string | null]> = [
   ['https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv', 'cloudflare'],
@@ -458,6 +460,27 @@ test('a new document of the page is told and one of a frame is not', async () =>
   await early.end()
   sessions[0]?.emit('Page.frameNavigated', { frame: { id: 'f' } })
   assert.equal(arrivals(), 1)
+})
+
+test('a document of the page that came without a navigation is told and one of a frame is not', async () => {
+  const { page, main: client } = playedPage()
+  const { main, inner, event } = playedLibrary(page, () => page.emit('framenavigated', client))
+  noticeReplacedDocuments(page as unknown as Page)
+  let arrivals = 0
+  const early = new EarlyGuard({ page: page as unknown as Page, leaseMs: 1_000, isLeaving: () => false, warn: () => {}, came: () => void arrivals++ })
+  const replace = async (frame = main): Promise<number> => {
+    event('init', frame)
+    await setImmediate()
+    return arrivals
+  }
+  // The page has no session yet.
+  assert.equal(await replace(), 0)
+  early.use(1)
+  await early.ready(1_000)
+  assert.equal(await replace(), 1)
+  assert.equal(await replace(inner), 1)
+  await early.end()
+  assert.equal(await replace(), 1)
 })
 
 /** Such a page with the listener for the reading of a form. */

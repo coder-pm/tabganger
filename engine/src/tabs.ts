@@ -8,6 +8,7 @@ import { ApiError, codeOf, EndedError, GaveUpError, toApiError } from './api/err
 import { notAnswered, tabPending } from './approvals.ts'
 import { askPage } from './ask-page.ts'
 import type { BrowserSession } from './browser/driver.ts'
+import { whileNavigating } from './browser/replaced-documents.ts'
 import type { Capture, CaptureOptions } from './capture.ts'
 import { capturePage } from './capture.ts'
 import { isOfService, takesWholePage } from './challenge.ts'
@@ -1061,7 +1062,7 @@ async function load(tab: Tab, step: Step, url: string): Promise<void> {
   const { errorPages } = tab
   try {
     // The job has the deadline.
-    await step(() => page.goto(url, { waitUntil: 'load', timeout: 0 }))
+    await step(() => whileNavigating(page, () => page.goto(url, { waitUntil: 'load', timeout: 0 })))
   } catch (error) {
     if (error instanceof ApiError) throw error
     const { name, message } = navigationFailure(error)

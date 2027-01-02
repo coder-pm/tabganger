@@ -8,7 +8,7 @@
 // object of the frame. So the object of such a frame stays until a later time.
 //
 // Private names of the library are touched only here, in `frame-sessions.ts`, in `late-objects.ts`, in
-// `quiet-start.ts` and in `identity.ts`. The file goes when Patchright does the same itself.
+// `quiet-start.ts`, in `identity.ts` and in `replaced-documents.ts`. The file goes when Patchright does the same itself.
 import type { Page } from 'patchright'
 import { log } from '../log.ts'
 import { field, hasMethods } from './frame-sessions.ts'

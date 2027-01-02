@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Dialog, Download, Frame, Page, Request } from 'patchright'
+import { onReplacedDocument } from './browser/replaced-documents.ts'
 import { cut } from './cut.ts'
 import type { Step } from './jobs.ts'
 import type { Limits } from './limits.ts'
@@ -33,6 +34,7 @@ export class Happenings<T> {
   readonly #page: Page
   readonly #isOpening: () => boolean
   readonly #sent: (request: Request) => void
+  readonly #endReplaced: () => void
   #dialogs: Array<{ type: string; message: string }> = []
   #downloads: string[] = []
   #tabs: T[] = []
@@ -56,6 +58,19 @@ export class Happenings<T> {
     page.on('requestfailed', this.#failed)
     page.on('framenavigated', this.#navigated)
     page.on('domcontentloaded', this.#parsed)
+    this.#endReplaced = onReplacedDocument(page, {
+      came: ({ isMain }) => {
+        // For every frame: a key that is typed must not go on into the new document. When the library was told, its own
+        // event for the same document counts once more.
+        this.#navigations++
+        // No request was made for this document. A page that is on its way still comes.
+        if (isMain) this.#came()
+      },
+      // The library sends no event for the content of a document that it was not told of.
+      parsed: ({ isMain }) => {
+        if (isMain) this.#parsed()
+      },
+    })
   }
 
   stop(): void {
@@ -65,6 +80,7 @@ export class Happenings<T> {
     this.#page.off('requestfailed', this.#failed)
     this.#page.off('framenavigated', this.#navigated)
     this.#page.off('domcontentloaded', this.#parsed)
+    this.#endReplaced()
   }
 
   /** The tab is on its way to another page. */
@@ -90,7 +106,7 @@ export class Happenings<T> {
     return this.#stoppedAt
   }
 
-  /** How often a frame has gone to another page or another place of its page. */
+  /** Goes up when a frame goes to another page or another place of its page or gets another document. One change can count twice. */
   get navigations(): number {
     return this.#navigations
   }
@@ -170,10 +186,14 @@ export class Happenings<T> {
     if (!this.#next) return
     // The page has changed its own address while the answer to the request is on its way. The next page still comes.
     if (this.#next.existingResponse() === null) return
+    this.#came()
+    this.#next = null
+  }
+
+  #came(): void {
     this.#arrived = true
     this.#pages++
     this.#loadedAt = Infinity
-    this.#next = null
   }
 
   readonly #parsed = (): void => {

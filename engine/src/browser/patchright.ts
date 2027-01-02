@@ -20,6 +20,7 @@ import { installBrowser } from './install.ts'
 import { dropLateObjects } from './late-objects.ts'
 import { closeLists, closeOrFree } from './lists.ts'
 import { NO_FIRST_WINDOW, QUIET_TAB, startQuietly } from './quiet-start.ts'
+import { noticeReplacedDocuments } from './replaced-documents.ts'
 
 const SHOW_LIMIT_MS = 5_000
 const SHOW_ONE_TAB_LIMIT_MS = 1_000
@@ -1019,8 +1020,9 @@ export class PatchrightSession implements BrowserSession {
 
 /** One page is enough for the whole process. Without one now the next that comes is taken. */
 function keepSessionsOf(context: BrowserContext): void {
-  const isKept = (page: Page): boolean => [keepFrameSessions(page), keepFrameObjects(page), dropLateObjects(page)].every(Boolean)
-  if (context.pages().some(isKept)) return
+  const isKept = (page: Page): boolean => [keepFrameSessions(page), keepFrameObjects(page), dropLateObjects(page), noticeReplacedDocuments(page)].every(Boolean)
+  // Each page is asked, because one that is there already has sessions to listen on.
+  if (context.pages().map(isKept).includes(true)) return
   const keep = (page: Page): void => {
     if (isKept(page)) context.off('page', keep)
   }

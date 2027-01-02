@@ -8,7 +8,8 @@
 // that never comes.
 //
 // Private names of the library are touched only here, in `frame-sessions.ts`, in `frame-objects.ts`, in
-// `late-objects.ts` and in `identity.ts`. The file goes when Patchright can start a browser in the background.
+// `late-objects.ts`, in `identity.ts` and in `replaced-documents.ts`. The file goes when Patchright can start a browser
+// in the background.
 import type { BrowserType } from 'patchright'
 import { log } from '../log.ts'
 import { field, hasMethods } from './frame-sessions.ts'

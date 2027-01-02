@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
+import { setImmediate as turn } from 'node:timers/promises'
 import type { Page } from 'patchright'
+import { noticeReplacedDocuments } from '../../src/browser/replaced-documents.ts'
 import { Happenings } from '../../src/happenings.ts'
 import { DEFAULT_LIMITS } from '../../src/limits.ts'
 import { within } from '../../src/time.ts'
+import { playedLibrary } from '../helpers/played-library.ts'
 
 test('the wait for the content of a page ends when the tab leaves again', async () => {
   const main = {}
@@ -128,4 +131,61 @@ test('a wait says whether another page came while the content of the first one w
     response = null
     comes(page)
   }), false)
+})
+
+/** A page whose documents can be replaced without a navigation, with the events of the library's client part. */
+function replaceable() {
+  const main = {}
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => main })
+  const library = playedLibrary(page, () => page.emit('framenavigated', main))
+  noticeReplacedDocuments(library.page)
+  const happenings = new Happenings(library.page, () => false)
+  const state = (): unknown[] => [happenings.arrived, happenings.loadedAt, happenings.navigations]
+  return { ...library, client: page, happenings, state }
+}
+
+test('a document that came without a navigation counts as a page that has come until its content is there', async () => {
+  const { main, event, happenings, state } = replaceable()
+  main.state.pending = {}
+  event('init')
+  await turn()
+  // The library was not told, so the news is all there is.
+  assert.deepEqual(state(), [true, Infinity, 1])
+  const before = performance.now()
+  event('DOMContentLoaded')
+  await turn()
+  const { loadedAt } = happenings
+  assert.ok(loadedAt >= before && loadedAt <= performance.now())
+})
+
+test('a document of a frame that came without a navigation counts as a change and not as a page', async () => {
+  const { inner, event, state } = replaceable()
+  inner.state.pending = {}
+  event('init', inner)
+  event('DOMContentLoaded', inner)
+  await turn()
+  assert.deepEqual(state(), [false, -Infinity, 1])
+})
+
+test('the content of a replaced document does not count for the one that replaced it', async () => {
+  const { client, event, happenings } = replaceable()
+  event('init')
+  await turn()
+  // The library hands over the content of this document. It is still on its way when the next document comes.
+  setImmediate(() => client.emit('domcontentloaded'))
+  event('init')
+  await turn()
+  assert.equal(happenings.loadedAt, Infinity)
+  assert.equal(happenings.navigations, 4)
+  client.emit('domcontentloaded')
+  assert.ok(happenings.loadedAt < Infinity)
+})
+
+test('the end of the notes is also the end of the news of replaced documents', async () => {
+  const { main, event, happenings, state } = replaceable()
+  main.state.pending = {}
+  happenings.stop()
+  event('init')
+  await turn()
+  assert.deepEqual(state(), [false, -Infinity, 0])
 })

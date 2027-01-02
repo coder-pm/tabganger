@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { CDPSession, Page } from 'patchright'
 import { ApiError } from './api/errors.ts'
+import { onReplacedDocument } from './browser/replaced-documents.ts'
 import { errorFields } from './errors.ts'
 import type { PassChallenge } from './handoff.ts'
 import { randomLetters } from './ids.ts'
@@ -53,6 +54,11 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
   const { page } = pointer
   const { format } = options
   const change = new AbortController()
+  const endReplaced = onReplacedDocument(page, {
+    came: ({ isMain }) => {
+      if (isMain) change.abort(pageChanged())
+    },
+  })
   let last: Promise<unknown> = Promise.resolve()
   /** Also ends when the tab goes to another page. A picture of two pages would look like one. */
   const samePage: Step = (work) =>
@@ -106,6 +112,7 @@ export async function capturePage(pointer: Pointer, options: CaptureOptions, { s
     if (!(error instanceof ApiError)) await samePage(() => sleep(NEWS_MS))
     throw error
   } finally {
+    endReplaced()
     // This also brings the scrollbars back.
     if (protocol) await restore(page, protocol.detach())
   }

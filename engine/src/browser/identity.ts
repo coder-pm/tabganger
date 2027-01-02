@@ -133,8 +133,8 @@ export function sentUserAgents(): number {
  * With the option `userAgent` the library tells every page, frame and worker its user agent while the browser
  * still holds it, which no public call can do. But it makes up the detailed hints from the string. This puts the
  * ones that were read into that message. Private names of the library are touched only here, in
- * `frame-sessions.ts`, in `frame-objects.ts`, in `late-objects.ts` and in `quiet-start.ts`. One more of them here is
- * `_connection` of a session, which is one object for each browser.
+ * `frame-sessions.ts`, in `frame-objects.ts`, in `late-objects.ts`, in `quiet-start.ts` and in
+ * `replaced-documents.ts`. One more of them here is `_connection` of a session, which is one object for each browser.
  *
  * One request is earlier than that message: the first one of a tab that is opened without an opener. It carries
  * empty detailed hints when the site has asked for them.

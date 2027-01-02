@@ -1,4 +1,5 @@
 import type { CDPSession, Frame, Page } from 'patchright'
+import { onReplacedDocument } from './browser/replaced-documents.ts'
 import { addressFacts } from './challenge.ts'
 import { LOOK_MS } from './frame-waits.ts'
 import { PAGE_TOOLS, TOOLS_KEY } from './page-tools.ts'
@@ -75,6 +76,7 @@ export class EarlyGuard {
   readonly #isLeaving: () => boolean
   readonly #warn: () => void
   readonly #came: () => void
+  readonly #endReplaced: () => void
   readonly #places = new Set<Place>()
   /** The registrations that are under way and worth waiting for, each with its frame. None of them rejects. */
   readonly #pending = new Map<Promise<void>, Frame>()
@@ -92,6 +94,12 @@ export class EarlyGuard {
     this.#warn = warn
     this.#came = came
     page.on('framenavigated', this.#arrived)
+    this.#endReplaced = onReplacedDocument(page, {
+      came: ({ isMain }) => {
+        // As at a navigation, only when the page has a session.
+        if (isMain && !this.#over && this.#placesOf(page.mainFrame()).length > 0) this.#came()
+      },
+    })
   }
 
   /** The number of the last guard of the page. Null before the first one. */
@@ -159,6 +167,7 @@ export class EarlyGuard {
   async end(): Promise<void> {
     this.#over = true
     this.#page.off('framenavigated', this.#arrived)
+    this.#endReplaced()
     this.#stopped.resolve()
     const places = [...this.#places]
     this.#places.clear()

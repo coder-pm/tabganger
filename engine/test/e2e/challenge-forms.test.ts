@@ -5,6 +5,7 @@ import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Frame, Page } from 'patchright'
+import { replacedDocuments } from '../../src/browser/replaced-documents.ts'
 import type { Limits } from '../../src/limits.ts'
 import type { ApprovalRequest } from '../../src/protocol.ts'
 import { lost } from '../../src/submits.ts'
@@ -845,6 +846,33 @@ test('a page that comes while the engine looks at a challenge keeps the guard', 
   await acting.answer(await askedFirst(acting), true)
   await calling
   assert.deepEqual([looks, acting.questions.length, paths(acting)], [2, 1, ['/posted']])
+})
+
+test('a document that replaces a challenge without a navigation while the engine looks at it keeps the guard', async (t) => {
+  const acting = await start(t, RARE)
+  const page = await acting.open(leadsTo(STAYS))
+  const evaluate = page.evaluate.bind(page) as (work: unknown, argument?: unknown) => Promise<unknown>
+  const next = JSON.stringify(JSON.stringify(sender(1_000)))
+  let looks = 0
+  // The first look is the one that finds the challenge. The second one is right before the guard leaves.
+  page.evaluate = (async (work: unknown, argument?: unknown) => {
+    const isLook = typeof work === 'string' && work.includes('textLength') && isAtChallenge(page)
+    const answer = await evaluate(work, argument)
+    if (isLook && ++looks === 2) {
+      const { told } = replacedDocuments()
+      await evaluate(`void setTimeout(() => { location.href = 'javascript:' + encodeURIComponent(${next}) })`)
+      await waitFor('the new document', () => replacedDocuments().told > told, 5_000)
+      // The engine hears of it one turn later.
+      await sleep(20)
+    }
+    return answer
+  }) as Page['evaluate']
+  const calling = acting.act([click('#go'), wait(6_000)])
+  await acting.answer(await askedFirst(acting), true)
+  await calling
+  // The address stays the same, so later looks count too.
+  assert.ok(looks >= 2, `${looks}`)
+  assert.deepEqual([acting.questions.length, paths(acting)], [1, ['/posted']])
 })
 
 test('a new page sends its form when the client has left during a challenge', async (t) => {

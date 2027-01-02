@@ -10,7 +10,7 @@
 // not have is dropped too, with a warning, because the two sides should agree about those.
 //
 // Private names of the library are touched only here, in `frame-sessions.ts`, in `frame-objects.ts`, in
-// `quiet-start.ts` and in `identity.ts`. The file goes when Patchright does the same itself.
+// `quiet-start.ts`, in `identity.ts` and in `replaced-documents.ts`. The file goes when Patchright does the same itself.
 import type { Page } from 'patchright'
 import { log } from '../log.ts'
 import { field, hasMethods } from './frame-sessions.ts'

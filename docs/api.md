@@ -383,7 +383,7 @@ After the last key the engine reads the field again. If it does not hold what wa
 
 The text of an editable element is read by the same rules as its `value`. Read the content to see what is in the field. A change that the page makes later is not in the result.
 
-If the tab goes to another page before the whole text is typed, the typing stops and the call gets 409 `page_changed`. So does a call that fills in a form. The rest of the text does not get into the new page. A move of the focus or a new address of the same page does not stop the typing.
+If the tab goes to another page before the whole text is typed, the typing stops and the call gets 409 `page_changed`. So does a call that fills in a form. The rest of the text does not get into the new page. A script can also give a page or a frame a new document without going anywhere, with a `javascript:` address. The typing stops then too, and one more character can get into the new document. A move of the focus or a new address of the same page does not stop the typing.
 
 ### Keys
 
@@ -778,7 +778,7 @@ If the site asks for a login, `POST /capture` gets 409 `login_required` and keep
 
 ### Pages that change
 
-If the tab goes to another page during a capture, the call ends at once with 409 `page_changed`, because the file would show parts of two pages. This also happens when the page loads itself again. The tab stays open and the error has its `tabId`. Read its address in the list of tabs and capture it again if it is the page you want. A change of the address without a new page, such as another fragment, does not end a capture.
+If the tab goes to another page during a capture, the call ends at once with 409 `page_changed`, because the file would show parts of two pages. This also happens when the page loads itself again or gives itself a new document. The tab stays open and the error has its `tabId`. Read its address in the list of tabs and capture it again if it is the page you want. A change of the address without a new page, such as another fragment, does not end a capture.
 
 ### Content that loads late
 
