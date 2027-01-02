@@ -10,8 +10,10 @@ import type { Page } from '../helpers/user.ts'
 import { waitFor } from '../helpers/wait.ts'
 import { given } from '../site/server.ts'
 
-/** Without a window the order of events that this waits for has taken up to 16 seconds, and over a minute beside other browsers that work. */
+/** The three ends come within a few moves of the frame, because `holdEnds` makes their order. The rest is for a slow machine. */
 const ORDER_LIMIT_MS = 90_000
+/** A frame that has stopped moving gets no new session. The end of its last one is held this long at most. */
+const HOLD_LIMIT_MS = 2_000
 /** What the engine logs when a browser is gone that it has not closed. */
 const ENDED = 'the browser of a profile ended and the engine had not closed it'
 /** The line comes when the process of the browser has exited, which takes a moment after its tabs are gone. */
@@ -67,22 +69,152 @@ async function typeHello(acting: Acting): Promise<void> {
   })
 }
 
+type Method = (...args: unknown[]) => unknown
+
+interface LibrarySession {
+  _client: object
+  _crPage: { _mainFrameSession: LibrarySession; _sessions: Map<unknown, LibrarySession> }
+  _swappedIn: boolean
+  dispose: Method
+}
+
+/** What the library keeps about a page. */
+function libraryPage(page: Page): LibrarySession['_crPage'] {
+  const { _connection } = page as unknown as { _connection: { toImpl(page: Page): { delegate: LibrarySession['_crPage'] } } }
+  return _connection.toImpl(page).delegate
+}
+
+/** Puts a new method in. The answer puts the one that was there back. */
+function replaceMethod(owner: object, name: string, make: (original: Method) => (this: unknown, ...args: unknown[]) => unknown): () => void {
+  const methods = owner as Record<string, Method>
+  const original = methods[name]
+  assert.ok(Object.hasOwn(owner, name) && original, `the library has no ${name}`)
+  methods[name] = make(original)
+  return () => void (methods[name] = original)
+}
+
+interface Hold {
+  /**
+   * How many replies were held, how many of them a new session released, how many ends had no reply to hold and how
+   * often the library no longer had the newer session of a frame after the older one had ended.
+   */
+  counts: { held: number; released: number; missed: number; lost: number }
+  /** Puts the library back as it was and lets every reply through. */
+  end: () => void
+}
+
+/**
+ * Lets the old session of a frame end only after the next session of the same frame is there. When a session ends, the
+ * library asks `Page.enable` and takes the session out of its map after the reply. This holds that reply until the
+ * map has the next session. No page can bring this order about for sure, because the reply is nearly always faster.
+ *
+ * It reaches private names of the library on purpose, so that a new version of the library fails here first.
+ */
+function holdEnds(page: Page): Hold {
+  const delegate = libraryPage(page)
+  const main = delegate._mainFrameSession
+  assert.ok(delegate._sessions instanceof Map, 'the library has no _sessions')
+  assert.equal(typeof main._swappedIn, 'boolean', 'the library has no _swappedIn')
+  assert.equal(typeof main.dispose, 'function', 'the library has no dispose')
+  const counts = { held: 0, released: 0, missed: 0, lost: 0 }
+  const gates = new Set<{ targetId: unknown; session: LibrarySession; open: () => void }>()
+
+  /** Settles when the map has another session of the frame, when the limit is over or when the hold ends. */
+  const nextSession = (targetId: unknown, session: LibrarySession): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const open = (): void => {
+      clearTimeout(timer)
+      gates.delete(gate)
+      resolve()
+    }
+    const gate = { targetId, session, open }
+    const timer = setTimeout(open, HOLD_LIMIT_MS)
+    gates.add(gate)
+    return promise
+  }
+
+  const sessions = Object.getPrototypeOf(main) as object
+  // Looked at before the first method is replaced, so that a missing second one leaves nothing replaced.
+  assert.ok(Object.hasOwn(sessions, '_onAttachedToTarget'), 'the library has no _onAttachedToTarget')
+  const putBack = [
+    replaceMethod(sessions, '_onDetachedFromTarget', (detach) => function (...args) {
+      const { targetId } = args[1] as { targetId: unknown }
+      const session = delegate._sessions.get(targetId)
+      if (!session || session === main || session._swappedIn) return detach.apply(this, args)
+      const client = (this as LibrarySession)._client as { send?: Method }
+      const { send } = client
+      assert.ok(send && !Object.hasOwn(client, 'send'), 'the library has no send that its sessions share')
+      let isHeld = false
+      client.send = function (...sent) {
+        const reply = send.apply(this, sent)
+        if (isHeld || sent[0] !== 'Page.enable') return reply
+        isHeld = true
+        counts.held++
+        // The rows below do not read the frame, so this is where a newer session that the library forgets would show.
+        const { dispose } = session
+        session.dispose = function (...gone) {
+          const newer = delegate._sessions.get(targetId)
+          try {
+            return dispose.apply(this, gone)
+          } finally {
+            if (newer && newer !== session && delegate._sessions.get(targetId) !== newer) counts.lost++
+          }
+        }
+        const next = nextSession(targetId, session)
+        return (reply as Promise<unknown>).finally(() => next)
+      }
+      try {
+        return detach.apply(this, args)
+      } finally {
+        delete client.send
+        if (!isHeld) counts.missed++
+      }
+    }),
+    replaceMethod(sessions, '_onAttachedToTarget', (attach) => function (...args) {
+      try {
+        return attach.apply(this, args)
+      } finally {
+        // The library may keep an event for later, so only the map says which session is there.
+        for (const { targetId, session, open } of [...gates]) {
+          const current = delegate._sessions.get(targetId)
+          if (current && current !== session) {
+            counts.released++
+            open()
+          }
+        }
+      }
+    }),
+  ]
+  return {
+    counts,
+    end: () => {
+      for (const put of putBack) put()
+      for (const { open } of [...gates]) open()
+    },
+  }
+}
+
 /**
  * Waits for three ends of a session with a newer one since the count was `before`. It ends early when the tab is
- * closed, because no frame moves then.
+ * closed, because no frame moves then. The library is as it was afterwards, also when this fails.
  */
 async function waitForEnds(page: Page, before: number, thrown: unknown[]): Promise<void> {
   let navigations = 0
   page.on('framenavigated', (frame) => {
     if (frame !== page.mainFrame()) navigations++
   })
+  const hold = holdEnds(page)
+  const { counts } = hold
   const ends = (): number => frameSessionRepairs().kept - before
-  const progress = (): string => `${ends()} ends, the page is ${page.isClosed() ? 'closed' : 'open'}, ${navigations} navigations of a frame`
-  await waitFor('three ends of a session with a newer one', () => thrown.length > 0 || page.isClosed() || ends() >= 3, ORDER_LIMIT_MS)
+  const progress = (): string => `${ends()} ends, the page is ${page.isClosed() ? 'closed' : 'open'}, ${navigations} navigations of a frame, ${counts.held} replies held, ${counts.released} released by a new session`
+  await waitFor('three ends of a session with a newer one', () => thrown.length > 0 || page.isClosed() || counts.missed > 0 || counts.lost > 0 || ends() >= 3, ORDER_LIMIT_MS)
     .catch((error: unknown) => {
       throw new Error(`${(error as Error).message}: ${progress()}`)
     })
+    .finally(hold.end)
   assert.equal(thrown.length, 0, `thrown outside every call: ${inspect(thrown)}, ${progress()}`)
+  assert.equal(counts.missed, 0, `the library no longer asks Page.enable when the session of a frame ends, so holdEnds can't make the order: ${progress()}`)
+  assert.equal(counts.lost, 0, `the library forgot the newer session of a frame when the older one ended: ${progress()}`)
   assert.ok(ends() >= 3, `the tab closed before three ends of a session with a newer one: ${progress()}`)
 }
 
@@ -242,13 +374,6 @@ async function assertReturned(acting: Acting, page: Page): Promise<void> {
   assert.equal(page.frames().length, 3, page.frames().map((frame) => frame.url()).join('\n'))
 }
 
-type Method = (...args: unknown[]) => unknown
-
-interface LibrarySession {
-  _client: object
-  _crPage: { _mainFrameSession: LibrarySession; _sessions: Map<unknown, LibrarySession> }
-}
-
 /**
  * Lets the first session of a frame read its frame tree only 300 ms after the frame has attached again in its
  * parent, and lets the session end only after that. No page can bring this order about by itself. The answer
@@ -257,8 +382,7 @@ interface LibrarySession {
  * It reaches private names of the library on purpose, so that a new version of the library fails here first.
  */
 function holdFrameTree(t: TestContext, page: Page): () => boolean {
-  const { _connection } = page as unknown as { _connection: { toImpl(page: Page): { delegate: LibrarySession['_crPage'] } } }
-  const { delegate } = _connection.toImpl(page)
+  const delegate = libraryPage(page)
   const main = delegate._mainFrameSession
   const letThrough = Promise.withResolvers<void>()
   const handled = Promise.withResolvers<void>()
@@ -267,13 +391,7 @@ function holdFrameTree(t: TestContext, page: Page): () => boolean {
   void handled.promise.then(() => (isRead = true))
 
   /** Puts the new method in and the one that was there back after the test. */
-  const replace = (owner: object, name: string, make: (original: Method) => (this: unknown, ...args: unknown[]) => unknown): void => {
-    const methods = owner as Record<string, Method>
-    const original = methods[name]
-    assert.ok(Object.hasOwn(owner, name) && original, `the library has no ${name}`)
-    methods[name] = make(original)
-    onCleanup(t, () => void (methods[name] = original))
-  }
+  const replace = (...args: Parameters<typeof replaceMethod>): void => onCleanup(t, replaceMethod(...args))
 
   replace(Object.getPrototypeOf(main._client) as object, 'send', (send) => function (...args) {
     const sent = send.apply(this, args)
